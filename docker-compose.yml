@@ -1,20 +1,10 @@
 services:
-  flaresolverr:
-    image: ghcr.io/flaresolverr/flaresolverr:latest
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - LOG_HTML=${LOG_HTML:-false}
-      - CAPTCHA_SOLVER=${CAPTCHA_SOLVER:-none}
-    networks:
-      - prowlarr-stremio
-    restart: unless-stopped
-
   prowlarr-stremio:
     build: .
     environment:
-      - PROWLARR_URL=${PROWLARR_URL}
+      - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
-      - PRODUCTION=${PRODUCTION}
+      - PRODUCTION=true
     ports:
       - 7000:7000
     depends_on:
@@ -22,10 +12,6 @@ services:
     networks:
       - prowlarr-stremio
     restart: unless-stopped
-    develop:
-      watch:
-        - action: rebuild
-          path: ./
 
   prowlarr:
     image: lscr.io/linuxserver/prowlarr:latest
@@ -41,13 +27,6 @@ services:
     ports:
       - 9696:9696
     restart: unless-stopped
-
-  cloudflared: 
-    image: cloudflare/cloudflared
-    restart: unless-stopped 
-    command: tunnel run --token="${CLOUD_FLARE_TUNNEL_TOKEN}"
-    networks:
-      - prowlarr-stremio
 
 networks:
   prowlarr-stremio:
