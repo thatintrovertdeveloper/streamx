@@ -233,7 +233,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 🙏 Acknowledgments
 
-- Original Prowlarr-Stremio addon by [bongnv](https://github.com/bongnv/prowlarr-stremio)
+- Original Prowlarr-Stremio addon by [XCraftCoder](https://github.com/XCraftCoder/stremio-prowlarr)
 - Inspired by Torrentio's functionality
 - Built with Go and Fiber framework
 
