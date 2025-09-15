@@ -4,7 +4,7 @@ import "time"
 
 const (
 	defaultConcurrency = 5
-	pipeTimeout        = 20 * time.Second
+	pipeTimeout        = 80 * time.Second  // Balance between completeness and Stremio timeout
 )
 
 type Pipe[R any] struct {
@@ -60,6 +60,10 @@ func (p *Pipe[R]) FanOut(fn func(r *R) ([]*R, error), opts ...SimpleStageOption[
 }
 
 func (p *Pipe[R]) Sink(sink Sink[R]) error {
+	return p.SinkWithTimeout(sink, pipeTimeout)
+}
+
+func (p *Pipe[R]) SinkWithTimeout(sink Sink[R], timeout time.Duration) error {
 	outCh := make(chan *R, p.getBufSize(0))
 	go p.startSource(outCh)
 
@@ -70,8 +74,11 @@ func (p *Pipe[R]) Sink(sink Sink[R]) error {
 	}
 
 	p.startSink(sink, outCh)
+	
+	// Use custom timeout instead of p.timeoutCh
+	timeoutCh := time.After(timeout)
 	select {
-	case <-p.timeoutCh:
+	case <-timeoutCh:
 		p.Stop()
 	case <-p.stopped:
 	}

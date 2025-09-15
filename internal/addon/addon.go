@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/adrg/strutil/metrics"
 	"github.com/bongnv/prowlarr-stremio/internal/cinemeta"
@@ -31,6 +32,7 @@ const (
 	maxStreamsResult    = 5
 	infoHashCacheExpiry = 24 * 60 * 60 // 1 day
 	maxSizeInBytes      = 30 * 1 << 30 // 30GB
+	minSizeInBytes      = 100 * 1 << 20 // 100MB
 )
 
 var (
@@ -62,7 +64,20 @@ var (
 
 	resolutionName = map[int]string{
 		2160: "4K",
+		1080: "1080p",
+		720:  "720p",
+		480:  "480p",
+		360:  "360p",
 		0:    "Unknown",
+	}
+
+	// Quality preferences - can be made configurable later
+	preferredQualities = []string{
+		"web-dl", "webrip", "bluray", "bdremux", "brremux", "hdrip", "dvdrip",
+	}
+
+	avoidQualities = []string{
+		"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr",
 	}
 )
 
@@ -101,6 +116,7 @@ type streamRecord struct {
 	SearchBySeason bool
 	RDClient       *realdebrid.RealDebrid
 	Prowlarr       *prowlarr.Prowlarr
+	UserData       *UserData
 }
 
 func New(opts ...Option) *Addon {
@@ -157,7 +173,16 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 		return errors.New("invalid user data")
 	}
 
-	realDebrid := realdebrid.New(userData.RDAPIKey, ipAddress)
+	var realDebrid *realdebrid.RealDebrid
+	if userData.RDAPIKey != "" {
+		realDebrid = realdebrid.New(userData.RDAPIKey, ipAddress)
+	}
+
+	if realDebrid == nil {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "This addon is configured for native torrent streaming. Download URLs are not available without Real Debrid. Please use the stream directly in Stremio.",
+		})
+	}
 
 	var downloadURL string
 	rawDownloadURL, err := add.cache.Get([]byte(userData.RDAPIKey + infoHash + fileID))
@@ -190,25 +215,71 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	p.FanOut(add.fanOutToAllIndexers)
 	p.Channel(add.searchForTorrents)
 	p.Map(add.parseTorrentTitle)
-	p.Filter(excludeTorrents)
-	p.Shuffle(hasMoreSeeders)
+	p.Filter(add.createExcludeTorrentsFilter())
+	// Sorting is now handled in groupByResolution
 	p.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](10))
 	p.Filter(deduplicateTorrent())
 	p.Batch(add.enrichWithCachedFiles)
 	p.FanOut(add.locateMediaFile)
 
-	records := add.sinkResults(p)
+	// Get user-configured timeout
+	userData, err := parseUserData(c)
+	if err != nil {
+		log.Errorf("Failed to parse user data for timeout: %v", err)
+		userData = &UserData{SearchTimeout: "45"} // Default fallback
+	}
+	
+	timeoutSeconds, err := strconv.Atoi(userData.SearchTimeout)
+	if err != nil || timeoutSeconds < 10 || timeoutSeconds > 120 {
+		timeoutSeconds = 45 // Default fallback
+	}
+	
+	records := add.sinkResultsWithTimeout(p, time.Duration(timeoutSeconds)*time.Second)
+	
+	// Apply user-selected sorting method
+	sortMethod := userData.SortMethod
+	if sortMethod == "" {
+		sortMethod = "quality" // Default to quality score
+	}
+	
+	if sortMethod == "quality" {
+		records = sortByQualityScore(records)
+		log.Infof("Pipeline completed - Processing %d total records (sorted by quality score)", len(records))
+	} else {
+		records = groupByResolution(records, 3)
+		log.Infof("Pipeline completed - Processing %d total records (sorted by resolution diversity)", len(records))
+	}
 	results := make([]StreamItem, 0, maxStreamsResult)
 	for _, r := range records {
-		results = append(results, StreamItem{
-			Name:  fmt.Sprintf("[%s]", formatResolution(r.TitleInfo.Resolution)),
-			Title: fmt.Sprintf("%s\n%s\n%s | %d | %s", r.Torrent.Title, r.MediaFile.FileName, bytesConvert(r.MediaFile.FileSize), r.Torrent.Seeders, r.Indexer.Name),
-			URL:   r.BaseURL + compiled.ReplaceAllString(c.Path(), "/download/"+r.Torrent.InfoHash+"/"+r.MediaFile.ID),
-			BehaviorHints: &StreamBehaviorHints{
-				VideoSize: r.MediaFile.FileSize,
-				FileName:  path.Base(r.MediaFile.FileName),
-			},
-		})
+		var streamItem StreamItem
+		
+		if r.RDClient != nil && len(r.Files) > 0 {
+			// Use debrid download URL (existing behavior)
+			streamURL := r.BaseURL + compiled.ReplaceAllString(c.Path(), "/download/"+r.Torrent.InfoHash+"/"+r.MediaFile.ID)
+			streamItem = StreamItem{
+				Name:  formatStreamName(r.TitleInfo),
+				Title: formatStreamTitle(r.Torrent.Title, r.MediaFile.FileName, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name),
+				URL:   streamURL,
+				BehaviorHints: &StreamBehaviorHints{
+					VideoSize: r.MediaFile.FileSize,
+					FileName:  path.Base(r.MediaFile.FileName),
+				},
+			}
+		} else {
+			// Use native Stremio torrent streaming (when no debrid or debrid failed)
+			streamItem = StreamItem{
+				Name:     formatStreamName(r.TitleInfo),
+				Title:    formatStreamTitle(r.Torrent.Title, r.MediaFile.FileName, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name),
+				InfoHash: r.Torrent.InfoHash,
+				FileIndex: 0, // For now, use first file. Could be enhanced to find specific media file
+				BehaviorHints: &StreamBehaviorHints{
+					VideoSize: r.MediaFile.FileSize,
+					FileName:  path.Base(r.MediaFile.FileName),
+				},
+			}
+		}
+
+		results = append(results, streamItem)
 
 		if len(results) == maxStreamsResult {
 			break
@@ -232,7 +303,10 @@ func (add *Addon) sourceFromContext(c *fiber.Ctx) func() ([]*streamRecord, error
 			return nil, errors.New("invalid user data")
 		}
 
-		realDebrid := realdebrid.New(userData.RDAPIKey, ipAddress)
+		var realDebrid *realdebrid.RealDebrid
+		if userData.RDAPIKey != "" {
+			realDebrid = realdebrid.New(userData.RDAPIKey, ipAddress)
+		}
 		prowlarrClient := add.prowlarrClient
 		if userData.ProwlarrAPIKey != "" {
 			prowlarrClient = prowlarr.New(userData.ProwlarrURL, userData.ProwlarrAPIKey)
@@ -261,6 +335,7 @@ func (add *Addon) sourceFromContext(c *fiber.Ctx) func() ([]*streamRecord, error
 			RemoteAddress: c.Context().RemoteIP().String(),
 			RDClient:      realDebrid,
 			Prowlarr:      prowlarrClient,
+			UserData:      userData, // Add user data to stream record
 		}}, nil
 	}
 }
@@ -356,7 +431,7 @@ func (add *Addon) searchForTorrents(r *streamRecord, stopCh <-chan struct{}, out
 		}
 	}
 
-	log.Infof("Found %d from %s", totalRecords, r.Indexer.Name)
+	log.Infof("Completed search from %s - Found %d torrents", r.Indexer.Name, totalRecords)
 	return nil
 }
 
@@ -391,6 +466,16 @@ func (add *Addon) enrichInfoHash(r *streamRecord) ([]*streamRecord, error) {
 }
 
 func (add *Addon) enrichWithCachedFiles(records []*streamRecord) ([]*streamRecord, error) {
+	if len(records) == 0 {
+		return records, nil
+	}
+
+	// If no debrid client is available, skip debrid entirely and return all records
+	if records[0].RDClient == nil {
+		return records, nil
+	}
+
+	// Only search debrid if client is available
 	infoHashs := make([]string, 0, len(records))
 	for _, record := range records {
 		if record.Torrent.InfoHash == "" {
@@ -404,7 +489,9 @@ func (add *Addon) enrichWithCachedFiles(records []*streamRecord) ([]*streamRecor
 	filesByHash, err := records[0].RDClient.GetFiles(infoHashs)
 	if err != nil {
 		log.Errorf("Failed to fetch files from debrid: %v", err)
-		return nil, nil
+		// Return empty files but keep the torrents for native streaming
+		log.Infof("Debrid failed, returning %d records for native torrent streaming", len(records))
+		return records, nil
 	}
 
 	cachedRecords := make([]*streamRecord, 0, len(records))
@@ -413,8 +500,6 @@ func (add *Addon) enrichWithCachedFiles(records []*streamRecord) ([]*streamRecor
 			newR := *r
 			newR.Files = files
 			cachedRecords = append(cachedRecords, &newR)
-			// } else {
-			// 	log.Infof("Skipped %s due to missing cached file", r.Torrent.Title)
 		}
 	}
 
@@ -423,18 +508,127 @@ func (add *Addon) enrichWithCachedFiles(records []*streamRecord) ([]*streamRecor
 }
 
 func (add *Addon) sinkResults(p *pipe.Pipe[streamRecord]) []*streamRecord {
+	return add.sinkResultsWithTimeout(p, 45*time.Second)
+}
+
+func (add *Addon) sinkResultsWithTimeout(p *pipe.Pipe[streamRecord], timeout time.Duration) []*streamRecord {
 	records := []*streamRecord{}
-	err := p.Sink(func(r *streamRecord) error {
+	err := p.SinkWithTimeout(func(r *streamRecord) error {
 		records = append(records, r)
 		return nil
-	})
+	}, timeout)
 
 	if err != nil {
 		log.Errorf("Error while processing: %v", err)
 	}
 
-	slices.SortFunc(records, cmpLowerQuality)
 	return records
+}
+
+// sortByQualityScore sorts all torrents by a weighted quality score for optimal speed/quality balance
+func sortByQualityScore(records []*streamRecord) []*streamRecord {
+	slices.SortFunc(records, func(r1, r2 *streamRecord) int {
+		score1 := calculateQualityScore(r1)
+		score2 := calculateQualityScore(r2)
+		
+		// Sort by quality score (descending)
+		if score1 > score2 {
+			return -1
+		}
+		if score1 < score2 {
+			return 1
+		}
+		return 0
+	})
+	
+	return records
+}
+
+// calculateQualityScore returns a weighted score for optimal speed/quality balance
+func calculateQualityScore(r *streamRecord) float64 {
+	// Seeders score (0-100) - Most important for speed
+	seederScore := float64(r.Torrent.Seeders)
+	if seederScore > 100 {
+		seederScore = 100 // Cap at 100 for normalization
+	}
+	
+	// Resolution score (0-100) - Visual quality
+	resolutionScore := float64(r.TitleInfo.Resolution) / 21.6 // 2160p = 100
+	if resolutionScore > 100 {
+		resolutionScore = 100
+	}
+	
+	// Source quality score (0-100) - Encoding quality
+	sourceScore := float64(getQualityScore(r.TitleInfo.Quality)) * 10 // Convert 1-10 to 10-100
+	
+	// File size score (0-100) - Larger usually means better quality
+	sizeScore := float64(r.MediaFile.FileSize) / (50 * 1024 * 1024 * 1024) * 100 // 50GB = 100
+	if sizeScore > 100 {
+		sizeScore = 100
+	}
+	
+	// Weighted combination: Speed (40%) + Visual (30%) + Source (20%) + Size (10%)
+	totalScore := (seederScore * 0.4) + (resolutionScore * 0.3) + (sourceScore * 0.2) + (sizeScore * 0.1)
+	
+	return totalScore
+}
+
+// groupByResolution groups torrents by resolution and takes the top N from each group
+func groupByResolution(records []*streamRecord, maxPerGroup int) []*streamRecord {
+	// Group by resolution
+	groups := make(map[int][]*streamRecord)
+	for _, record := range records {
+		resolution := record.TitleInfo.Resolution
+		groups[resolution] = append(groups[resolution], record)
+	}
+
+	// Sort each group by quality score
+	for resolution, group := range groups {
+		slices.SortFunc(group, func(r1, r2 *streamRecord) int {
+			score1 := calculateQualityScore(r1)
+			score2 := calculateQualityScore(r2)
+			
+			if score1 > score2 {
+				return -1
+			}
+			if score1 < score2 {
+				return 1
+			}
+			return 0
+		})
+
+		// Take only the top N from each group
+		if len(group) > maxPerGroup {
+			group = group[:maxPerGroup]
+		}
+		groups[resolution] = group
+	}
+
+	// Interleave groups in resolution order: 720p, 1080p, 4K, then others
+	var result []*streamRecord
+	resolutionOrder := []int{720, 1080, 2160, 480, 360}
+
+	for _, resolution := range resolutionOrder {
+		if group, exists := groups[resolution]; exists {
+			result = append(result, group...)
+		}
+	}
+
+	// Add any remaining resolutions not in the predefined order
+	for resolution, group := range groups {
+		found := false
+		for _, orderedRes := range resolutionOrder {
+			if resolution == orderedRes {
+				found = true
+				break
+			}
+		}
+		if !found {
+			result = append(result, group...)
+		}
+	}
+
+	return result
 }
 
 func (add *Addon) parseTorrentTitle(r *streamRecord) (*streamRecord, error) {
@@ -443,6 +637,17 @@ func (add *Addon) parseTorrentTitle(r *streamRecord) (*streamRecord, error) {
 }
 
 func (add *Addon) locateMediaFile(r *streamRecord) ([]*streamRecord, error) {
+	// If no debrid client is available OR no files from debrid, use torrent data directly
+	if r.RDClient == nil || len(r.Files) == 0 {
+		r.MediaFile = &realdebrid.File{
+			ID:       r.Torrent.InfoHash,
+			FileName: r.Torrent.FileName,
+			FileSize: uint64(r.Torrent.Size),
+		}
+		return []*streamRecord{r}, nil
+	}
+
+	// Original debrid-based file filtering logic
 	switch r.ContentType {
 	case ContentTypeMovie:
 		r.MediaFile = findMovieMediaFile(r.Files)
@@ -465,13 +670,15 @@ func (add *Addon) locateMediaFile(r *streamRecord) ([]*streamRecord, error) {
 
 	if r.MediaFile == nil {
 		log.Infof("Couldn't locate media file: %s, %d, %d", r.Torrent.Title, r.Season, r.Episode)
-		// for _, f := range r.Files {
-		// 	log.Infof("File %s, %s", f.ID, f.FileName)
-		// }
 		return nil, nil
 	}
 
-	if r.MediaFile.FileSize >= maxSizeInBytes {
+	if r.MediaFile.FileSize >= maxSizeInBytes || r.MediaFile.FileSize < minSizeInBytes {
+		log.Debugf("Excluded %s due to file size: %s (outside range %s - %s)", 
+			r.Torrent.Title, 
+			bytesConvert(r.MediaFile.FileSize),
+			bytesConvert(minSizeInBytes),
+			bytesConvert(maxSizeInBytes))
 		return nil, nil
 	}
 
@@ -537,14 +744,74 @@ func hasMediaExtension(fileName string) bool {
 	return false
 }
 
+func (add *Addon) createExcludeTorrentsFilter() func(r *streamRecord) bool {
+	return func(r *streamRecord) bool {
+		return excludeTorrents(r)
+	}
+}
+
 func excludeTorrents(r *streamRecord) bool {
-	qualityOK := !slices.Contains(remuxSources, r.TitleInfo.Quality) &&
-		!slices.Contains(camSources, r.TitleInfo.Quality) && !r.TitleInfo.ThreeD
+	// Parse user preferences with defaults
+	minRes, _ := strconv.Atoi(r.UserData.MinResolution)
+	maxRes, _ := strconv.Atoi(r.UserData.MaxResolution)
+	minSizeGB, _ := strconv.ParseFloat(r.UserData.MinSize, 64)
+	maxSizeGB, _ := strconv.ParseFloat(r.UserData.MaxSize, 64)
+	minSeeders, _ := strconv.Atoi(r.UserData.MinSeeders)
+	
+	
+	// Use defaults if not set or invalid
+	if minSizeGB == 0 {
+		minSizeGB = 0.1 // 100MB
+	}
+	if maxSizeGB == 0 {
+		maxSizeGB = 30.0 // 30GB
+	}
+	if minSeeders == 0 {
+		minSeeders = 1
+	}
+	
+	// Convert GB to bytes
+	minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)
+	maxSizeBytes := uint64(maxSizeGB * 1024 * 1024 * 1024)
+	
+	// Quality filtering - use user preferences or defaults
+	var excludedQualities []string
+	if r.UserData.ExcludedQualities != "" {
+		excludedQualities = strings.Split(strings.ToLower(r.UserData.ExcludedQualities), ",")
+		for i, q := range excludedQualities {
+			excludedQualities[i] = strings.TrimSpace(q)
+		}
+	} else {
+		excludedQualities = avoidQualities
+	}
+	
+	qualityOK := !slices.Contains(excludedQualities, r.TitleInfo.Quality) && !r.TitleInfo.ThreeD
+	
+	// File size filtering
+	sizeOK := uint64(r.Torrent.Size) >= minSizeBytes && uint64(r.Torrent.Size) <= maxSizeBytes
+	
+	// Resolution filtering - use user preferences
+	resolutionOK := true
+	if minRes > 0 && r.TitleInfo.Resolution > 0 && r.TitleInfo.Resolution < minRes {
+		resolutionOK = false
+	}
+	if maxRes > 0 && r.TitleInfo.Resolution > 0 && r.TitleInfo.Resolution > maxRes {
+		resolutionOK = false
+	}
+	// If maxRes is 0 (unset), don't filter by max resolution
+	
+	// Content matching
 	imdbOK := (r.Torrent.Imdb == 0 || r.Torrent.Imdb == r.MetaInfo.IMDBID)
 	yearOK := (r.TitleInfo.Year == 0 || (r.MetaInfo.FromYear <= r.TitleInfo.Year && r.MetaInfo.ToYear >= r.TitleInfo.Year))
 	seasonOK := r.ContentType != ContentTypeSeries || (r.TitleInfo.FromSeason == 0 || (r.TitleInfo.FromSeason <= r.Season && r.TitleInfo.ToSeason >= r.Season))
 	episodeOK := r.ContentType != ContentTypeSeries || (r.TitleInfo.Episode == 0 || r.TitleInfo.Episode == r.Episode)
-	torrentOK := qualityOK && imdbOK && yearOK && seasonOK && episodeOK
+	
+	// Seeders check
+	seedersOK := r.Torrent.Seeders >= uint(minSeeders)
+	
+	torrentOK := qualityOK && sizeOK && resolutionOK && imdbOK && yearOK && seasonOK && episodeOK && seedersOK
+	
+	// Title similarity check for torrents without IMDB ID
 	if torrentOK && r.Torrent.Imdb == 0 {
 		diff := checkTitleSimilarity(r.MetaInfo.Name, r.TitleInfo.Title)
 		torrentOK = torrentOK && diff < maxTitleDistance
@@ -553,15 +820,7 @@ func excludeTorrents(r *streamRecord) bool {
 		}
 	}
 
-	// if !torrentOK {
-	// 	log.Infof("Excluded %s, quality: %v, imdb: %v, year: %v, season: %v, episode: %v",
-	// 		r.Torrent.Title,
-	// 		qualityOK,
-	// 		imdbOK, yearOK,
-	// 		seasonOK,
-	// 		episodeOK,
-	// 	)
-	// }
+	
 	return torrentOK
 }
 
@@ -578,23 +837,71 @@ func checkTitleSimilarity(left, right string) int {
 }
 
 func hasMoreSeeders(r1, r2 *streamRecord) bool {
-	if r1.TitleInfo.Resolution > r2.TitleInfo.Resolution {
+	// First, prioritize by resolution diversity (720p, 1080p, 4K in that order for variety)
+	// This ensures we get the best from each resolution category
+	if r1.TitleInfo.Resolution == 720 && r2.TitleInfo.Resolution != 720 {
+		return true
+	}
+	if r1.TitleInfo.Resolution == 1080 && (r2.TitleInfo.Resolution == 2160 || r2.TitleInfo.Resolution == 480 || r2.TitleInfo.Resolution == 360) {
+		return true
+	}
+	if r1.TitleInfo.Resolution == 2160 && (r2.TitleInfo.Resolution == 480 || r2.TitleInfo.Resolution == 360) {
 		return true
 	}
 
-	if r1.TitleInfo.Resolution < r2.TitleInfo.Resolution {
-		return false
+	// Within the same resolution, prioritize more seeders
+	if r1.TitleInfo.Resolution == r2.TitleInfo.Resolution {
+		if r1.Torrent.Seeders > r2.Torrent.Seeders {
+			return true
+		}
+		if r1.Torrent.Seeders < r2.Torrent.Seeders {
+			return false
+		}
+
+		// If seeders are equal, prioritize preferred quality sources
+		r1QualityScore := getQualityScore(r1.TitleInfo.Quality)
+		r2QualityScore := getQualityScore(r2.TitleInfo.Quality)
+		if r1QualityScore > r2QualityScore {
+			return true
+		}
+		if r1QualityScore < r2QualityScore {
+			return false
+		}
+
+		// Finally, prioritize torrents with info hash
+		if r1.Torrent.InfoHash != "" && r2.Torrent.InfoHash == "" {
+			return true
+		}
+		if r1.Torrent.InfoHash == "" && r2.Torrent.InfoHash != "" {
+			return false
+		}
 	}
 
-	if r1.Torrent.InfoHash != "" && r2.Torrent.InfoHash == "" {
-		return true
-	}
+	return false
+}
 
-	if r1.Torrent.InfoHash == "" && r2.Torrent.InfoHash != "" {
-		return false
+// getQualityScore returns a score for quality preference (higher = better)
+func getQualityScore(quality string) int {
+	switch quality {
+	case "bdremux", "brremux":
+		return 10
+	case "web-dl", "webrip":
+		return 9
+	case "bluray":
+		return 8
+	case "hdrip":
+		return 7
+	case "dvdrip":
+		return 6
+	case "dvd":
+		return 5
+	case "tvrip":
+		return 4
+	case "cam", "camrip", "telesync", "tsrip":
+		return 1
+	default:
+		return 3 // Unknown quality gets medium score
 	}
-
-	return r1.Torrent.Seeders > r2.Torrent.Seeders
 }
 
 func cmpLowerQuality(r1, r2 *streamRecord) int {
@@ -629,20 +936,35 @@ func getIPAddress(c *fiber.Ctx) string {
 func parseUserData(c *fiber.Ctx) (*UserData, error) {
 	userDataRaw := c.Params("userData")
 	if userDataRaw == "" {
+		log.Errorf("No userData parameter provided")
 		return nil, errors.New("configuration is required")
 	}
 
 	userDataJson, err := url.PathUnescape(userDataRaw)
 	if err != nil {
-		log.Errorf("Failed base64 decode userdata %s: %v", userDataRaw, err)
+		log.Errorf("Failed URL decode userdata %s: %v", userDataRaw, err)
 		return nil, errors.New("invalid userData")
 	}
+
+	log.Infof("Parsing user data: %s", userDataJson)
 
 	userData := &UserData{}
 	err = json.Unmarshal([]byte(userDataJson), userData)
 	if err != nil {
-		log.Errorf("Failed base64 decode userdata %s: %v", userDataRaw, err)
+		log.Errorf("Failed JSON unmarshal userdata %s: %v", userDataJson, err)
 		return nil, errors.New("invalid userData")
+	}
+
+	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s, RDAPIKey=%s", 
+		userData.ProwlarrURL, 
+		userData.ProwlarrAPIKey, 
+		userData.RDAPIKey)
+
+	// Validate required fields
+	if userData.ProwlarrURL == "" || userData.ProwlarrAPIKey == "" {
+		log.Errorf("Missing required fields: ProwlarrURL=%s, ProwlarrAPIKey=%s", 
+			userData.ProwlarrURL, userData.ProwlarrAPIKey)
+		return nil, errors.New("prowlarr configuration is required")
 	}
 
 	return userData, nil
@@ -655,3 +977,27 @@ func formatResolution(resolution int) string {
 
 	return fmt.Sprintf("%dp", resolution)
 }
+
+func formatStreamName(titleInfo *titleparser.MetaInfo) string {
+	resolution := formatResolution(titleInfo.Resolution)
+	
+	if titleInfo.Quality != "" {
+		quality := strings.ToUpper(titleInfo.Quality)
+		// Clean up quality names for display
+		quality = strings.ReplaceAll(quality, "-", " ")
+		quality = strings.ReplaceAll(quality, "_", " ")
+		return fmt.Sprintf("[%s %s]", resolution, quality)
+	}
+	
+	return fmt.Sprintf("[%s]", resolution)
+}
+
+func formatStreamTitle(torrentTitle, fileName string, fileSize uint64, seeders uint, indexerName string) string {
+	return fmt.Sprintf("%s\n%s\n%s | %d seeders | %s", 
+		torrentTitle, 
+		fileName, 
+		bytesConvert(fileSize), 
+		seeders, 
+		indexerName)
+}
+

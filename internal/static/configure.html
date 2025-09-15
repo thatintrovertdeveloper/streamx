@@ -199,8 +199,76 @@
             </div>
             <div class="form-element">
                 <div class="label-to-top">Real Debrid API Token (<a href="https://real-debrid.com/apitoken"
-                        target=”_blank”>get here</a>):</div>
-                <input type="text" id="rd" name="rd" class="full-width" required />
+                        target="_blank">get here</a>) - Optional:</div>
+                <input type="text" id="rd" name="rd" class="full-width" />
+            </div>
+            
+            <div class="separator"></div>
+            <h3>Quality & Filtering Preferences</h3>
+            
+            <div class="form-element">
+                <div class="label-to-top">Minimum Resolution:</div>
+                <select id="minRes" name="minRes" class="full-width">
+                    <option value="0">Any</option>
+                    <option value="480">480p</option>
+                    <option value="720">720p</option>
+                    <option value="1080">1080p</option>
+                    <option value="2160">4K</option>
+                </select>
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Maximum Resolution:</div>
+                <select id="maxRes" name="maxRes" class="full-width">
+                    <option value="0">Any</option>
+                    <option value="480">480p</option>
+                    <option value="720">720p</option>
+                    <option value="1080">1080p</option>
+                    <option value="2160">4K</option>
+                </select>
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Minimum File Size (GB):</div>
+                <input type="number" id="minSize" name="minSize" class="full-width" min="0" step="0.1" value="0.1" />
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Maximum File Size (GB):</div>
+                <input type="number" id="maxSize" name="maxSize" class="full-width" min="0" step="0.1" value="30" />
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Minimum Seeders:</div>
+                <input type="number" id="minSeeders" name="minSeeders" class="full-width" min="0" value="1" />
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Excluded Quality Sources (comma-separated):</div>
+                <input type="text" id="excludedQualities" name="excludedQualities" class="full-width" 
+                       value="cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    Common values: cam, camrip, telesync, tsrip, hdcam, tc, ppvrip, r5, vhsscr
+                </p>
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Search Timeout (seconds):</div>
+                <input type="number" id="searchTimeout" name="searchTimeout" class="full-width" min="10" max="120" value="45" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    How long to wait for all indexers to complete (10-120 seconds). Higher = more complete results, but slower response.
+                </p>
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Sort Method:</div>
+                <select id="sortMethod" name="sortMethod" class="full-width">
+                    <option value="quality">Quality Score (Recommended)</option>
+                    <option value="diversity">Resolution Diversity</option>
+                </select>
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    Quality Score: Best overall torrents first (speed + quality). Diversity: Mix of 720p/1080p/4K.
+                </p>
             </div>
         </form>
 
@@ -215,9 +283,9 @@
             return mainForm.reportValidity()
         }
         const updateLink = () => {
-            console.log("Update")
             const config = Object.fromEntries(new FormData(mainForm))
-            installLink.href = 'stremio://' + window.location.host + '/' + encodeURIComponent(JSON.stringify(config)) + '/manifest.json'
+            const configJson = JSON.stringify(config)
+            installLink.href = 'stremio://' + window.location.host + '/' + encodeURIComponent(configJson) + '/manifest.json'
         }
         mainForm.onchange = updateLink
 
