@@ -111,11 +111,91 @@ go build -o bin/server cmd/server/main.go
   - **Resolution Diversity**: Mix of 720p/1080p/4K results
 
 ### Quality Score Algorithm
-The smart quality scoring uses a weighted combination:
-- **Seeders (40%)**: Download speed and availability
-- **Resolution (30%)**: Visual quality (720p=33, 1080p=50, 4K=100)
-- **Source Quality (20%)**: Encoding quality (Web-DL=100, BluRay=80, CAM=10)
-- **File Size (10%)**: Larger files usually mean better quality
+
+StreamX uses an intelligent scoring system to rank torrents for optimal streaming experience. The algorithm adapts based on whether you're using Real Debrid or native torrent streaming.
+
+#### Result Limiting
+- **Maximum Results**: StreamX returns exactly **5 torrents** to prevent UI overload
+- **Smart Filtering**: Automatically removes duplicates, bad quality, and mismatched content
+- **Two Sorting Methods**: Choose between overall quality optimization or resolution diversity
+
+#### Scoring Without Real Debrid (Native Torrent Streaming)
+When using direct torrent streaming, download speed is crucial:
+
+| Factor | Weight | Score Range | Example |
+|--------|--------|-------------|---------|
+| **Seeders** | 40% | 0-100 | 100+ seeders = 100 points |
+| **Resolution** | 30% | 0-100 | 720p=33, 1080p=50, 4K=100 |
+| **Source Quality** | 20% | 10-100 | Web-DL=100, BluRay=80, CAM=10 |
+| **File Size** | 10% | 0-100 | 50GB = 100 points |
+
+**Example Calculation:**
+```
+1080p Web-DL with 150 seeders, 8GB file:
+- Seeders: 100 points (capped) × 0.4 = 40
+- Resolution: 50 points × 0.3 = 15  
+- Source: 100 points × 0.2 = 20
+- Size: 16 points × 0.1 = 1.6
+Total Score: 76.6 points
+```
+
+#### Scoring With Real Debrid (Cached Downloads)
+When using Real Debrid, seeders become irrelevant since downloads are instant:
+
+| Factor | Weight | Score Range | Example |
+|--------|--------|-------------|---------|
+| **Resolution** | 50% | 0-100 | 720p=33, 1080p=50, 4K=100 |
+| **Source Quality** | 35% | 10-100 | Web-DL=100, BluRay=80, CAM=10 |
+| **File Size** | 15% | 0-100 | 50GB = 100 points |
+
+**Example Calculation:**
+```
+4K BluRay with Real Debrid, 25GB file:
+- Resolution: 100 points × 0.5 = 50
+- Source: 80 points × 0.35 = 28
+- Size: 50 points × 0.15 = 7.5
+Total Score: 85.5 points
+```
+
+#### Source Quality Scoring
+Different encoding sources receive different quality scores:
+
+| Quality | Score | Description |
+|---------|-------|-------------|
+| **Web-DL** | 100 | Direct web rip, excellent quality |
+| **BluRay** | 80 | High-quality disc rip |
+| **HDTV** | 60 | TV broadcast recording |
+| **WEBRip** | 70 | Web-based rip |
+| **HDCAM** | 30 | Camcorder recording |
+| **CAM** | 10 | Camera recording, lowest quality |
+
+#### Resolution Scoring Formula
+```
+Resolution Score = (Resolution in pixels) ÷ 21.6
+```
+- 720p (1280×720): 33 points
+- 1080p (1920×1080): 50 points  
+- 1440p (2560×1440): 67 points
+- 4K (3840×2160): 100 points
+
+#### Sorting Methods
+
+**1. Quality Score Method (Recommended)**
+- Sorts all torrents by total weighted score
+- Returns top 5 overall best torrents
+- Best for: Optimal speed + quality balance
+
+**2. Resolution Diversity Method**
+- Groups torrents by resolution (720p, 1080p, 4K)
+- Takes best 3 from each group
+- Interleaves results: 720p → 1080p → 4K → others
+- Best for: Variety of quality options
+
+#### Why Only 5 Results?
+- **UI Performance**: Prevents Stremio from becoming sluggish
+- **Decision Fatigue**: Too many options can be overwhelming
+- **Smart Selection**: Algorithm ensures the 5 best options are presented
+- **Stremio Compatibility**: Optimized for Stremio's interface design
 
 ## 🔗 Stremio Integration
 
@@ -163,7 +243,6 @@ The smart quality scoring uses a weighted combination:
 
 ### Using Docker Hub Image (Recommended)
 ```yaml
-version: '3.8'
 services:
   streamx:
     image: dbytex91/streamx:latest
@@ -178,7 +257,6 @@ services:
 
 ### Building from Source
 ```yaml
-version: '3.8'
 services:
   streamx:
     build: .
