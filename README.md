@@ -28,7 +28,7 @@ A self-hosted alternative to Torrentio with advanced filtering, smart quality sc
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/x-dean/torrentio-selfhosted.git
+git clone https://github.com/dbytex91/torrentio-selfhosted.git
 cd torrentio-selfhosted
 ```
 
@@ -177,7 +177,7 @@ docker run -d \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
   -e RD_API_KEY=your-rd-key \
-  x-dean/torrentio-selfhosted:latest
+  dbytex91/torrentio-selfhosted:latest
 ```
 
 ## 🔧 Troubleshooting
@@ -239,8 +239,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📞 Support
 
-- **Issues**: [GitHub Issues](https://github.com/x-dean/torrentio-selfhosted/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/x-dean/torrentio-selfhosted/discussions)
+- **Issues**: [GitHub Issues](https://github.com/dbytex91/torrentio-selfhosted/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/dbytex91/torrentio-selfhosted/discussions)
 
 ---
 
