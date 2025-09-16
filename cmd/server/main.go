@@ -13,8 +13,8 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	_ "github.com/joho/godotenv/autoload"
 
-	"github.com/bongnv/prowlarr-stremio/internal/addon"
-	"github.com/bongnv/prowlarr-stremio/internal/static"
+	"github.com/dbytex91/streamx/internal/addon"
+	"github.com/dbytex91/streamx/internal/static"
 )
 
 type config struct {

@@ -1,7 +1,7 @@
 package addon
 
 import (
-	"github.com/bongnv/prowlarr-stremio/internal/prowlarr"
+	"github.com/dbytex91/streamx/internal/prowlarr"
 )
 
 func WithID(id string) Option {

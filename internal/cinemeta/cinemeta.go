@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bongnv/prowlarr-stremio/internal/model"
+	"github.com/dbytex91/streamx/internal/model"
 	"github.com/go-resty/resty/v2"
 )
 
