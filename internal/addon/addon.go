@@ -134,6 +134,7 @@ func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
 		Types:      []ContentType{ContentTypeMovie, ContentTypeSeries},
 		Catalogs:   []CatalogItem{},
 		IDPrefixes: []string{"tt"},
+		Logo:       c.BaseURL() + "/logo",
 		BehaviorHints: &BehaviorHints{
 			Configurable:          true,
 			ConfigurationRequired: err != nil,
@@ -141,6 +142,42 @@ func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(manifest)
+}
+
+func (add *Addon) HandleLogo(c *fiber.Ctx) error {
+	// Set content type for SVG
+	c.Set("Content-Type", "image/svg+xml")
+	c.Set("Cache-Control", "public, max-age=86400") // Cache for 24 hours
+	
+	// Return the same SVG logo used in the configuration page
+	logo := `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+		<defs>
+			<linearGradient id="logoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+				<stop offset="0%" style="stop-color:#00d4ff;stop-opacity:1" />
+				<stop offset="50%" style="stop-color:#0099cc;stop-opacity:1" />
+				<stop offset="100%" style="stop-color:#006699;stop-opacity:1" />
+			</linearGradient>
+			<linearGradient id="xGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+				<stop offset="0%" style="stop-color:#ffffff;stop-opacity:1" />
+				<stop offset="100%" style="stop-color:#e6f3ff;stop-opacity:1" />
+			</linearGradient>
+		</defs>
+		<!-- Background circle with tech pattern -->
+		<circle cx="50" cy="50" r="45" fill="url(#logoGradient)" stroke="rgba(255,255,255,0.3)" stroke-width="2"/>
+		<!-- Streaming waves -->
+		<path d="M25 45 Q35 35 45 45 Q55 55 65 45 Q75 35 85 45" stroke="white" stroke-width="2" fill="none" opacity="0.8"/>
+		<path d="M25 55 Q35 45 45 55 Q55 65 65 55 Q75 45 85 55" stroke="white" stroke-width="2" fill="none" opacity="0.6"/>
+		<!-- Large X in center -->
+		<path d="M35 35 L45 45 M45 35 L35 45" stroke="url(#xGradient)" stroke-width="6" stroke-linecap="round"/>
+		<path d="M55 35 L65 45 M65 35 L55 45" stroke="url(#xGradient)" stroke-width="6" stroke-linecap="round"/>
+		<!-- Data flow indicators -->
+		<circle cx="20" cy="30" r="3" fill="white" opacity="0.7"/>
+		<circle cx="80" cy="70" r="3" fill="white" opacity="0.7"/>
+		<circle cx="25" cy="75" r="2" fill="white" opacity="0.5"/>
+		<circle cx="75" cy="25" r="2" fill="white" opacity="0.5"/>
+	</svg>`
+	
+	return c.SendString(logo)
 }
 
 func (add *Addon) HandleDownload(c *fiber.Ctx) error {

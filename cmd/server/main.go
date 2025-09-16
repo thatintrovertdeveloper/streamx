@@ -66,6 +66,8 @@ func main() {
 
 	app.Get("/manifest.json", add.HandleGetManifest)
 	app.Get("/:userData/manifest.json", add.HandleGetManifest)
+	app.Get("/logo", add.HandleLogo)
+	app.Get("/:userData/logo", add.HandleLogo)
 	app.Get("/:userData/stream/:type/:id.json", add.HandleGetStreams)
 	app.Get("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 	app.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
