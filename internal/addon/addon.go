@@ -180,9 +180,7 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 		downloadURL = string(rawDownloadURL)
 	}
 
-	if !add.development {
-		c.Response().Header.Add("Cache-control", "max-age=86400, public")
-	}
+	c.Response().Header.Add("Cache-control", "max-age=86400, public")
 	return c.Redirect(downloadURL)
 }
 
@@ -265,9 +263,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 
-	if !add.development {
-		c.Response().Header.Add("Cache-control", "max-age=1800, public, stale-while-revalidate=604800, stale-if-error=604800")
-	}
+	c.Response().Header.Add("Cache-control", "max-age=1800, public, stale-while-revalidate=604800, stale-if-error=604800")
 	return c.JSON(GetStreamsResponse{
 		Streams: results,
 	})
