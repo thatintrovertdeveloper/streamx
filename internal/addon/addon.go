@@ -121,7 +121,7 @@ type streamRecord struct {
 
 func New(opts ...Option) *Addon {
 	addon := &Addon{
-		description:    "A Stremio addon",
+		description:    "Self-hosted Torrentio alternative with advanced filtering and smart quality scoring",
 		cinemetaClient: cinemeta.New(),
 		cache:          freecache.NewCache(cacheSize),
 	}

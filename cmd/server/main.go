@@ -59,8 +59,8 @@ func main() {
 	}))
 
 	add := addon.New(
-		addon.WithID("stremio.addon.prowlarr"),
-		addon.WithName("Prowlarr"),
+		addon.WithID("com.torrentio.selfhosted"),
+		addon.WithName("Torrentio Self-Hosted"),
 		addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey),
 		addon.WithDevelopment(!cfg.Production),
 		addon.WithVersion(version),
