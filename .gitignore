@@ -22,3 +22,7 @@ go.work
 go.work.sum
 
 .env
+
+# Development and IDE files
+.specstory/
+.cursorindexingignore
