@@ -333,7 +333,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 🙏 Acknowledgments
 
-- Original Prowlarr-Stremio addon by [XCraftCoder](https://github.com/XCraftCoder/stremio-prowlarr
+- Original Prowlarr-Stremio addon by [XCraftCoder](https://github.com/XCraftCoder/stremio-prowlarr)
 - Built with Go and Fiber framework
 
 ## 📞 Support
