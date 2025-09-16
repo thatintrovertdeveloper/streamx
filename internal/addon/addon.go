@@ -100,7 +100,7 @@ type streamRecord struct {
 
 func New(opts ...Option) *Addon {
 	addon := &Addon{
-		description:    "Advanced torrent streaming addon with smart filtering and quality scoring",
+		description:    "Advanced torrent streaming addon requiring Prowlarr or Real Debrid",
 		cinemetaClient: cinemeta.New(),
 		cache:          freecache.NewCache(cacheSize),
 	}

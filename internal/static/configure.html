@@ -187,6 +187,22 @@
             text-align: center;
             margin: 2vh 0;
         }
+
+        .requirements-info {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 0.5vh;
+            padding: 1.5vh;
+            margin: 2vh 0;
+            text-align: center;
+        }
+
+        .requirements-info p {
+            margin: 0;
+            color: #e6f3ff;
+            font-size: 1.6vh;
+            line-height: 1.4;
+        }
     </style>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='logoGradient' x1='0%' y1='0%' x2='100%' y2='100%'><stop offset='0%' style='stop-color:%2300d4ff;stop-opacity:1' /><stop offset='50%' style='stop-color:%230099cc;stop-opacity:1' /><stop offset='100%' style='stop-color:%23006699;stop-opacity:1' /></linearGradient></defs><circle cx='50' cy='50' r='45' fill='url(%23logoGradient)'/><path d='M25 45 Q35 35 45 45 Q55 55 65 45 Q75 35 85 45' stroke='white' stroke-width='2' fill='none' opacity='0.8'/><path d='M35 35 L45 45 M45 35 L35 45' stroke='white' stroke-width='6' stroke-linecap='round'/><path d='M55 35 L65 45 M65 35 L55 45' stroke='white' stroke-width='6' stroke-linecap='round'/></svg>" type="image/svg+xml">
     <link href="https://fonts.googleapis.com/css?family=Open+Sans:400,600,700&display=swap" rel="stylesheet">
@@ -226,7 +242,11 @@
         </div>
         <h1 class="name">StreamX</h1>
         <h2 class="version">v1.0.0</h2>
-        <h2 class="description">Advanced torrent streaming addon with smart filtering and quality scoring</h2>
+        <h2 class="description">Advanced torrent streaming addon requiring Prowlarr or Real Debrid</h2>
+        
+        <div class="requirements-info">
+            <p><strong>Requirements:</strong> You must have either Prowlarr (for torrent indexing) or Real Debrid (for cached downloads) configured to use this addon.</p>
+        </div>
 
         <div class="separator"></div>
 

@@ -1,6 +1,6 @@
 # StreamX
 
-An advanced torrent streaming addon with smart filtering, quality scoring, and optional Real Debrid integration. Built with Go and designed for seamless integration with Stremio.
+An advanced torrent streaming addon that requires either Prowlarr (for torrent indexing) or Real Debrid (for cached downloads). Features smart filtering, quality scoring, and debrid-aware optimization. Built with Go and designed for seamless integration with Stremio.
 
 ## 🚀 Features
 
