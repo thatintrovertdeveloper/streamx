@@ -60,7 +60,7 @@ docker-compose build
 docker-compose up -d
 
 # View logs
-docker-compose logs -f torrentio-selfhosted
+docker-compose logs -f streamx
 ```
 
 ### 4. Alternative: Build from Source
@@ -158,7 +158,7 @@ The smart quality scoring uses a weighted combination:
 ```yaml
 version: '3.8'
 services:
-  torrentio-selfhosted:
+  streamx:
     build: .
     ports:
       - "7000:7000"
@@ -172,7 +172,7 @@ services:
 ### Docker Run
 ```bash
 docker run -d \
-  --name torrentio-selfhosted \
+  --name streamx \
   -p 7000:7000 \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
@@ -207,7 +207,7 @@ docker run -d \
 ### Logs and Debugging
 ```bash
 # View application logs
-docker-compose logs -f torrentio-selfhosted
+docker-compose logs -f streamx
 
 # Check Prowlarr connectivity
 curl -H "X-Api-Key: your-key" http://your-prowlarr:9696/api/v1/system/status
@@ -233,8 +233,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 🙏 Acknowledgments
 
-- Original Prowlarr-Stremio addon by [XCraftCoder](https://github.com/XCraftCoder/stremio-prowlarr)
-- Inspired by Torrentio's functionality
+- Original Prowlarr-Stremio addon by [XCraftCoder](https://github.com/XCraftCoder/stremio-prowlarr
 - Built with Go and Fiber framework
 
 ## 📞 Support
