@@ -34,17 +34,15 @@
         }
 
         h1 {
-            font-size: 6vh;
+            font-size: 4.5vh;
             font-weight: 700;
-            margin-bottom: 1vh;
         }
 
         h2 {
-            font-size: 2.8vh;
+            font-size: 2.2vh;
             font-weight: normal;
             font-style: italic;
-            opacity: 0.9;
-            margin-bottom: 0.5vh;
+            opacity: 0.8;
         }
 
         h3 {
@@ -109,22 +107,15 @@
         }
 
         .logo {
-            height: 16vh;
-            width: 16vh;
+            height: 14vh;
+            width: 14vh;
             margin: auto;
-            margin-bottom: 4vh;
+            margin-bottom: 3vh;
         }
 
         .logo img,
         .logo svg {
             width: 100%;
-            height: 100%;
-        }
-
-        .header-section {
-            text-align: center;
-            margin-bottom: 4vh;
-            padding: 2vh 0;
         }
 
         .name,
@@ -143,6 +134,17 @@
             line-height: 5vh;
             opacity: 0.8;
             margin-bottom: 2vh;
+        }
+
+        .name,
+        .version {
+            white-space: nowrap;
+        }
+
+        .description {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .contact {
@@ -186,29 +188,27 @@
 
 <body>
     <div id="addon">
-        <div class="header-section">
-            <div class="logo">
-                <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-                    <defs>
-                        <linearGradient id="logoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                            <stop offset="0%" style="stop-color:#667eea;stop-opacity:1" />
-                            <stop offset="100%" style="stop-color:#764ba2;stop-opacity:1" />
-                        </linearGradient>
-                    </defs>
-                    <!-- Background circle -->
-                    <circle cx="50" cy="50" r="45" fill="url(#logoGradient)" stroke="rgba(255,255,255,0.2)" stroke-width="2"/>
-                    <!-- Download/Cloud icon -->
-                    <path d="M30 45 L50 25 L70 45 L65 45 L65 65 L35 65 L35 45 Z" fill="white" opacity="0.9"/>
-                    <path d="M40 55 L50 65 L60 55" stroke="white" stroke-width="3" fill="none" stroke-linecap="round"/>
-                    <!-- Torrent symbol -->
-                    <circle cx="75" cy="25" r="8" fill="rgba(255,255,255,0.8)"/>
-                    <path d="M71 21 L79 21 L79 29 L75 25 Z" fill="#667eea"/>
-                </svg>
-            </div>
-            <h1 class="name">Torrentio Self-Hosted</h1>
-            <h2 class="version">v0.2.0</h2>
-            <h2 class="description">Self-hosted Torrentio alternative with advanced filtering and smart quality scoring</h2>
+        <div class="logo">
+            <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <linearGradient id="logoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" style="stop-color:#667eea;stop-opacity:1" />
+                        <stop offset="100%" style="stop-color:#764ba2;stop-opacity:1" />
+                    </linearGradient>
+                </defs>
+                <!-- Background circle -->
+                <circle cx="50" cy="50" r="45" fill="url(#logoGradient)" stroke="rgba(255,255,255,0.2)" stroke-width="2"/>
+                <!-- Download/Cloud icon -->
+                <path d="M30 45 L50 25 L70 45 L65 45 L65 65 L35 65 L35 45 Z" fill="white" opacity="0.9"/>
+                <path d="M40 55 L50 65 L60 55" stroke="white" stroke-width="3" fill="none" stroke-linecap="round"/>
+                <!-- Torrent symbol -->
+                <circle cx="75" cy="25" r="8" fill="rgba(255,255,255,0.8)"/>
+                <path d="M71 21 L79 21 L79 29 L75 25 Z" fill="#667eea"/>
+            </svg>
         </div>
+        <h1 class="name">Torrentio Self-Hosted</h1>
+        <h2 class="version">v0.2.0</h2>
+        <h2 class="description">Self-hosted Torrentio alternative with advanced filtering and smart quality scoring</h2>
 
         <div class="separator"></div>
 
