@@ -1,5 +1,5 @@
 services:
-  prowlarr-stremio:
+  torrentio-selfhosted:
     build: .
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
@@ -10,7 +10,7 @@ services:
     depends_on:
       - prowlarr
     networks:
-      - prowlarr-stremio
+      - torrentio-selfhosted
     restart: unless-stopped
     develop:
       watch:
@@ -27,7 +27,7 @@ services:
     volumes:
       - prowlarr-config:/config
     networks:
-      - prowlarr-stremio
+      - torrentio-selfhosted
     ports:
       - 9696:9696
     restart: unless-stopped
@@ -37,10 +37,10 @@ services:
     restart: unless-stopped 
     command: tunnel run --token="${CLOUD_FLARE_TUNNEL_TOKEN}"
     networks:
-      - prowlarr-stremio
+      - torrentio-selfhosted
 
 networks:
-  prowlarr-stremio:
+  torrentio-selfhosted:
 
 volumes:
   prowlarr-config:
