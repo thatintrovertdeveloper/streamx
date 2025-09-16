@@ -1,6 +1,6 @@
 services:
   streamx:
-    build: .
+    image: dybtex/streamx:latest
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}

@@ -51,20 +51,27 @@ RD_API_KEY=your-real-debrid-api-key
 PORT=7000
 ```
 
-### 3. Build and Run with Docker
+### 3. Run with Docker (Recommended)
 ```bash
-# Build the application
-docker-compose build
-
-# Start the services
+# Start the services using pre-built Docker Hub image
 docker-compose up -d
 
 # View logs
 docker-compose logs -f streamx
 ```
 
-### 4. Alternative: Build from Source
-If you prefer to build locally:
+### 4. Build from Source (Alternative)
+If you prefer to build from source instead of using the Docker Hub image:
+```bash
+# Use the build-specific compose file
+docker-compose -f docker-compose.build.yml up -d
+
+# View logs
+docker-compose logs -f streamx
+```
+
+### 5. Alternative: Build from Source (Go)
+If you prefer to build and run locally without Docker:
 
 ```bash
 # Install Go 1.22 or later
@@ -154,7 +161,22 @@ The smart quality scoring uses a weighted combination:
 
 ## 🐳 Docker Deployment
 
-### Docker Compose
+### Using Docker Hub Image (Recommended)
+```yaml
+version: '3.8'
+services:
+  streamx:
+    image: dybtex/streamx:latest
+    ports:
+      - "7000:7000"
+    environment:
+      - PROWLARR_URL=${PROWLARR_URL}
+      - PROWLARR_API_KEY=${PROWLARR_API_KEY}
+      - RD_API_KEY=${RD_API_KEY}
+    restart: unless-stopped
+```
+
+### Building from Source
 ```yaml
 version: '3.8'
 services:
@@ -177,7 +199,7 @@ docker run -d \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
   -e RD_API_KEY=your-rd-key \
-  dbytex91/streamx:latest
+  dybtex/streamx:latest
 ```
 
 ## 🔧 Troubleshooting
