@@ -34,15 +34,17 @@
         }
 
         h1 {
-            font-size: 4.5vh;
+            font-size: 3.8vh;
             font-weight: 700;
+            text-align: center;
         }
 
         h2 {
-            font-size: 2.2vh;
+            font-size: 1.8vh;
             font-weight: normal;
             font-style: italic;
             opacity: 0.8;
+            text-align: center;
         }
 
         h3 {
@@ -82,7 +84,7 @@
             color: white;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             padding: 1.2vh 3.5vh;
-            margin: auto;
+            margin: 2vh auto;
             text-align: center;
             font-family: 'Open Sans', Arial, sans-serif;
             font-size: 2.2vh;
@@ -102,7 +104,7 @@
         }
 
         #addon {
-            width: 40vh;
+            width: 50vh;
             margin: auto;
         }
 
@@ -118,33 +120,22 @@
             width: 100%;
         }
 
-        .name,
-        .version {
-            display: inline-block;
-            vertical-align: top;
-        }
-
         .name {
-            line-height: 5vh;
+            line-height: 4vh;
             margin: 0;
+            white-space: nowrap;
         }
 
         .version {
-            position: relative;
-            line-height: 5vh;
-            opacity: 0.8;
+            line-height: 3vh;
             margin-bottom: 2vh;
-        }
-
-        .name,
-        .version {
             white-space: nowrap;
         }
 
         .description {
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+            white-space: normal;
+            word-wrap: break-word;
+            max-width: 100%;
         }
 
         .contact {
