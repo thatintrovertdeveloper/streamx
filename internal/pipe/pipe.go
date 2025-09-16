@@ -123,22 +123,6 @@ func (p *Pipe[R]) Batch(fn func([]*R) ([]*R, error), opts ...BatchStageOption[R]
 	p.stages = append(p.stages, stage)
 }
 
-func (p *Pipe[R]) Shuffle(higher func(*R, *R) bool, opts ...ShuffleStageOption[R]) {
-	stage := &shuffleStage[R]{
-		stopped: p.stopped,
-		queue: &priorityQueue[R]{
-			data:   make([]*R, 0, defaultShuffleSize),
-			higher: higher,
-		},
-		bufSize: 10,
-	}
-
-	for _, opt := range opts {
-		opt(stage)
-	}
-
-	p.stages = append(p.stages, stage)
-}
 
 func (p *Pipe[R]) Filter(fn func(r *R) bool, opts ...SimpleStageOption[R]) {
 	p.FanOut(func(in *R) ([]*R, error) {
