@@ -84,13 +84,13 @@
             color: white;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             padding: 1.2vh 3.5vh;
-            margin: 2vh auto;
+            margin: 0;
             text-align: center;
             font-family: 'Open Sans', Arial, sans-serif;
             font-size: 1.8vh;
             font-weight: 600;
             cursor: pointer;
-            display: block;
+            display: inline-block;
             box-shadow: 0 0.5vh 1vh rgba(0, 0, 0, 0.2);
             transition: box-shadow 0.1s ease-in-out;
         }
@@ -170,6 +170,23 @@
         .full-width {
             width: 100%;
         }
+
+        input[type="text"], 
+        input[type="number"], 
+        input[type="email"], 
+        input[type="password"],
+        select {
+            font-size: 1.8vh !important;
+            padding: 0.8vh 1vh !important;
+            line-height: 1.4 !important;
+            height: auto !important;
+            box-sizing: border-box !important;
+        }
+
+        .install-button-container {
+            text-align: center;
+            margin: 2vh 0;
+        }
     </style>
     <link rel="shortcut icon" href="https://dl.strem.io/addon-logo.png" type="image/x-icon">
     <link href="https://fonts.googleapis.com/css?family=Open+Sans:400,600,700&display=swap" rel="stylesheet">
@@ -199,7 +216,7 @@
         </div>
         <h1 class="name">Torrentio Self-Hosted</h1>
         <h2 class="version">v0.2.0</h2>
-        <h2 class="description">Self-hosted Torrentio alternative with advanced filtering and smart quality scoring</h2>
+        <h2 class="description">Self-hosted Torrentio alternative with advanced filtering and smart quality scoring!</h2>
 
         <div class="separator"></div>
 
@@ -289,9 +306,11 @@
 
         <div class="separator"></div>
 
-        <a id="installLink" class="install-link" href="#">
-            <button name="Install">INSTALL</button>
-        </a>
+        <div class="install-button-container">
+            <a id="installLink" class="install-link" href="#">
+                <button name="Install">INSTALL</button>
+            </a>
+        </div>
     </div>
     <script>
         installLink.onclick = () => {
