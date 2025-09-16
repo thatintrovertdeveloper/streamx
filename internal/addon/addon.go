@@ -546,12 +546,6 @@ func sortByQualityScore(records []*streamRecord) []*streamRecord {
 
 // calculateQualityScore returns a weighted score for optimal speed/quality balance
 func calculateQualityScore(r *streamRecord) float64 {
-	// Seeders score (0-100) - Most important for speed
-	seederScore := float64(r.Torrent.Seeders)
-	if seederScore > 100 {
-		seederScore = 100 // Cap at 100 for normalization
-	}
-	
 	// Resolution score (0-100) - Visual quality
 	resolutionScore := float64(r.TitleInfo.Resolution) / 21.6 // 2160p = 100
 	if resolutionScore > 100 {
@@ -567,10 +561,25 @@ func calculateQualityScore(r *streamRecord) float64 {
 		sizeScore = 100
 	}
 	
-	// Weighted combination: Speed (40%) + Visual (30%) + Source (20%) + Size (10%)
-	totalScore := (seederScore * 0.4) + (resolutionScore * 0.3) + (sourceScore * 0.2) + (sizeScore * 0.1)
+	// Check if using Real Debrid (has cached files)
+	usingDebrid := r.RDClient != nil && len(r.Files) > 0
 	
-	return totalScore
+	if usingDebrid {
+		// With Real Debrid: Seeders irrelevant, focus on quality
+		// Weighted combination: Visual (50%) + Source (35%) + Size (15%)
+		totalScore := (resolutionScore * 0.5) + (sourceScore * 0.35) + (sizeScore * 0.15)
+		return totalScore
+	} else {
+		// Without Real Debrid: Seeders important for speed
+		seederScore := float64(r.Torrent.Seeders)
+		if seederScore > 100 {
+			seederScore = 100 // Cap at 100 for normalization
+		}
+		
+		// Weighted combination: Speed (40%) + Visual (30%) + Source (20%) + Size (10%)
+		totalScore := (seederScore * 0.4) + (resolutionScore * 0.3) + (sourceScore * 0.2) + (sizeScore * 0.1)
+		return totalScore
+	}
 }
 
 // groupByResolution groups torrents by resolution and takes the top N from each group

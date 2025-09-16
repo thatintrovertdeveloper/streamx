@@ -4,7 +4,7 @@ import "time"
 
 const (
 	defaultConcurrency = 5
-	pipeTimeout        = 80 * time.Second  // Balance between completeness and Stremio timeout
+	pipeTimeout        = 60 * time.Second  // Balance between completeness and Stremio timeout
 )
 
 type Pipe[R any] struct {
