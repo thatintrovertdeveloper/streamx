@@ -239,8 +239,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📞 Support
 
-- **Issues**: [GitHub Issues](https://github.com/dbytex91/torrentio-selfhosted/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/dbytex91/torrentio-selfhosted/discussions)
+- **Issues**: [GitHub Issues](https://github.com/dbytex91/streamx/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/dbytex91/streamx/discussions)
 
 ---
 
