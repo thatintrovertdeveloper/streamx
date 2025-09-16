@@ -166,7 +166,7 @@ The smart quality scoring uses a weighted combination:
 version: '3.8'
 services:
   streamx:
-    image: dybtex/streamx:latest
+    image: dbytex91/streamx:latest
     ports:
       - "7000:7000"
     environment:
@@ -199,7 +199,7 @@ docker run -d \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
   -e RD_API_KEY=your-rd-key \
-  dybtex/streamx:latest
+  dbytex91/streamx:latest
 ```
 
 ## 🔧 Troubleshooting
