@@ -22,11 +22,6 @@ func WithProwlarr(jacketUrl string, jacketApiKey string) Option {
 	}
 }
 
-func WithDevelopment(development bool) Option {
-	return func(a *Addon) {
-		a.development = development
-	}
-}
 
 func WithVersion(version string) Option {
 	return func(a *Addon) {

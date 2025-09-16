@@ -1,5 +1,5 @@
 services:
-  torrentio-selfhosted:
+  streamx:
     build: .
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
@@ -10,7 +10,7 @@ services:
     depends_on:
       - prowlarr
     networks:
-      - torrentio-selfhosted
+      - streamx
     restart: unless-stopped
 
   prowlarr:
@@ -23,13 +23,13 @@ services:
     volumes:
       - prowlarr-config:/config
     networks:
-      - torrentio-selfhosted
+      - streamx
     ports:
       - 9696:9696
     restart: unless-stopped
 
 networks:
-  torrentio-selfhosted:
+  streamx:
 
 volumes:
   prowlarr-config:

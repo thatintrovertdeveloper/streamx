@@ -1,4 +1,4 @@
-module github.com/bongnv/prowlarr-stremio
+module github.com/dbytex91/streamx
 
 go 1.22.4
 

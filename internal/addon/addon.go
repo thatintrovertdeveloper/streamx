@@ -36,21 +36,6 @@ const (
 )
 
 var (
-	remuxSources = []string{
-		"bdremux",
-		"brremux",
-		"webremux",
-		"dlremux",
-	}
-
-	camSources = []string{
-		"telesync",
-		"cam",
-		"camrip",
-		"hdcam",
-		"tsrip",
-	}
-
 	mediaContainerExtensions = []string{
 		"mkv",
 		"mk3d",
@@ -71,11 +56,6 @@ var (
 		0:    "Unknown",
 	}
 
-	// Quality preferences - can be made configurable later
-	preferredQualities = []string{
-		"web-dl", "webrip", "bluray", "bdremux", "brremux", "hdrip", "dvdrip",
-	}
-
 	avoidQualities = []string{
 		"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr",
 	}
@@ -87,7 +67,6 @@ type Addon struct {
 	name        string
 	version     string
 	description string
-	development bool
 
 	cinemetaClient *cinemeta.CineMeta
 	prowlarrClient *prowlarr.Prowlarr
@@ -121,7 +100,7 @@ type streamRecord struct {
 
 func New(opts ...Option) *Addon {
 	addon := &Addon{
-		description:    "Self-hosted Torrentio alternative with advanced filtering and smart quality scoring",
+		description:    "Advanced torrent streaming addon with smart filtering and quality scoring",
 		cinemetaClient: cinemeta.New(),
 		cache:          freecache.NewCache(cacheSize),
 	}
@@ -845,49 +824,6 @@ func checkTitleSimilarity(left, right string) int {
 	return metrics.Distance(left, right)
 }
 
-func hasMoreSeeders(r1, r2 *streamRecord) bool {
-	// First, prioritize by resolution diversity (720p, 1080p, 4K in that order for variety)
-	// This ensures we get the best from each resolution category
-	if r1.TitleInfo.Resolution == 720 && r2.TitleInfo.Resolution != 720 {
-		return true
-	}
-	if r1.TitleInfo.Resolution == 1080 && (r2.TitleInfo.Resolution == 2160 || r2.TitleInfo.Resolution == 480 || r2.TitleInfo.Resolution == 360) {
-		return true
-	}
-	if r1.TitleInfo.Resolution == 2160 && (r2.TitleInfo.Resolution == 480 || r2.TitleInfo.Resolution == 360) {
-		return true
-	}
-
-	// Within the same resolution, prioritize more seeders
-	if r1.TitleInfo.Resolution == r2.TitleInfo.Resolution {
-		if r1.Torrent.Seeders > r2.Torrent.Seeders {
-			return true
-		}
-		if r1.Torrent.Seeders < r2.Torrent.Seeders {
-			return false
-		}
-
-		// If seeders are equal, prioritize preferred quality sources
-		r1QualityScore := getQualityScore(r1.TitleInfo.Quality)
-		r2QualityScore := getQualityScore(r2.TitleInfo.Quality)
-		if r1QualityScore > r2QualityScore {
-			return true
-		}
-		if r1QualityScore < r2QualityScore {
-			return false
-		}
-
-		// Finally, prioritize torrents with info hash
-		if r1.Torrent.InfoHash != "" && r2.Torrent.InfoHash == "" {
-			return true
-		}
-		if r1.Torrent.InfoHash == "" && r2.Torrent.InfoHash != "" {
-			return false
-		}
-	}
-
-	return false
-}
 
 // getQualityScore returns a score for quality preference (higher = better)
 func getQualityScore(quality string) int {
@@ -913,25 +849,6 @@ func getQualityScore(quality string) int {
 	}
 }
 
-func cmpLowerQuality(r1, r2 *streamRecord) int {
-	if r1.TitleInfo.Resolution > r2.TitleInfo.Resolution {
-		return -1
-	}
-
-	if r1.TitleInfo.Resolution < r2.TitleInfo.Resolution {
-		return 1
-	}
-
-	if r1.MediaFile.FileSize > r2.MediaFile.FileSize {
-		return -1
-	}
-
-	if r1.MediaFile.FileSize < r2.MediaFile.FileSize {
-		return 1
-	}
-
-	return 0
-}
 
 func getIPAddress(c *fiber.Ctx) string {
 	ips := c.GetReqHeaders()["Cf-Connecting-Ip"]

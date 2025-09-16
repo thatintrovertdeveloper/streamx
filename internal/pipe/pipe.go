@@ -4,15 +4,13 @@ import "time"
 
 const (
 	defaultConcurrency = 5
-	pipeTimeout        = 60 * time.Second  // Balance between completeness and Stremio timeout
 )
 
 type Pipe[R any] struct {
-	source    Source[R]
-	stages    []pipeStage[R]
-	stopped   chan struct{}
-	errCh     chan error
-	timeoutCh <-chan time.Time
+	source  Source[R]
+	stages  []pipeStage[R]
+	stopped chan struct{}
+	errCh   chan error
 }
 
 type Source[R any] func() ([]*R, error)
@@ -24,12 +22,10 @@ type pipeStage[R any] interface {
 }
 
 func New[R any](source Source[R]) *Pipe[R] {
-
 	return &Pipe[R]{
-		source:    source,
-		errCh:     make(chan error, 1),
-		stopped:   make(chan struct{}),
-		timeoutCh: time.After(pipeTimeout),
+		source:  source,
+		errCh:   make(chan error, 1),
+		stopped: make(chan struct{}),
 	}
 }
 
@@ -60,7 +56,7 @@ func (p *Pipe[R]) FanOut(fn func(r *R) ([]*R, error), opts ...SimpleStageOption[
 }
 
 func (p *Pipe[R]) Sink(sink Sink[R]) error {
-	return p.SinkWithTimeout(sink, pipeTimeout)
+	return p.SinkWithTimeout(sink, 45*time.Second)
 }
 
 func (p *Pipe[R]) SinkWithTimeout(sink Sink[R], timeout time.Duration) error {

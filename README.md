@@ -1,6 +1,6 @@
-# Torrentio Self-Hosted
+# StreamX
 
-A self-hosted alternative to Torrentio with advanced filtering, smart quality scoring, and optional Real Debrid integration. Built with Go and designed for seamless integration with Stremio.
+An advanced torrent streaming addon with smart filtering, quality scoring, and optional Real Debrid integration. Built with Go and designed for seamless integration with Stremio.
 
 ## 🚀 Features
 
@@ -28,8 +28,8 @@ A self-hosted alternative to Torrentio with advanced filtering, smart quality sc
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/dbytex91/torrentio-selfhosted.git
-cd torrentio-selfhosted
+git clone https://github.com/dbytex91/streamx.git
+cd streamx
 ```
 
 ### 2. Configure Environment
@@ -177,7 +177,7 @@ docker run -d \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
   -e RD_API_KEY=your-rd-key \
-  dbytex91/torrentio-selfhosted:latest
+  dbytex91/streamx:latest
 ```
 
 ## 🔧 Troubleshooting

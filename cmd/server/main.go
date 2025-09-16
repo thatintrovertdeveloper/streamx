@@ -20,12 +20,11 @@ import (
 type config struct {
 	ProwlarrURL    string `env:"PROWLARR_URL"`
 	ProwlarrAPIKey string `env:"PROWLARR_API_KEY"`
-	Production     bool   `env:"PRODUCTION"`
 }
 
 var (
 	maskedPathPattern = regexp.MustCompile(`^/([\w%]+)/(?:configure|stream|download|manifest)`)
-	version           = "0.1.0-dev"
+	version           = "0.2.0"
 )
 
 func main() {
@@ -59,10 +58,9 @@ func main() {
 	}))
 
 	add := addon.New(
-		addon.WithID("com.torrentio.selfhosted"),
-		addon.WithName("Torrentio Self-Hosted"),
+		addon.WithID("com.streamx.addon"),
+		addon.WithName("StreamX"),
 		addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey),
-		addon.WithDevelopment(!cfg.Production),
 		addon.WithVersion(version),
 	)
 
