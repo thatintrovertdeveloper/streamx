@@ -5,6 +5,10 @@ echo "=================================="
 echo "StreamX SSL Starting..."
 echo "=================================="
 
+# Start cron daemon for certificate renewal
+crond -b
+echo "Certificate auto-renewal enabled (weekly, smart expiration checking)"
+
 # Get host IP from environment variable (required)
 if [ -z "$HOST_IP" ]; then
     echo "❌ Error: HOST_IP environment variable not set"

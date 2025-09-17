@@ -77,6 +77,7 @@ SSL_ENABLED=false
 StreamX will run HTTP-only on port 7000. You'll need to handle HTTPS requirements for Stremio yourself (tunnel services, reverse proxy, etc.).
 
 
+
 ### 4. Build from Source (Alternative)
 If you prefer to build from source instead of using the Docker Hub image:
 ```bash
@@ -368,6 +369,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## 🙏 Acknowledgments
 
 - Original Prowlarr-Stremio addon by [XCraftCoder](https://github.com/XCraftCoder/stremio-prowlarr)
+- SSL certificates provided by [local-ip.co](https://local-ip.co/) for seamless HTTPS integration
 - Built with Go and Fiber framework
 
 ## 📞 Support
