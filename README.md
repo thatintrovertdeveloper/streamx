@@ -60,41 +60,36 @@ docker-compose up -d
 docker-compose logs -f streamx
 ```
 
-## 🔒 Easy SSL Version (No Tunnel Setup Required)
+## 🔒 SSL Version (No Tunnel Required)
 
-**Tired of setting up tunnels?** We have an SSL version that works directly with Stremio!
+**Skip the tunnel setup!** Use our SSL version for direct Stremio integration.
 
-### Why Use SSL Version?
-- ✅ **No tunnel software** (Cloudflare, ngrok) required
-- ✅ **No external dependencies** - works offline
-- ✅ **Stable HTTPS URLs** - no dynamic tunnel URLs
-- ✅ **Built-in SSL certificates** - automatic HTTPS
-- ✅ **Standard port 443** - works with Stremio directly
+### Benefits
+- No tunnel software needed
+- Works offline  
+- Stable HTTPS URLs
+- Built-in SSL certificates
 
-### SSL Version Setup:
+### Quick SSL Setup
+1. **Find your IP**: `ipconfig` (Windows) or `ifconfig` (Mac/Linux)
+2. **Run StreamX**:
+   ```bash
+   # Replace 192.168.1.41 with your IP
+   
+   # Windows
+   set HOST_IP=192.168.1.41
+   docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=%HOST_IP% -e SSL_ENABLED=true dbytex91/streamx:ssl
+   
+   # Mac/Linux
+   HOST_IP=192.168.1.41 docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=$HOST_IP -e SSL_ENABLED=true dbytex91/streamx:ssl
+   ```
+3. **Add to Stremio**: `https://192-168-1-41.my.local-ip.co`
+
+### Alternative: Docker Compose
 ```bash
-# Download the standalone SSL compose file
 curl -O https://raw.githubusercontent.com/dbytex91/streamx/ssl-support/docker-compose-ssl-standalone.yml
-
-# Find your local IP address
-ipconfig                    # Windows
-ifconfig | grep inet       # Mac/Linux
-
-# Start with your IP (replace 192.168.1.41 with yours)
-export HOST_IP=192.168.1.41                           # Mac/Linux
-set HOST_IP=192.168.1.41                              # Windows
+export HOST_IP=192.168.1.41  # Set your IP
 docker-compose -f docker-compose-ssl-standalone.yml up -d
-
-# Add to Stremio: https://192-168-1-41.my.local-ip.co
-```
-
-**Even Simpler - One Command:**
-```bash
-# Windows
-set HOST_IP=192.168.1.41 && docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=%HOST_IP% -e SSL_ENABLED=true dbytex91/streamx:ssl
-
-# Mac/Linux  
-HOST_IP=192.168.1.41 docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=$HOST_IP -e SSL_ENABLED=true dbytex91/streamx:ssl
 ```
 
 ### 4. Build from Source (Alternative)
