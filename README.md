@@ -1,6 +1,8 @@
 # StreamX
 
-An advanced torrent streaming addon that requires either Prowlarr (for torrent indexing) or Real Debrid (for cached downloads). Features smart filtering, quality scoring, and debrid-aware optimization. Built with Go and designed for seamless integration with Stremio.
+An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and debrid-aware optimization. Built with Go and designed for seamless integration with Stremio.
+
+**New in v1.2.0**: SSL enabled by default - no tunnel setup required!
 
 ## 🚀 Features
 
@@ -11,6 +13,7 @@ An advanced torrent streaming addon that requires either Prowlarr (for torrent i
 - **Native Torrent Streaming**: Direct streaming to Stremio when debrid is unavailable
 - **Configurable Timeouts**: Adjustable search timeout (10-120 seconds)
 - **Prowlarr Integration**: Search across multiple indexers simultaneously
+- **Built-in SSL Support**: Direct HTTPS for Stremio (no tunnel required)
 - **Docker Support**: Easy deployment with Docker Compose
 
 ## 📋 Prerequisites
@@ -26,67 +29,52 @@ An advanced torrent streaming addon that requires either Prowlarr (for torrent i
 
 ## 🛠️ Installation
 
-### 1. Clone the Repository
+### 1. Download StreamX
 ```bash
 git clone https://github.com/dbytex91/streamx.git
 cd streamx
 ```
 
 ### 2. Configure Environment
-Copy the example environment file and edit as needed:
+Copy the example environment file and edit your settings:
 ```bash
-cp .env.example .env
+cp env.example .env
 ```
 
-Edit `.env` with your configuration:
-```env
-# Prowlarr Configuration (Required)
-PROWLARR_URL=http://your-prowlarr-instance:9696
-PROWLARR_API_KEY=your-prowlarr-api-key
+**Required changes in `.env`:**
+- Set `HOST_IP=your-ip-address` (find with `ipconfig` or `ifconfig`)
+- Set `PROWLARR_API_KEY=your-api-key`
+- Optionally set `REAL_DEBRID_API_KEY=your-rd-key`
 
-# Real Debrid Configuration (Optional)
-RD_API_KEY=your-real-debrid-api-key
+*SSL is enabled by default - no additional SSL configuration needed.*
 
-# Application Settings
-PORT=7000
-```
-
-### 3. Run with Docker (Recommended)
+### 3. Start StreamX with SSL
 ```bash
-# Start the services using pre-built Docker Hub image
+# Find your IP: ipconfig (Windows) or ifconfig/ip a (Mac/Linux)
+# Update HOST_IP in .env file with your actual IP
+
 docker-compose up -d
 
 # View logs
 docker-compose logs -f streamx
 ```
 
-## 🔒 SSL Version (No Tunnel Required)
+### 4. Add to Stremio
+1. **Copy HTTPS URL**: `https://your-ip-address.my.local-ip.co` (replace with your IP)
+2. **Open Stremio** → Addons → Community Addons
+3. **Paste URL** and install
 
-**Skip the tunnel setup!** Use our SSL version for direct Stremio integration.
+## 🔧 HTTP-Only Version (Advanced Users)
 
-### Benefits
-- No tunnel software needed
-- Works offline  
-- Stable HTTPS URLs
-- Built-in SSL certificates
+If you prefer to disable SSL:
 
-### Quick SSL Setup
-1. **Download compose file**:
-   ```bash
-   curl -O https://raw.githubusercontent.com/dbytex91/streamx/ssl-support/docker-compose-ssl-standalone.yml
-   ```
-2. **Create .env file**:
-   ```bash
-   # Find your IP: ipconfig (Windows) or ifconfig (Mac/Linux)
-   echo "HOST_IP=your-host-ip" > .env
-   echo "PROWLARR_API_KEY=your-api-key" >> .env
-   echo "REAL_DEBRID_API_KEY=your-rd-key" >> .env
-   ```
-3. **Start StreamX**:
-   ```bash
-   docker-compose -f docker-compose-ssl-standalone.yml up -d
-   ```
-4. **Add to Stremio**: `https://your-host-ip.my.local-ip.co`
+### Disable SSL
+Add to your `.env` file:
+```env
+SSL_ENABLED=false
+```
+
+StreamX will run HTTP-only on port 7000. You'll need to handle HTTPS requirements for Stremio yourself (tunnel services, reverse proxy, etc.).
 
 
 ### 4. Build from Source (Alternative)
@@ -118,33 +106,10 @@ go build -o bin/server cmd/server/main.go
 
 ## ⚙️ Configuration
 
-### Environment Variables Only (Recommended)
-StreamX supports configuration entirely through environment variables, eliminating the need for web UI configuration.
+**Primary**: Use `.env` file (see installation section)  
+**Alternative**: Web interface at http://localhost:7000
 
-#### Environment Variable Setup
-Create a `.env` file in your project root:
-
-```bash
-# Required: At least one service must be configured
-PROWLARR_URL=http://prowlarr:9696
-PROWLARR_API_KEY=your_prowlarr_api_key_here
-
-# Optional: Real Debrid Configuration  
-REAL_DEBRID_API_KEY=your_real_debrid_api_key_here
-```
-
-#### Installation with Environment Variables
-1. Set up your `.env` file with the required API keys
-2. Start services: `docker-compose up -d`
-3. Go to `http://localhost:7000/configure`
-4. **Leave all fields empty** - environment variables will be used automatically
-5. Click "Install" to get your Stremio addon URL
-
-#### Benefits of Environment-Only Configuration
-- **Security**: API keys stored in environment, not exposed in URLs
-- **Simplicity**: No need to fill out forms
-- **Consistency**: Same configuration across all requests
-- **Automation**: Perfect for automated deployments
+The only additional setting for SSL is your `HOST_IP` - all other configuration is standard.
 
 ### Web Configuration Interface
 1. Open your browser and navigate to: `http://localhost:7000/configure`

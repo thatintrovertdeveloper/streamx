@@ -25,7 +25,7 @@ type config struct {
 
 var (
 	maskedPathPattern = regexp.MustCompile(`^/([\w%]+)/(?:configure|stream|download|manifest)`)
-	version           = "1.1.2"
+	version           = "1.2.0"
 )
 
 func main() {
@@ -86,5 +86,42 @@ func main() {
 	app.Get("/configure", static.HandleConfigure)
 	app.Get("/:userData/configure", static.HandleConfigure)
 
+	// Check if SSL is enabled
+	sslEnabled := os.Getenv("SSL_ENABLED") == "true"
+	
+	if sslEnabled {
+		// Start HTTPS server in a goroutine
+		go func() {
+			httpsApp := fiber.New(fiber.Config{
+				AppName: "StreamX SSL",
+			})
+			
+			// Add same middleware as HTTP server
+			httpsApp.Use(cors.New())
+			httpsApp.Use(recover.New(recover.Config{
+				EnableStackTrace: true,
+			}))
+			
+			// Copy all routes to HTTPS app
+			httpsApp.Get("/manifest.json", add.HandleGetManifest)
+			httpsApp.Get("/:userData/manifest.json", add.HandleGetManifest)
+			httpsApp.Get("/logo", add.HandleLogo)
+			httpsApp.Get("/:userData/logo", add.HandleLogo)
+			httpsApp.Get("/:userData/stream/:type/:id.json", add.HandleGetStreams)
+			httpsApp.Get("/:userData/download/:infoHash/:fileID", add.HandleDownload)
+			httpsApp.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
+			httpsApp.Get("/configure", static.HandleConfigure)
+			httpsApp.Get("/:userData/configure", static.HandleConfigure)
+			
+			// SSL certificate paths
+			certFile := "/etc/ssl/local-ip-co/server.pem"
+			keyFile := "/etc/ssl/local-ip-co/server.key"
+			
+			log.Infof("Starting HTTPS server on :7443 with SSL domain: %s", os.Getenv("SSL_DOMAIN"))
+			log.Fatal(httpsApp.ListenTLS(":7443", certFile, keyFile))
+		}()
+	}
+	
+	log.Infof("Starting HTTP server on :7000")
 	log.Fatal(app.Listen(":7000"))
 }
