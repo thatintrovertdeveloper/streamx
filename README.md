@@ -78,7 +78,7 @@ docker-compose logs -f streamx
 2. **Create .env file**:
    ```bash
    # Find your IP: ipconfig (Windows) or ifconfig (Mac/Linux)
-   echo "HOST_IP=192.168.1.41" > .env
+   echo "HOST_IP=your-host-ip" > .env
    echo "PROWLARR_API_KEY=your-api-key" >> .env
    echo "REAL_DEBRID_API_KEY=your-rd-key" >> .env
    ```
@@ -86,7 +86,7 @@ docker-compose logs -f streamx
    ```bash
    docker-compose -f docker-compose-ssl-standalone.yml up -d
    ```
-4. **Add to Stremio**: `https://192-168-1-41.my.local-ip.co`
+4. **Add to Stremio**: `https://your-host-ip.my.local-ip.co`
 
 
 ### 4. Build from Source (Alternative)
