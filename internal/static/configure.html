@@ -113,11 +113,12 @@
             width: 14vh;
             margin: auto;
             margin-bottom: 3vh;
+            margin-left: 16vh;
         }
 
         .logo img,
         .logo svg {
-            width: 100%;
+            width: 115%;
         }
 
         .name {
@@ -204,7 +205,7 @@
             line-height: 1.4;
         }
     </style>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='logoGradient' x1='0%' y1='0%' x2='100%' y2='100%'><stop offset='0%' style='stop-color:%2300d4ff;stop-opacity:1' /><stop offset='50%' style='stop-color:%230099cc;stop-opacity:1' /><stop offset='100%' style='stop-color:%23006699;stop-opacity:1' /></linearGradient></defs><circle cx='50' cy='50' r='45' fill='url(%23logoGradient)'/><path d='M25 45 Q35 35 45 45 Q55 55 65 45 Q75 35 85 45' stroke='white' stroke-width='2' fill='none' opacity='0.8'/><path d='M35 35 L45 45 M45 35 L35 45' stroke='white' stroke-width='6' stroke-linecap='round'/><path d='M55 35 L65 45 M65 35 L55 45' stroke='white' stroke-width='6' stroke-linecap='round'/></svg>" type="image/svg+xml">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><path d='M25 50 Q35 40 45 50 Q55 60 65 50 Q75 40 85 50' stroke='white' stroke-width='2' fill='none' opacity='0.8'/><path d='M25 60 Q35 50 45 60 Q55 70 65 60 Q75 50 85 60' stroke='white' stroke-width='2' fill='none' opacity='0.6'/><path d='M40 38 L50 48 M50 38 L40 48' stroke='white' stroke-width='6' stroke-linecap='round'/><path d='M60 38 L70 48 M70 38 L60 48' stroke='white' stroke-width='6' stroke-linecap='round'/><circle cx='23' cy='25' r='3' fill='white' opacity='0.7'/><circle cx='86' cy='25' r='2' fill='white' opacity='0.7'/><circle cx='23' cy='77' r='2' fill='white' opacity='0.5'/><circle cx='86' cy='77' r='3' fill='white' opacity='0.5'/></svg>" type="image/svg+xml">
     <link href="https://fonts.googleapis.com/css?family=Open+Sans:400,600,700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/purecss@2.1.0/build/pure-min.css"
         integrity="sha384-yHIFVG6ClnONEA5yB5DJXfW2/KC173DIQrYoZMEtBvGzmf0PKiGyNEqe9N6BNDBH" crossorigin="anonymous">
@@ -214,38 +215,28 @@
     <div id="addon">
         <div class="logo">
             <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                    <linearGradient id="logoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" style="stop-color:#00d4ff;stop-opacity:1" />
-                        <stop offset="50%" style="stop-color:#0099cc;stop-opacity:1" />
-                        <stop offset="100%" style="stop-color:#006699;stop-opacity:1" />
-                    </linearGradient>
-                    <linearGradient id="xGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" style="stop-color:#ffffff;stop-opacity:1" />
-                        <stop offset="100%" style="stop-color:#e6f3ff;stop-opacity:1" />
-                    </linearGradient>
-                </defs>
-                <!-- Background circle with tech pattern -->
-                <circle cx="50" cy="50" r="45" fill="url(#logoGradient)" stroke="rgba(255,255,255,0.3)" stroke-width="2"/>
                 <!-- Streaming waves -->
-                <path d="M25 45 Q35 35 45 45 Q55 55 65 45 Q75 35 85 45" stroke="white" stroke-width="2" fill="none" opacity="0.8"/>
-                <path d="M25 55 Q35 45 45 55 Q55 65 65 55 Q75 45 85 55" stroke="white" stroke-width="2" fill="none" opacity="0.6"/>
-                <!-- Large X in center -->
-                <path d="M35 35 L45 45 M45 35 L35 45" stroke="url(#xGradient)" stroke-width="6" stroke-linecap="round"/>
-                <path d="M55 35 L65 45 M65 35 L55 45" stroke="url(#xGradient)" stroke-width="6" stroke-linecap="round"/>
-                <!-- Data flow indicators -->
-                <circle cx="20" cy="30" r="3" fill="white" opacity="0.7"/>
-                <circle cx="80" cy="70" r="3" fill="white" opacity="0.7"/>
-                <circle cx="25" cy="75" r="2" fill="white" opacity="0.5"/>
-                <circle cx="75" cy="25" r="2" fill="white" opacity="0.5"/>
+                <path d="M25 50 Q35 40 45 50 Q55 60 65 50 Q75 40 85 50" stroke="white" stroke-width="2" fill="none" opacity="0.8"></path>
+                <path d="M25 60 Q35 50 45 60 Q55 70 65 60 Q75 50 85 60" stroke="white" stroke-width="2" fill="none" opacity="0.6"></path>
+
+                <!-- Large X shapes slightly above waves for abstract effect -->
+                <path d="M40 38 L50 48 M50 38 L40 48" stroke="white" stroke-width="6" stroke-linecap="round"></path>
+                <path d="M60 38 L70 48 M70 38 L60 48" stroke="white" stroke-width="6" stroke-linecap="round"></path>
+
+                <!-- Data flow indicators - arranged asymmetrically -->
+                <circle cx="23" cy="25" r="3" fill="white" opacity="0.7"></circle>
+                <circle cx="86" cy="25" r="2" fill="white" opacity="0.7"></circle>
+                <circle cx="23" cy="77" r="2" fill="white" opacity="0.5"></circle>
+                <circle cx="86" cy="77" r="3" fill="white" opacity="0.5"></circle>
             </svg>
         </div>
         <h1 class="name">StreamX</h1>
-        <h2 class="version">v1.0.0</h2>
+        <h2 class="version">v1.1.2</h2>
         <h2 class="description">Advanced torrent streaming addon requiring Prowlarr or Real Debrid</h2>
         
         <div class="requirements-info">
             <p><strong>Requirements:</strong> You must have either Prowlarr (for torrent indexing) or Real Debrid (for cached downloads) configured to use this addon.</p>
+            <p><strong>Note:</strong> If API keys are set in Docker environment variables (PROWLARR_API_KEY, REAL_DEBRID_API_KEY), you can leave those fields empty in this form.</p>
         </div>
 
         <div class="separator"></div>
@@ -256,13 +247,13 @@
                 <input type="text" id="pUrl" name="pUrl" class="full-width" required value="http://prowlarr:9696"/>
             </div>
             <div class="form-element">
-                <div class="label-to-top">Prowlarr API Key:</div>
-                <input type="text" id="pKey" name="pKey" class="full-width" required />
+                <div class="label-to-top">Prowlarr API Key (optional if set in Docker):</div>
+                <input type="text" id="pKey" name="pKey" class="full-width" placeholder="Optional if configured via environment variables" />
             </div>
             <div class="form-element">
                 <div class="label-to-top">Real Debrid API Token (<a href="https://real-debrid.com/apitoken"
                         target="_blank">get here</a>) - Optional:</div>
-                <input type="text" id="rd" name="rd" class="full-width" />
+                <input type="text" id="rd" name="rd" class="full-width" placeholder="Optional if configured via environment variables" />
             </div>
             
             <div class="separator"></div>
@@ -337,9 +328,9 @@
         <div class="separator"></div>
 
         <div class="install-button-container">
-            <a id="installLink" class="install-link" href="#">
-                <button name="Install">INSTALL</button>
-            </a>
+        <a id="installLink" class="install-link" href="#">
+            <button name="Install">INSTALL</button>
+        </a>
         </div>
     </div>
     <script>

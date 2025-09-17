@@ -9,4 +9,5 @@ RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" /src
 
 FROM alpine
 COPY --from=build /bin/server /bin/server
+COPY --from=build /src/internal/static/logo.svg /bin/logo.svg
 CMD ["/bin/server"]

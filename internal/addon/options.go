@@ -1,6 +1,7 @@
 package addon
 
 import (
+	"github.com/dbytex91/streamx/internal/debrid/realdebrid"
 	"github.com/dbytex91/streamx/internal/prowlarr"
 )
 
@@ -19,6 +20,15 @@ func WithName(name string) Option {
 func WithProwlarr(jacketUrl string, jacketApiKey string) Option {
 	return func(a *Addon) {
 		a.prowlarrClient = prowlarr.New(jacketUrl, jacketApiKey)
+		a.prowlarrURL = jacketUrl
+		a.prowlarrAPIKey = jacketApiKey
+	}
+}
+
+func WithRealDebrid(apiKey string) Option {
+	return func(a *Addon) {
+		a.realDebridClient = realdebrid.New(apiKey, "")
+		a.realDebridAPIKey = apiKey
 	}
 }
 

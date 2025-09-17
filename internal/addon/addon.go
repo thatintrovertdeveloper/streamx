@@ -70,6 +70,10 @@ type Addon struct {
 
 	cinemetaClient *cinemeta.CineMeta
 	prowlarrClient *prowlarr.Prowlarr
+	prowlarrURL    string
+	prowlarrAPIKey string
+	realDebridClient *realdebrid.RealDebrid
+	realDebridAPIKey string
 	cache          *freecache.Cache
 }
 
@@ -109,15 +113,17 @@ func New(opts ...Option) *Addon {
 		opt(addon)
 	}
 
-	if addon.prowlarrClient == nil {
-		panic("prowlarr client must be provided")
+	// At least one service (Prowlarr or Real Debrid) must be configured via environment variables
+	// If none are configured via environment, users can still configure via UI
+	if addon.prowlarrClient == nil && addon.realDebridClient == nil {
+		log.Warn("No services configured via environment variables. Users must configure via UI.")
 	}
 
 	return addon
 }
 
 func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
-	_, err := parseUserData(c)
+	_, err := parseUserData(add, c)
 
 	manifest := &Manifest{
 		ID:          add.id,
@@ -149,49 +155,28 @@ func (add *Addon) HandleLogo(c *fiber.Ctx) error {
 	c.Set("Content-Type", "image/svg+xml")
 	c.Set("Cache-Control", "public, max-age=86400") // Cache for 24 hours
 	
-	// Return the same SVG logo used in the configuration page
-	logo := `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-		<defs>
-			<linearGradient id="logoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-				<stop offset="0%" style="stop-color:#00d4ff;stop-opacity:1" />
-				<stop offset="50%" style="stop-color:#0099cc;stop-opacity:1" />
-				<stop offset="100%" style="stop-color:#006699;stop-opacity:1" />
-			</linearGradient>
-			<linearGradient id="xGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-				<stop offset="0%" style="stop-color:#ffffff;stop-opacity:1" />
-				<stop offset="100%" style="stop-color:#e6f3ff;stop-opacity:1" />
-			</linearGradient>
-		</defs>
-		<!-- Background circle with tech pattern -->
-		<circle cx="50" cy="50" r="45" fill="url(#logoGradient)" stroke="rgba(255,255,255,0.3)" stroke-width="2"/>
-		<!-- Streaming waves -->
-		<path d="M25 45 Q35 35 45 45 Q55 55 65 45 Q75 35 85 45" stroke="white" stroke-width="2" fill="none" opacity="0.8"/>
-		<path d="M25 55 Q35 45 45 55 Q55 65 65 55 Q75 45 85 55" stroke="white" stroke-width="2" fill="none" opacity="0.6"/>
-		<!-- Large X in center -->
-		<path d="M35 35 L45 45 M45 35 L35 45" stroke="url(#xGradient)" stroke-width="6" stroke-linecap="round"/>
-		<path d="M55 35 L65 45 M65 35 L55 45" stroke="url(#xGradient)" stroke-width="6" stroke-linecap="round"/>
-		<!-- Data flow indicators -->
-		<circle cx="20" cy="30" r="3" fill="white" opacity="0.7"/>
-		<circle cx="80" cy="70" r="3" fill="white" opacity="0.7"/>
-		<circle cx="25" cy="75" r="2" fill="white" opacity="0.5"/>
-		<circle cx="75" cy="25" r="2" fill="white" opacity="0.5"/>
-	</svg>`
-	
-	return c.SendString(logo)
+	// Serve the static logo file
+	return c.SendFile("/bin/logo.svg")
 }
 
 func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 	infoHash := strings.ToLower(c.Params("infoHash"))
 	fileID := strings.ToLower(c.Params("fileID"))
 	ipAddress := getIPAddress(c)
-	userData, err := parseUserData(c)
+	userData, err := parseUserData(add, c)
 	if err != nil {
 		return errors.New("invalid user data")
 	}
 
+	// Use final configuration values (environment + UI overrides)
+	finalRealDebridAPIKey := userData.RDAPIKey
+	if finalRealDebridAPIKey == "" && add.realDebridAPIKey != "" {
+		finalRealDebridAPIKey = add.realDebridAPIKey
+	}
+	
 	var realDebrid *realdebrid.RealDebrid
-	if userData.RDAPIKey != "" {
-		realDebrid = realdebrid.New(userData.RDAPIKey, ipAddress)
+	if finalRealDebridAPIKey != "" {
+		realDebrid = realdebrid.New(finalRealDebridAPIKey, ipAddress)
 	}
 
 	if realDebrid == nil {
@@ -222,8 +207,15 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 }
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
+	// Parse user data once and reuse it
+	userData, err := parseUserData(add, c)
+	if err != nil {
+		log.Errorf("Failed to parse user data: %v", err)
+		userData = &UserData{SearchTimeout: "45"} // Default fallback
+	}
+	
 	compiled := regexp.MustCompile(`/stream/(movie|series).+$`)
-	p := pipe.New(add.sourceFromContext(c))
+	p := pipe.New(add.sourceFromContextWithUserData(c, userData))
 
 	p.Map(add.fetchMetaInfo)
 	p.FanOut(add.fanOutToAllIndexers)
@@ -237,12 +229,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	p.FanOut(add.locateMediaFile)
 
 	// Get user-configured timeout
-	userData, err := parseUserData(c)
-	if err != nil {
-		log.Errorf("Failed to parse user data for timeout: %v", err)
-		userData = &UserData{SearchTimeout: "45"} // Default fallback
-	}
-	
 	timeoutSeconds, err := strconv.Atoi(userData.SearchTimeout)
 	if err != nil || timeoutSeconds < 10 || timeoutSeconds > 120 {
 		timeoutSeconds = 45 // Default fallback
@@ -271,8 +257,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			// Use debrid download URL (existing behavior)
 			streamURL := r.BaseURL + compiled.ReplaceAllString(c.Path(), "/download/"+r.Torrent.InfoHash+"/"+r.MediaFile.ID)
 			streamItem = StreamItem{
-				Name:  formatStreamName(r.TitleInfo),
-				Title: formatStreamTitle(r.Torrent.Title, r.MediaFile.FileName, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name),
+				Name:  formatStreamName(r.TitleInfo, true), // Cached = true for debrid
+				Title: formatStreamTitle(r.TitleInfo, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name, true),
 				URL:   streamURL,
 				BehaviorHints: &StreamBehaviorHints{
 					VideoSize: r.MediaFile.FileSize,
@@ -282,8 +268,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else {
 			// Use native Stremio torrent streaming (when no debrid or debrid failed)
 			streamItem = StreamItem{
-				Name:     formatStreamName(r.TitleInfo),
-				Title:    formatStreamTitle(r.Torrent.Title, r.MediaFile.FileName, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name),
+				Name:     formatStreamName(r.TitleInfo, false), // Cached = false for native torrenting
+				Title:    formatStreamTitle(r.TitleInfo, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name, false),
 				InfoHash: r.Torrent.InfoHash,
 				FileIndex: 0, // For now, use first file. Could be enhanced to find specific media file
 				BehaviorHints: &StreamBehaviorHints{
@@ -308,20 +294,42 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 func (add *Addon) sourceFromContext(c *fiber.Ctx) func() ([]*streamRecord, error) {
 	return func() ([]*streamRecord, error) {
-		ipAddress := getIPAddress(c)
-
-		userData, err := parseUserData(c)
+		userData, err := parseUserData(add, c)
 		if err != nil {
 			return nil, errors.New("invalid user data")
 		}
+		return add.sourceFromContextWithUserData(c, userData)()
+	}
+}
 
-		var realDebrid *realdebrid.RealDebrid
-		if userData.RDAPIKey != "" {
-			realDebrid = realdebrid.New(userData.RDAPIKey, ipAddress)
+func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData) func() ([]*streamRecord, error) {
+	return func() ([]*streamRecord, error) {
+		ipAddress := getIPAddress(c)
+
+		// Use final configuration values (environment + UI overrides)
+		finalProwlarrURL := userData.ProwlarrURL
+		finalProwlarrAPIKey := userData.ProwlarrAPIKey
+		finalRealDebridAPIKey := userData.RDAPIKey
+		
+		// If UI values are empty, use environment variables
+		if finalProwlarrURL == "" && add.prowlarrURL != "" {
+			finalProwlarrURL = add.prowlarrURL
 		}
-		prowlarrClient := add.prowlarrClient
-		if userData.ProwlarrAPIKey != "" {
-			prowlarrClient = prowlarr.New(userData.ProwlarrURL, userData.ProwlarrAPIKey)
+		if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
+			finalProwlarrAPIKey = add.prowlarrAPIKey
+		}
+		if finalRealDebridAPIKey == "" && add.realDebridAPIKey != "" {
+			finalRealDebridAPIKey = add.realDebridAPIKey
+		}
+		
+		var realDebrid *realdebrid.RealDebrid
+		if finalRealDebridAPIKey != "" {
+			realDebrid = realdebrid.New(finalRealDebridAPIKey, ipAddress)
+		}
+		
+		var prowlarrClient *prowlarr.Prowlarr
+		if finalProwlarrURL != "" && finalProwlarrAPIKey != "" {
+			prowlarrClient = prowlarr.New(finalProwlarrURL, finalProwlarrAPIKey)
 		}
 
 		id := c.Params("id")
@@ -933,7 +941,7 @@ func getIPAddress(c *fiber.Ctx) string {
 	return ""
 }
 
-func parseUserData(c *fiber.Ctx) (*UserData, error) {
+func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	userDataRaw := c.Params("userData")
 	if userDataRaw == "" {
 		log.Errorf("No userData parameter provided")
@@ -960,12 +968,49 @@ func parseUserData(c *fiber.Ctx) (*UserData, error) {
 		userData.ProwlarrAPIKey, 
 		userData.RDAPIKey)
 
-	// Validate required fields
-	if userData.ProwlarrURL == "" || userData.ProwlarrAPIKey == "" {
-		log.Errorf("Missing required fields: ProwlarrURL=%s, ProwlarrAPIKey=%s", 
-			userData.ProwlarrURL, userData.ProwlarrAPIKey)
-		return nil, errors.New("prowlarr configuration is required")
+	// Determine final configuration (environment variables + UI overrides)
+	finalProwlarrURL := userData.ProwlarrURL
+	finalProwlarrAPIKey := userData.ProwlarrAPIKey
+	finalRealDebridAPIKey := userData.RDAPIKey
+	
+	// If UI values are empty, use environment variables
+	if finalProwlarrURL == "" && add.prowlarrURL != "" {
+		finalProwlarrURL = add.prowlarrURL
 	}
+	if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
+		finalProwlarrAPIKey = add.prowlarrAPIKey
+	}
+	if finalRealDebridAPIKey == "" && add.realDebridAPIKey != "" {
+		finalRealDebridAPIKey = add.realDebridAPIKey
+	}
+	
+	// Validate Prowlarr configuration consistency
+	// If user provides URL or API key in UI, both must be provided (or use env for missing one)
+	if (userData.ProwlarrURL != "" && userData.ProwlarrAPIKey == "") ||
+	   (userData.ProwlarrURL == "" && userData.ProwlarrAPIKey != "") {
+		// Check if we can fill the missing value from environment
+		if userData.ProwlarrURL != "" && add.prowlarrAPIKey != "" {
+			log.Infof("Using UI Prowlarr URL with environment API key")
+		} else if userData.ProwlarrAPIKey != "" && add.prowlarrURL != "" {
+			log.Infof("Using UI Prowlarr API key with environment URL")
+		} else {
+			log.Errorf("Both Prowlarr URL and API key must be provided together")
+			return nil, errors.New("prowlarr URL and API key must be provided together")
+		}
+	}
+
+	// Validate that at least one service is configured
+	prowlarrConfigured := (finalProwlarrURL != "" && finalProwlarrAPIKey != "")
+	realDebridConfigured := (finalRealDebridAPIKey != "")
+	
+	if !prowlarrConfigured && !realDebridConfigured {
+		log.Errorf("No services configured: Prowlarr or Real Debrid required")
+		return nil, errors.New("prowlarr or real debrid configuration is required")
+	}
+	
+	log.Infof("Final configuration - Prowlarr: %v (URL: %v, APIKey: %v), Real Debrid: %v (APIKey: %v)", 
+		prowlarrConfigured, finalProwlarrURL, finalProwlarrAPIKey != "",
+		realDebridConfigured, finalRealDebridAPIKey != "")
 
 	return userData, nil
 }
@@ -978,26 +1023,80 @@ func formatResolution(resolution int) string {
 	return fmt.Sprintf("%dp", resolution)
 }
 
-func formatStreamName(titleInfo *titleparser.MetaInfo) string {
-	resolution := formatResolution(titleInfo.Resolution)
-	
-	if titleInfo.Quality != "" {
-		quality := strings.ToUpper(titleInfo.Quality)
-		// Clean up quality names for display
-		quality = strings.ReplaceAll(quality, "-", " ")
-		quality = strings.ReplaceAll(quality, "_", " ")
-		return fmt.Sprintf("[%s %s]", resolution, quality)
+func formatStreamName(titleInfo *titleparser.MetaInfo, isCached bool) string {
+	// Format: StreamX on first line, [Resolution] on second line, [Codec] on third line
+	cachedIndicator := ""
+	if isCached {
+		cachedIndicator = " ⚡"
 	}
 	
-	return fmt.Sprintf("[%s]", resolution)
+	firstLine := fmt.Sprintf("StreamX%s", cachedIndicator)
+	lines := []string{firstLine}
+	
+	// Always add resolution in brackets on second line
+	resolution := formatResolution(titleInfo.Resolution)
+	lines = append(lines, fmt.Sprintf("[%s]", resolution))
+	
+	// Add codec in brackets on third line only if available
+	if titleInfo.Codec != "" {
+		codec := strings.ToUpper(titleInfo.Codec)
+		lines = append(lines, fmt.Sprintf("[%s]", codec))
+	}
+	
+	return strings.Join(lines, "\n")
 }
 
-func formatStreamTitle(torrentTitle, fileName string, fileSize uint64, seeders uint, indexerName string) string {
-	return fmt.Sprintf("%s\n%s\n%s | %d seeders | %s", 
-		torrentTitle, 
-		fileName, 
-		bytesConvert(fileSize), 
-		seeders, 
-		indexerName)
+func formatStreamTitle(titleInfo *titleparser.MetaInfo, fileSize uint64, seeders uint, indexerName string, isCached bool) string {
+	// Use clean parsed title instead of raw filename
+	cleanTitle := titleInfo.Title
+	if cleanTitle == "" {
+		cleanTitle = "Unknown Title"
+	} else {
+		// Replace dots with spaces for better readability
+		cleanTitle = strings.ReplaceAll(cleanTitle, ".", " ")
+		// Clean up multiple spaces
+		cleanTitle = strings.Join(strings.Fields(cleanTitle), " ")
+	}
+	
+	// Add year if available
+	if titleInfo.Year > 0 {
+		cleanTitle = fmt.Sprintf("%s (%d)", cleanTitle, titleInfo.Year)
+	}
+	
+	// Add season/episode info if available
+	if titleInfo.FromSeason > 0 && titleInfo.Episode > 0 {
+		cleanTitle = fmt.Sprintf("%s S%02dE%02d", cleanTitle, titleInfo.FromSeason, titleInfo.Episode)
+	} else if titleInfo.FromSeason > 0 {
+		if titleInfo.ToSeason > titleInfo.FromSeason {
+			cleanTitle = fmt.Sprintf("%s S%02d-S%02d", cleanTitle, titleInfo.FromSeason, titleInfo.ToSeason)
+		} else {
+			cleanTitle = fmt.Sprintf("%s S%02d", cleanTitle, titleInfo.FromSeason)
+		}
+	}
+	
+	// Format with emojis: Seeders | Size | Quality
+	info := fmt.Sprintf("👤 %d | 💾 %s", 
+		seeders,
+		bytesConvert(fileSize))
+	
+	// Add quality after size if available
+	if titleInfo.Quality != "" {
+		quality := strings.ToUpper(titleInfo.Quality)
+		quality = strings.ReplaceAll(quality, "-", " ")
+		quality = strings.ReplaceAll(quality, "_", " ")
+		info = fmt.Sprintf("%s | [%s]", info, quality)
+	}
+	
+	// Add provider as third line
+	provider := fmt.Sprintf("🔍 %s", indexerName)
+	
+	// Add language as fourth line if available
+	lines := []string{cleanTitle, info, provider}
+	if titleInfo.Language != "" {
+		language := strings.ToUpper(titleInfo.Language)
+		lines = append(lines, fmt.Sprintf("🌍 %s", language))
+	}
+	
+	return strings.Join(lines, "\n")
 }
 

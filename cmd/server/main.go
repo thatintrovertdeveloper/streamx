@@ -20,11 +20,12 @@ import (
 type config struct {
 	ProwlarrURL    string `env:"PROWLARR_URL"`
 	ProwlarrAPIKey string `env:"PROWLARR_API_KEY"`
+	RealDebridKey  string `env:"REAL_DEBRID_API_KEY"`
 }
 
 var (
 	maskedPathPattern = regexp.MustCompile(`^/([\w%]+)/(?:configure|stream|download|manifest)`)
-	version           = "1.0.0"
+	version           = "1.1.2"
 )
 
 func main() {
@@ -57,12 +58,23 @@ func main() {
 		DisableColors: false,
 	}))
 
-	add := addon.New(
+	opts := []addon.Option{
 		addon.WithID("com.streamx.addon"),
 		addon.WithName("StreamX"),
-		addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey),
 		addon.WithVersion(version),
-	)
+	}
+	
+	// Only add Prowlarr client if both URL and API key are provided
+	if cfg.ProwlarrURL != "" && cfg.ProwlarrAPIKey != "" {
+		opts = append(opts, addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey))
+	}
+	
+	// Only add Real Debrid client if API key is provided
+	if cfg.RealDebridKey != "" {
+		opts = append(opts, addon.WithRealDebrid(cfg.RealDebridKey))
+	}
+	
+	add := addon.New(opts...)
 
 	app.Get("/manifest.json", add.HandleGetManifest)
 	app.Get("/:userData/manifest.json", add.HandleGetManifest)

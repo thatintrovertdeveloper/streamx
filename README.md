@@ -89,6 +89,34 @@ go build -o bin/server cmd/server/main.go
 
 ## ⚙️ Configuration
 
+### Environment Variables Only (Recommended)
+StreamX supports configuration entirely through environment variables, eliminating the need for web UI configuration.
+
+#### Environment Variable Setup
+Create a `.env` file in your project root:
+
+```bash
+# Required: At least one service must be configured
+PROWLARR_URL=http://prowlarr:9696
+PROWLARR_API_KEY=your_prowlarr_api_key_here
+
+# Optional: Real Debrid Configuration  
+REAL_DEBRID_API_KEY=your_real_debrid_api_key_here
+```
+
+#### Installation with Environment Variables
+1. Set up your `.env` file with the required API keys
+2. Start services: `docker-compose up -d`
+3. Go to `http://localhost:7000/configure`
+4. **Leave all fields empty** - environment variables will be used automatically
+5. Click "Install" to get your Stremio addon URL
+
+#### Benefits of Environment-Only Configuration
+- **Security**: API keys stored in environment, not exposed in URLs
+- **Simplicity**: No need to fill out forms
+- **Consistency**: Same configuration across all requests
+- **Automation**: Perfect for automated deployments
+
 ### Web Configuration Interface
 1. Open your browser and navigate to: `http://localhost:7000/configure`
 2. Fill in the required fields:
