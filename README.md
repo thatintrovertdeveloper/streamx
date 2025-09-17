@@ -60,6 +60,38 @@ docker-compose up -d
 docker-compose logs -f streamx
 ```
 
+## 🔒 Easy SSL Version (No Tunnel Setup Required)
+
+**Tired of setting up tunnels?** We have an SSL version that works directly with Stremio!
+
+### Why Use SSL Version?
+- ✅ **No tunnel software** (Cloudflare, ngrok) required
+- ✅ **No external dependencies** - works offline
+- ✅ **Stable HTTPS URLs** - no dynamic tunnel URLs
+- ✅ **Built-in SSL certificates** - automatic HTTPS
+- ✅ **Standard port 443** - works with Stremio directly
+
+### SSL Version Setup:
+```bash
+# Get the SSL version
+git clone -b ssl-support https://github.com/dbytex91/streamx.git
+cd streamx
+
+# Or use Docker directly
+docker pull dbytex91/streamx:ssl
+
+# Find your local IP address
+ipconfig                    # Windows
+ifconfig | grep inet       # Mac/Linux
+
+# Start with your IP (replace 192.168.1.41 with yours)
+export HOST_IP=192.168.1.41                           # Mac/Linux
+set HOST_IP=192.168.1.41                              # Windows
+docker-compose -f docker-compose.ssl.yml up -d
+
+# Add to Stremio: https://192-168-1-41.my.local-ip.co
+```
+
 ### 4. Build from Source (Alternative)
 If you prefer to build from source instead of using the Docker Hub image:
 ```bash
