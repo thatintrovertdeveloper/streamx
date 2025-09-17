@@ -22,7 +22,7 @@ An advanced torrent streaming addon that requires either Prowlarr (for torrent i
 
 ### Required Services
 - **Prowlarr Instance** - Configured with torrent indexers
-- **Real Debrid Account** (Optional) - For cached torrent downloads
+- **Real Debrid Account** (Optional) - For cached torrent streaming
 
 ## 🛠️ Installation
 
@@ -73,12 +73,8 @@ docker-compose logs -f streamx
 
 ### SSL Version Setup:
 ```bash
-# Get the SSL version
-git clone -b ssl-support https://github.com/dbytex91/streamx.git
-cd streamx
-
-# Or use Docker directly
-docker pull dbytex91/streamx:ssl
+# Download the standalone SSL compose file
+curl -O https://raw.githubusercontent.com/dbytex91/streamx/ssl-support/docker-compose-ssl-standalone.yml
 
 # Find your local IP address
 ipconfig                    # Windows
@@ -87,9 +83,18 @@ ifconfig | grep inet       # Mac/Linux
 # Start with your IP (replace 192.168.1.41 with yours)
 export HOST_IP=192.168.1.41                           # Mac/Linux
 set HOST_IP=192.168.1.41                              # Windows
-docker-compose -f docker-compose.ssl.yml up -d
+docker-compose -f docker-compose-ssl-standalone.yml up -d
 
 # Add to Stremio: https://192-168-1-41.my.local-ip.co
+```
+
+**Even Simpler - One Command:**
+```bash
+# Windows
+set HOST_IP=192.168.1.41 && docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=%HOST_IP% -e SSL_ENABLED=true dbytex91/streamx:ssl
+
+# Mac/Linux  
+HOST_IP=192.168.1.41 docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=$HOST_IP -e SSL_ENABLED=true dbytex91/streamx:ssl
 ```
 
 ### 4. Build from Source (Alternative)
