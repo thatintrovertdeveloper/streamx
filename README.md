@@ -71,26 +71,23 @@ docker-compose logs -f streamx
 - Built-in SSL certificates
 
 ### Quick SSL Setup
-1. **Find your IP**: `ipconfig` (Windows) or `ifconfig` (Mac/Linux)
-2. **Run StreamX**:
+1. **Download compose file**:
    ```bash
-   # Replace 192.168.1.41 with your IP
-   
-   # Windows
-   set HOST_IP=192.168.1.41
-   docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=%HOST_IP% -e SSL_ENABLED=true dbytex91/streamx:ssl
-   
-   # Mac/Linux
-   HOST_IP=192.168.1.41 docker run -d --name streamx-ssl -p 7000:7000 -p 443:7443 -e HOST_IP=$HOST_IP -e SSL_ENABLED=true dbytex91/streamx:ssl
+   curl -O https://raw.githubusercontent.com/dbytex91/streamx/ssl-support/docker-compose-ssl-standalone.yml
    ```
-3. **Add to Stremio**: `https://192-168-1-41.my.local-ip.co`
+2. **Create .env file**:
+   ```bash
+   # Find your IP: ipconfig (Windows) or ifconfig (Mac/Linux)
+   echo "HOST_IP=192.168.1.41" > .env
+   echo "PROWLARR_API_KEY=your-api-key" >> .env
+   echo "REAL_DEBRID_API_KEY=your-rd-key" >> .env
+   ```
+3. **Start StreamX**:
+   ```bash
+   docker-compose -f docker-compose-ssl-standalone.yml up -d
+   ```
+4. **Add to Stremio**: `https://192-168-1-41.my.local-ip.co`
 
-### Alternative: Docker Compose
-```bash
-curl -O https://raw.githubusercontent.com/dbytex91/streamx/ssl-support/docker-compose-ssl-standalone.yml
-export HOST_IP=192.168.1.41  # Set your IP
-docker-compose -f docker-compose-ssl-standalone.yml up -d
-```
 
 ### 4. Build from Source (Alternative)
 If you prefer to build from source instead of using the Docker Hub image:
