@@ -57,3 +57,4 @@ go.work.sum
 .specstory/
 .cursorindexingignore
 >>>>>>> Stashed changes
+*POST.md

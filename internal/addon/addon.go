@@ -567,10 +567,51 @@ func calculateQualityScore(r *streamRecord) float64 {
 	// Source quality score (0-100) - Encoding quality
 	sourceScore := float64(getQualityScore(r.TitleInfo.Quality)) * 10 // Convert 1-10 to 10-100
 	
-	// File size score (0-100) - Larger usually means better quality
-	sizeScore := float64(r.MediaFile.FileSize) / (50 * 1024 * 1024 * 1024) * 100 // 50GB = 100
-	if sizeScore > 100 {
-		sizeScore = 100
+	// File size score (0-100) - Optimal sizes get highest scores
+	sizeGB := float64(r.MediaFile.FileSize) / (1024 * 1024 * 1024)
+	var sizeScore float64
+	
+	// Optimal size ranges for different resolutions
+	if r.TitleInfo.Resolution >= 2160 { // 4K
+		if sizeGB >= 15 && sizeGB <= 30 {
+			sizeScore = 100 // Optimal 4K size
+		} else if sizeGB >= 10 && sizeGB <= 40 {
+			sizeScore = 80 // Acceptable 4K size
+		} else if sizeGB >= 5 && sizeGB <= 50 {
+			sizeScore = 60 // Tolerable 4K size
+		} else {
+			sizeScore = 20 // Too small or too large
+		}
+	} else if r.TitleInfo.Resolution >= 1080 { // 1080p
+		if sizeGB >= 4 && sizeGB <= 15 {
+			sizeScore = 100 // Optimal 1080p size
+		} else if sizeGB >= 2 && sizeGB <= 20 {
+			sizeScore = 80 // Acceptable 1080p size
+		} else if sizeGB >= 1 && sizeGB <= 25 {
+			sizeScore = 60 // Tolerable 1080p size
+		} else {
+			sizeScore = 20 // Too small or too large
+		}
+	} else if r.TitleInfo.Resolution >= 720 { // 720p
+		if sizeGB >= 1 && sizeGB <= 8 {
+			sizeScore = 100 // Optimal 720p size
+		} else if sizeGB >= 0.5 && sizeGB <= 12 {
+			sizeScore = 80 // Acceptable 720p size
+		} else if sizeGB >= 0.3 && sizeGB <= 15 {
+			sizeScore = 60 // Tolerable 720p size
+		} else {
+			sizeScore = 20 // Too small or too large
+		}
+	} else { // 480p and below
+		if sizeGB >= 0.5 && sizeGB <= 4 {
+			sizeScore = 100 // Optimal 480p size
+		} else if sizeGB >= 0.2 && sizeGB <= 6 {
+			sizeScore = 80 // Acceptable 480p size
+		} else if sizeGB >= 0.1 && sizeGB <= 8 {
+			sizeScore = 60 // Tolerable 480p size
+		} else {
+			sizeScore = 20 // Too small or too large
+		}
 	}
 	
 	// Check if using Real Debrid (has cached files)

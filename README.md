@@ -127,7 +127,7 @@ When using direct torrent streaming, download speed is crucial:
 | **Seeders** | 40% | 0-100 | 100+ seeders = 100 points |
 | **Resolution** | 30% | 0-100 | 720p=33, 1080p=50, 4K=100 |
 | **Source Quality** | 20% | 10-100 | Web-DL=100, BluRay=80, CAM=10 |
-| **File Size** | 10% | 0-100 | 50GB = 100 points |
+| **File Size** | 10% | 0-100 | Optimal size ranges per resolution |
 
 **Example Calculation:**
 ```
@@ -146,7 +146,7 @@ When using Real Debrid, seeders become irrelevant since downloads are instant:
 |--------|--------|-------------|---------|
 | **Resolution** | 50% | 0-100 | 720p=33, 1080p=50, 4K=100 |
 | **Source Quality** | 35% | 10-100 | Web-DL=100, BluRay=80, CAM=10 |
-| **File Size** | 15% | 0-100 | 50GB = 100 points |
+| **File Size** | 15% | 0-100 | Optimal size ranges per resolution |
 
 **Example Calculation:**
 ```
@@ -177,6 +177,18 @@ Resolution Score = (Resolution in pixels) ÷ 21.6
 - 1080p (1920×1080): 50 points  
 - 1440p (2560×1440): 67 points
 - 4K (3840×2160): 100 points
+
+#### File Size Scoring System
+File size scoring uses optimal size ranges per resolution instead of "bigger is better":
+
+| Resolution | Optimal Range | Acceptable Range | Score |
+|------------|---------------|------------------|-------|
+| **4K** | 15-30GB | 10-40GB | 100 points |
+| **1080p** | 4-15GB | 2-20GB | 100 points |
+| **720p** | 1-8GB | 0.5-12GB | 100 points |
+| **480p** | 0.5-4GB | 0.2-6GB | 100 points |
+
+Files outside acceptable ranges receive significantly lower scores (20-60 points) to prioritize practical file sizes.
 
 #### Sorting Methods
 
