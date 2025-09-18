@@ -123,11 +123,19 @@ func New(opts ...Option) *Addon {
 }
 
 func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
-	_, err := parseUserData(add, c)
-
-	// Only require configuration if no environment variables are configured
-	// AND userData parsing failed
-	configRequired := err != nil && add.prowlarrClient == nil && add.realDebridClient == nil
+	// Check if this is the base route (/manifest.json) or userData route (/:userData/manifest.json)
+	userDataRaw := c.Params("userData")
+	
+	var configRequired bool
+	
+	if userDataRaw == "" {
+		// Base route - only require configuration if no environment clients are available
+		configRequired = add.prowlarrClient == nil && add.realDebridClient == nil
+	} else {
+		// userData route - try to parse userData
+		_, err := parseUserData(add, c)
+		configRequired = err != nil
+	}
 
 	manifest := &Manifest{
 		ID:          add.id,
@@ -167,15 +175,29 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 	infoHash := strings.ToLower(c.Params("infoHash"))
 	fileID := strings.ToLower(c.Params("fileID"))
 	ipAddress := getIPAddress(c)
-	userData, err := parseUserData(add, c)
-	if err != nil {
-		// If no userData but environment variables are configured, create default userData
+	
+	// Check if this is the base route (/download/...) or userData route (/:userData/download/...)
+	userDataRaw := c.Params("userData")
+	
+	var userData *UserData
+	var err error
+	
+	if userDataRaw == "" {
+		// Base route - use environment configuration if available
 		if add.realDebridClient != nil {
-			log.Infof("No userData provided for download, using environment configuration")
+			log.Infof("Using environment configuration for download")
 			userData = &UserData{}
 		} else {
 			return c.Status(400).JSON(fiber.Map{
-				"error": "Configuration required. Please configure the addon.",
+				"error": "Download requires Real Debrid configuration.",
+			})
+		}
+	} else {
+		// userData route - parse userData
+		userData, err = parseUserData(add, c)
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Invalid configuration data.",
 			})
 		}
 	}
@@ -219,17 +241,29 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 }
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
-	// Parse user data once and reuse it
-	userData, err := parseUserData(add, c)
-	if err != nil {
-		// If no userData but environment variables are configured, create default userData
+	// Check if this is the base route (/stream/...) or userData route (/:userData/stream/...)
+	userDataRaw := c.Params("userData")
+	
+	var userData *UserData
+	var err error
+	
+	if userDataRaw == "" {
+		// Base route - use environment configuration if available
 		if add.prowlarrClient != nil || add.realDebridClient != nil {
-			log.Infof("No userData provided, using environment configuration with defaults")
-			userData = &UserData{SearchTimeout: "45"} // Default fallback
+			log.Infof("Using environment configuration with default settings")
+			userData = &UserData{SearchTimeout: "45"} // Default settings
 		} else {
-			log.Errorf("Failed to parse user data and no environment variables configured: %v", err)
 			return c.Status(400).JSON(fiber.Map{
 				"error": "Configuration required. Please configure the addon.",
+			})
+		}
+	} else {
+		// userData route - parse userData
+		userData, err = parseUserData(add, c)
+		if err != nil {
+			log.Errorf("Failed to parse user data: %v", err)
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Invalid configuration data.",
 			})
 		}
 	}
