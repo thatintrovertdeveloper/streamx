@@ -3,5 +3,5 @@
 .dockerignore
 README.md
 LICENSE
-docker-compose.*
+docker compose.*
 Dockerfile

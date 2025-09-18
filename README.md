@@ -38,7 +38,7 @@ cd streamx
 ### 2. Start Prowlarr (Required First Step)
 ```bash
 # Start Prowlarr to get your API key
-docker-compose up -d prowlarr
+docker compose up -d prowlarr
 
 # Wait for Prowlarr to start, then open: http://localhost:9696
 ```
@@ -64,10 +64,10 @@ cp env.example .env
 ### 4. Start StreamX
 ```bash
 # Now start StreamX with your configuration
-docker-compose up -d
+docker compose up -d
 
 # View logs
-docker-compose logs -f streamx
+docker compose logs -f streamx
 ```
 
 ### 5. Add to Stremio
@@ -104,10 +104,10 @@ StreamX will run HTTP-only on port 7000. You'll need to handle HTTPS requirement
 If you prefer to build from source instead of using the Docker Hub image:
 ```bash
 # Use the build-specific compose file
-docker-compose -f docker-compose.build.yml up -d
+docker compose -f docker compose.build.yml up -d
 
 # View logs
-docker-compose logs -f streamx
+docker compose logs -f streamx
 ```
 
 ### 5. Alternative: Build from Source (Go)
@@ -402,7 +402,7 @@ docker run -d \
 ### Logs and Debugging
 ```bash
 # View application logs
-docker-compose logs -f streamx
+docker compose logs -f streamx
 
 # Check Prowlarr connectivity
 curl -H "X-Api-Key: your-key" http://your-prowlarr:9696/api/v1/system/status

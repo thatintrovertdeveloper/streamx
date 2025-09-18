@@ -19,7 +19,7 @@ if [ "$SSL_ENABLED" = "true" ]; then
     if [ -z "$HOST_IP" ]; then
         echo "❌ Error: HOST_IP environment variable not set"
         echo "Please set your local IP address for SSL:"
-        echo "Example: HOST_IP=192.168.1.41 docker-compose up -d"
+        echo "Example: HOST_IP=192.168.1.41 docker compose up -d"
         exit 1
     fi
     
