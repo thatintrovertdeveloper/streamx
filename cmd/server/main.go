@@ -25,7 +25,7 @@ type config struct {
 
 var (
 	maskedPathPattern = regexp.MustCompile(`^/([\w%]+)/(?:configure|stream|download|manifest)`)
-	version           = "1.2.2"
+	version           = "2.0.0"
 )
 
 func main() {

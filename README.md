@@ -2,7 +2,7 @@
 
 An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and debrid-aware optimization. Built with Go and designed for seamless integration with Stremio.
 
-**New in v1.2.0**: SSL enabled by default - no tunnel setup required!
+**New in v2.0**: Built-in SSL support + intelligent defaults - no tunnel setup required!
 
 ## 🚀 Features
 
