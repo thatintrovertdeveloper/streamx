@@ -31,7 +31,7 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 
 ### 1. Download StreamX
 ```bash
-git clone https://github.com/dbytex91/streamx.git
+git clone https://github.com/dx616b/streamx.git
 cd streamx
 ```
 
@@ -329,7 +329,7 @@ These defaults provide excellent streaming quality while maintaining good perfor
 ```yaml
 services:
   streamx:
-    image: dbytex91/streamx:latest
+    image: dx616b/streamx:latest
     ports:
       - "7000:7000"
     environment:
@@ -361,7 +361,7 @@ docker run -d \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
   -e RD_API_KEY=your-rd-key \
-  dbytex91/streamx:latest
+  dx616b/streamx:latest
 ```
 
 ## 🔧 Troubleshooting
@@ -423,8 +423,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📞 Support
 
-- **Issues**: [GitHub Issues](https://github.com/dbytex91/streamx/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/dbytex91/streamx/discussions)
+- **Issues**: [GitHub Issues](https://github.com/dx616b/streamx/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/dx616b/streamx/discussions)
 
 ---
 
