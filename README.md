@@ -60,9 +60,20 @@ docker-compose logs -f streamx
 ```
 
 ### 4. Add to Stremio
-1. **Copy HTTPS URL**: `https://your-ip-address.my.local-ip.co` (replace with your IP)
-2. **Open Stremio** → Addons → Community Addons
+
+**Option A: Using Environment Variables (Recommended)**
+1. **Copy HTTPS URL**: `https://your-ip-address.my.local-ip.co/manifest.json` (replace with your IP)
+2. **Open Stremio** → Addons → Community Addons  
 3. **Paste URL** and install
+
+**Option B: Using Web Configuration**
+1. **Configure first**: Open `https://your-ip-address.my.local-ip.co/configure` in your browser
+2. **Fill in settings**: Prowlarr URL, API key, optional Real Debrid key
+3. **Copy generated URL**: Use the manifest URL provided after configuration
+4. **Open Stremio** → Addons → Community Addons
+5. **Paste URL** and install
+
+*Note: If your `.env` file has valid API keys, Option A works immediately. If using placeholder values, use Option B to configure via web interface.*
 
 ## 🔧 HTTP-Only Version (Advanced Users)
 
@@ -107,17 +118,34 @@ go build -o bin/server cmd/server/main.go
 
 ## ⚙️ Configuration
 
-**Primary**: Use `.env` file (see installation section)  
-**Alternative**: Web interface at http://localhost:7000
+StreamX offers two configuration methods:
 
-The only additional setting for SSL is your `HOST_IP` - all other configuration is standard.
+### Method 1: Environment Variables (Recommended)
+Edit your `.env` file with actual API keys:
+```env
+PROWLARR_URL=http://localhost:9696
+PROWLARR_API_KEY=your-actual-prowlarr-api-key
+REAL_DEBRID_API_KEY=your-actual-real-debrid-key
+HOST_IP=192.168.1.41
+SSL_ENABLED=true
+```
 
-### Web Configuration Interface
-1. Open your browser and navigate to: `http://localhost:7000/configure`
+**Advantages**: 
+- Direct Stremio installation: `https://your-ip.my.local-ip.co/manifest.json`
+- No web configuration needed
+- Environment-based deployment
+
+### Method 2: Web Configuration Interface
+1. Open your browser: `https://your-ip.my.local-ip.co/configure`
 2. Fill in the required fields:
    - **Prowlarr URL**: Your Prowlarr instance URL
    - **Prowlarr API Key**: Your Prowlarr API key
    - **Real Debrid API Token** (Optional): For cached downloads
+
+**Advantages**:
+- User-friendly web interface
+- Per-user configuration with custom URLs
+- Advanced filtering options available
 
 ### Advanced Configuration Options
 
@@ -235,10 +263,23 @@ Files outside acceptable ranges receive significantly lower scores (20-60 points
 ## 🔗 Stremio Integration
 
 ### Adding the Addon
+
+**Method 1: Direct Installation (Environment Variables)**
 1. Open Stremio
 2. Go to **Addons** → **Add addon**
-3. Enter the addon URL: `http://your-server-ip:7000/manifest.json`
+3. Enter the addon URL: `https://your-ip-address.my.local-ip.co/manifest.json`
 4. Click **Install**
+
+*This works when your `.env` file has valid Prowlarr API keys.*
+
+**Method 2: Web Configuration First**
+1. Open browser: `https://your-ip-address.my.local-ip.co/configure`
+2. Configure Prowlarr URL, API key, and optional Real Debrid
+3. Copy the generated manifest URL from the configuration page
+4. Open Stremio → **Addons** → **Add addon**
+5. Paste the URL and click **Install**
+
+*Use this method if you prefer web configuration or have placeholder values in `.env`.*
 
 ### Using the Addon
 1. Browse your library in Stremio
