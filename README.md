@@ -35,7 +35,20 @@ git clone https://github.com/dx616b/streamx.git
 cd streamx
 ```
 
-### 2. Configure Environment
+### 2. Start Prowlarr (Required First Step)
+```bash
+# Start Prowlarr to get your API key
+docker-compose up -d prowlarr
+
+# Wait for Prowlarr to start, then open: http://localhost:9696
+```
+
+**Configure Prowlarr:**
+1. **Add Indexers**: Go to Indexers → Add Indexer → Choose your preferred torrent sites
+2. **Get API Key**: Go to Settings → General → Security → Copy the API Key
+3. **Note the API Key** - you'll need it for the next step
+
+### 3. Configure Environment
 Copy the example environment file and edit your settings:
 ```bash
 cp env.example .env
@@ -43,23 +56,21 @@ cp env.example .env
 
 **Required changes in `.env`:**
 - Set `HOST_IP=your-ip-address` (find with `ipconfig` or `ifconfig`)
-- Set `PROWLARR_API_KEY=your-api-key`
+- Set `PROWLARR_API_KEY=your-actual-api-key` (from step 2)
 - Optionally set `REAL_DEBRID_API_KEY=your-rd-key`
 
 *SSL is enabled by default - no additional SSL configuration needed.*
 
-### 3. Start StreamX with SSL
+### 4. Start StreamX
 ```bash
-# Find your IP: ipconfig (Windows) or ifconfig/ip a (Mac/Linux)
-# Update HOST_IP in .env file with your actual IP
-
+# Now start StreamX with your configuration
 docker-compose up -d
 
 # View logs
 docker-compose logs -f streamx
 ```
 
-### 4. Add to Stremio
+### 5. Add to Stremio
 
 **Option A: Using Environment Variables (Recommended)**
 1. **Copy HTTPS URL**: `https://your-ip-address.my.local-ip.co/manifest.json` (replace with your IP)
