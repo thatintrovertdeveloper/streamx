@@ -1131,6 +1131,9 @@ func formatStreamTitle(titleInfo *titleparser.MetaInfo, fileSize uint64, seeders
 		}
 	}
 	
+	// Debug: Log seeder count to help diagnose the 100-seeder issue
+	log.Infof("Torrent: %s | Seeders: %d | Indexer: %s", cleanTitle, seeders, indexerName)
+	
 	// Format with emojis: Seeders | Size | Quality
 	info := fmt.Sprintf("👤 %d | 💾 %s", 
 		seeders,
