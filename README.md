@@ -31,13 +31,13 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 
 ### 1. Download StreamX
 ```bash
-git clone https://github.com/dx616b/streamx.git
+git clone https://gitlab.com/dx616b/streamx.git
 cd streamx
 ```
 
 ### 2. Start Prowlarr (Required First Step)
 ```bash
-# Start Prowlarr to get your API key
+# Start Prowlarr only to get your API key
 docker compose up -d prowlarr
 
 # Wait for Prowlarr to start, then open: http://localhost:9696
@@ -63,7 +63,7 @@ cp env.example .env
 
 ### 4. Start StreamX
 ```bash
-# Now start StreamX with your configuration
+# Now start everything with your configuration
 docker compose up -d
 
 # View logs
