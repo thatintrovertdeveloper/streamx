@@ -1,6 +1,6 @@
 services:
   streamx:
-    image: dbytex91/streamx:latest
+    image: dx616b/streamx:latest
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
