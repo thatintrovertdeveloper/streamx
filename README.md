@@ -31,7 +31,7 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 
 ### 1. Download StreamX
 ```bash
-git clone https://github.com/dx616b/streamx.git
+git clone https://gitlab.com/dx616b/streamx.git
 cd streamx
 ```
 
