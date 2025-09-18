@@ -127,36 +127,9 @@ go build -o bin/server cmd/server/main.go
 ./bin/server
 ```
 
-## ⚙️ Configuration
+## ⚙️ Advanced Configuration
 
-StreamX offers two configuration methods:
-
-### Method 1: Environment Variables (Recommended)
-Edit your `.env` file with actual API keys:
-```env
-PROWLARR_URL=http://localhost:9696
-PROWLARR_API_KEY=your-actual-prowlarr-api-key
-REAL_DEBRID_API_KEY=your-actual-real-debrid-key
-HOST_IP=192.168.1.41
-SSL_ENABLED=true
-```
-
-**Advantages**: 
-- Direct Stremio installation: `https://your-ip.my.local-ip.co/manifest.json`
-- No web configuration needed
-- Environment-based deployment
-
-### Method 2: Web Configuration Interface
-1. Open your browser: `https://your-ip.my.local-ip.co/configure`
-2. Fill in the required fields:
-   - **Prowlarr URL**: Your Prowlarr instance URL
-   - **Prowlarr API Key**: Your Prowlarr API key
-   - **Real Debrid API Token** (Optional): For cached downloads
-
-**Advantages**:
-- User-friendly web interface
-- Per-user configuration with custom URLs
-- Advanced filtering options available
+For advanced users who want to customize filtering and performance settings beyond the optimized defaults, use the web interface at `https://your-ip.my.local-ip.co/configure`.
 
 ### Advanced Configuration Options
 
