@@ -304,11 +304,19 @@ Files outside acceptable ranges receive significantly lower scores (20-60 points
 
 ## 📊 Performance
 
-### Recommended Settings
+### Default Settings (Optimized for Best Experience)
+StreamX now includes intelligent defaults that work great out of the box:
+
+- **Min Resolution**: 720p (avoids low-quality releases)
+- **Max Resolution**: 4K (includes all high-quality options)
+- **Min File Size**: 0.5GB (filters out very low quality)
+- **Max File Size**: 25GB (avoids oversized files)
+- **Min Seeders**: 5 (ensures reliable download speeds)
 - **Search Timeout**: 45 seconds (balance between completeness and speed)
-- **Sort Method**: Quality Score for best overall results
-- **Min Seeders**: 5-10 for reliable downloads
-- **Max File Size**: 30GB to avoid oversized files
+- **Sort Method**: Quality Score (optimal speed + quality balance)
+- **Excluded Qualities**: cam, camrip, telesync, etc. (blocks poor quality sources)
+
+These defaults provide excellent streaming quality while maintaining good performance. You can customize them via the web interface if needed.
 
 ### Indexer Performance
 - **Fast Indexers**: YTS, RARBG (1-2 seconds)

@@ -185,8 +185,8 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 	if userDataRaw == "" {
 		// Base route - use environment configuration if available
 		if add.realDebridClient != nil {
-			log.Infof("Using environment configuration for download")
-			userData = &UserData{}
+			log.Infof("Using environment configuration for download with default settings")
+			userData = NewUserDataWithDefaults()
 		} else {
 			return c.Status(400).JSON(fiber.Map{
 				"error": "Download requires Real Debrid configuration.",
@@ -250,8 +250,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	if userDataRaw == "" {
 		// Base route - use environment configuration if available
 		if add.prowlarrClient != nil || add.realDebridClient != nil {
-			log.Infof("Using environment configuration with default settings")
-			userData = &UserData{SearchTimeout: "45"} // Default settings
+			log.Infof("Using environment configuration with optimized default settings")
+			userData = NewUserDataWithDefaults()
 		} else {
 			return c.Status(400).JSON(fiber.Map{
 				"error": "Configuration required. Please configure the addon.",
@@ -1016,6 +1016,9 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 		log.Errorf("Failed JSON unmarshal userdata %s: %v", userDataJson, err)
 		return nil, errors.New("invalid userData")
 	}
+
+	// Apply defaults for any missing values
+	userData.ApplyDefaults()
 
 	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s, RDAPIKey=%s", 
 		userData.ProwlarrURL, 

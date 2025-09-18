@@ -264,7 +264,7 @@
                 <select id="minRes" name="minRes" class="full-width">
                     <option value="0">Any</option>
                     <option value="480">480p</option>
-                    <option value="720">720p</option>
+                    <option value="720" selected>720p (Recommended)</option>
                     <option value="1080">1080p</option>
                     <option value="2160">4K</option>
                 </select>
@@ -277,23 +277,32 @@
                     <option value="480">480p</option>
                     <option value="720">720p</option>
                     <option value="1080">1080p</option>
-                    <option value="2160">4K</option>
+                    <option value="2160" selected>4K (Default)</option>
                 </select>
             </div>
             
             <div class="form-element">
                 <div class="label-to-top">Minimum File Size (GB):</div>
-                <input type="number" id="minSize" name="minSize" class="full-width" min="0" step="0.1" value="0.1" />
+                <input type="number" id="minSize" name="minSize" class="full-width" min="0" step="0.1" value="0.5" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    0.5GB minimum helps avoid very low quality releases
+                </p>
             </div>
             
             <div class="form-element">
                 <div class="label-to-top">Maximum File Size (GB):</div>
-                <input type="number" id="maxSize" name="maxSize" class="full-width" min="0" step="0.1" value="30" />
+                <input type="number" id="maxSize" name="maxSize" class="full-width" min="0" step="0.1" value="25" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    25GB maximum to avoid oversized files
+                </p>
             </div>
             
             <div class="form-element">
                 <div class="label-to-top">Minimum Seeders:</div>
-                <input type="number" id="minSeeders" name="minSeeders" class="full-width" min="0" value="1" />
+                <input type="number" id="minSeeders" name="minSeeders" class="full-width" min="0" value="5" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    5 seeders minimum for reliable download speeds
+                </p>
             </div>
             
             <div class="form-element">
