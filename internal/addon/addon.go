@@ -125,6 +125,10 @@ func New(opts ...Option) *Addon {
 func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
 	_, err := parseUserData(add, c)
 
+	// Only require configuration if no environment variables are configured
+	// AND userData parsing failed
+	configRequired := err != nil && add.prowlarrClient == nil && add.realDebridClient == nil
+
 	manifest := &Manifest{
 		ID:          add.id,
 		Name:        add.name,
@@ -143,7 +147,7 @@ func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
 		Logo:       c.BaseURL() + "/logo",
 		BehaviorHints: &BehaviorHints{
 			Configurable:          true,
-			ConfigurationRequired: err != nil,
+			ConfigurationRequired: configRequired,
 		},
 	}
 
@@ -165,7 +169,15 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 	ipAddress := getIPAddress(c)
 	userData, err := parseUserData(add, c)
 	if err != nil {
-		return errors.New("invalid user data")
+		// If no userData but environment variables are configured, create default userData
+		if add.realDebridClient != nil {
+			log.Infof("No userData provided for download, using environment configuration")
+			userData = &UserData{}
+		} else {
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Configuration required. Please configure the addon.",
+			})
+		}
 	}
 
 	// Use final configuration values (environment + UI overrides)
@@ -210,8 +222,16 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Parse user data once and reuse it
 	userData, err := parseUserData(add, c)
 	if err != nil {
-		log.Errorf("Failed to parse user data: %v", err)
-		userData = &UserData{SearchTimeout: "45"} // Default fallback
+		// If no userData but environment variables are configured, create default userData
+		if add.prowlarrClient != nil || add.realDebridClient != nil {
+			log.Infof("No userData provided, using environment configuration with defaults")
+			userData = &UserData{SearchTimeout: "45"} // Default fallback
+		} else {
+			log.Errorf("Failed to parse user data and no environment variables configured: %v", err)
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Configuration required. Please configure the addon.",
+			})
+		}
 	}
 	
 	compiled := regexp.MustCompile(`/stream/(movie|series).+$`)

@@ -6,8 +6,11 @@ services:
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
       - REAL_DEBRID_API_KEY=${REAL_DEBRID_API_KEY}
       - PRODUCTION=true
+      - SSL_ENABLED=${SSL_ENABLED:-true}
+      - HOST_IP=${HOST_IP}
     ports:
-      - 7000:7000
+      - 7000:7000   # HTTP for configuration
+      - 443:7443    # HTTPS for Stremio (when SSL enabled)
     depends_on:
       - prowlarr
     networks:
