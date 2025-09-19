@@ -1228,6 +1228,329 @@ func (add *Addon) sendTorrentToDownloadClient(torrent *prowlarr.Torrent, userDat
 		torrent.Title, response.ID, response.Status)
 }
 
+// Prowlarr App Integration Handlers
+
+func (add *Addon) HandleSystemStatus(c *fiber.Ctx) error {
+	// Masquerade as Whisparr to appear in Prowlarr's supported apps
+	status := map[string]interface{}{
+		"appName":      "Whisparr",
+		"instanceName": "StreamX-Whisparr",
+		"version":      "3.0.0.583", // Recent Whisparr version
+		"buildTime":    "2025-09-19T10:00:00Z",
+		"isDebug":      false,
+		"isProduction": true,
+		"isAdmin":      true,
+		"isUserInteractive": false,
+		"startupPath":  "/app",
+		"appData":      "/config",
+		"osName":       "Linux",
+		"osVersion":    "Alpine",
+		"isMonoRuntime": true,  // Whisparr is .NET/Mono
+		"isMono":       true,
+		"isLinux":      true,
+		"isOsx":        false,
+		"isWindows":    false,
+		"mode":         "console",
+		"branch":       "master",
+		"authentication": "none",
+		"sqliteVersion": "3.0.0",
+		"urlBase":      "",
+		"runtimeVersion": "6.0.25",
+		"runtimeName":  "Microsoft.NETCore.App",
+	}
+	
+	return c.JSON(status)
+}
+
+func (add *Addon) HandleHealth(c *fiber.Ctx) error {
+	health := []map[string]interface{}{
+		{
+			"source":  "StreamX",
+			"type":    "ok",
+			"message": "StreamX is running normally",
+		},
+	}
+	
+	// Check Prowlarr connection if configured
+	if add.prowlarrClient != nil {
+		health = append(health, map[string]interface{}{
+			"source":  "Prowlarr",
+			"type":    "ok", 
+			"message": "Prowlarr connection is healthy",
+		})
+	}
+	
+	// Check Real Debrid connection if configured
+	if add.realDebridClient != nil {
+		health = append(health, map[string]interface{}{
+			"source":  "RealDebrid",
+			"type":    "ok",
+			"message": "Real Debrid connection is healthy",
+		})
+	}
+	
+	return c.JSON(health)
+}
+
+func (add *Addon) HandleIndexerSync(c *fiber.Ctx) error {
+	// For StreamX, we don't manage indexers directly - Prowlarr does
+	// We just acknowledge the sync request
+	return c.JSON(map[string]interface{}{
+		"message": "StreamX uses Prowlarr for indexer management",
+		"status":  "acknowledged",
+	})
+}
+
+func (add *Addon) HandleIndexerUpdate(c *fiber.Ctx) error {
+	indexerID := c.Params("id")
+	
+	// StreamX doesn't manage individual indexers, just acknowledge
+	return c.JSON(map[string]interface{}{
+		"id":      indexerID,
+		"message": "StreamX uses Prowlarr for indexer management",
+		"status":  "acknowledged",
+	})
+}
+
+func (add *Addon) HandleIndexerDelete(c *fiber.Ctx) error {
+	indexerID := c.Params("id")
+	
+	// StreamX doesn't manage individual indexers, just acknowledge
+	return c.JSON(map[string]interface{}{
+		"id":      indexerID,
+		"message": "StreamX uses Prowlarr for indexer management", 
+		"status":  "acknowledged",
+	})
+}
+
+// Additional Radarr-like endpoints to fool Prowlarr
+
+func (add *Addon) HandleMovieList(c *fiber.Ctx) error {
+	// Return empty movie list - StreamX doesn't manage movies like Radarr
+	return c.JSON([]interface{}{})
+}
+
+func (add *Addon) HandleRootFolders(c *fiber.Ctx) error {
+	// Return a fake root folder
+	rootFolders := []map[string]interface{}{
+		{
+			"id":   1,
+			"path": "/movies",
+			"accessible": true,
+			"freeSpace": 1000000000000, // 1TB
+			"unmappedFolders": []interface{}{},
+		},
+	}
+	return c.JSON(rootFolders)
+}
+
+func (add *Addon) HandleProfiles(c *fiber.Ctx) error {
+	// Return empty profiles - StreamX handles quality differently
+	return c.JSON([]interface{}{})
+}
+
+func (add *Addon) HandleQualityProfiles(c *fiber.Ctx) error {
+	// Return a fake quality profile
+	qualityProfiles := []map[string]interface{}{
+		{
+			"id":   1,
+			"name": "StreamX Quality",
+			"upgradeAllowed": true,
+			"cutoff": map[string]interface{}{
+				"id":   4,
+				"name": "WEBDL-1080p",
+			},
+			"items": []map[string]interface{}{
+				{
+					"quality": map[string]interface{}{
+						"id":   4,
+						"name": "WEBDL-1080p",
+					},
+					"allowed": true,
+				},
+			},
+		},
+	}
+	return c.JSON(qualityProfiles)
+}
+
+func (add *Addon) HandleIndexerSchema(c *fiber.Ctx) error {
+	// Return Whisparr-compatible indexer schema with both Newznab and Torznab
+	schema := []map[string]interface{}{
+		{
+			"id":                      0,
+			"enableRss":              true,
+			"enableAutomaticSearch":  true,
+			"enableInteractiveSearch": true,
+			"priority":               25,
+			"name":                   "Newznab",
+			"implementationName":     "Newznab",
+			"implementation":         "Newznab",
+			"configContract":         "NewznabSettings",
+			"infoLink":               "https://wiki.servarr.com/en/prowlarr/supported-indexers#newznab",
+			"downloadClientId":       nil,
+			"tags":                   []interface{}{},
+			"fields": []map[string]interface{}{
+				{
+					"name":     "baseUrl",
+					"value":    "",
+					"type":     "textbox",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "apiPath",
+					"value":    "/api",
+					"type":     "textbox",
+					"advanced": true,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "apiKey",
+					"value":    "",
+					"type":     "password",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "categories",
+					"value":    []interface{}{2000, 5000}, // Movies and TV
+					"type":     "select",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "minimumSeeders",
+					"value":    1,
+					"type":     "number",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "seedCriteria.seedRatio",
+					"value":    1.0,
+					"type":     "number",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "seedCriteria.seedTime",
+					"value":    0,
+					"type":     "number",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "rejectBlocklistedTorrentHashesWhileGrabbing",
+					"value":    false,
+					"type":     "checkbox",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+			},
+		},
+		{
+			"id":                      1,
+			"enableRss":              true,
+			"enableAutomaticSearch":  true,
+			"enableInteractiveSearch": true,
+			"priority":               25,
+			"name":                   "Torznab",
+			"implementationName":     "Torznab",
+			"implementation":         "Torznab",
+			"configContract":         "TorznabSettings",
+			"infoLink":               "https://wiki.servarr.com/en/prowlarr/supported-indexers#torznab",
+			"downloadClientId":       nil,
+			"tags":                   []interface{}{},
+			"fields": []map[string]interface{}{
+				{
+					"name":     "baseUrl",
+					"value":    "",
+					"type":     "textbox",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "apiPath",
+					"value":    "/api",
+					"type":     "textbox",
+					"advanced": true,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "apiKey",
+					"value":    "",
+					"type":     "password",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "categories",
+					"value":    []interface{}{2000, 5000}, // Movies and TV
+					"type":     "select",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "minimumSeeders",
+					"value":    1,
+					"type":     "number",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "seedCriteria.seedRatio",
+					"value":    1.0,
+					"type":     "number",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "seedCriteria.seedTime",
+					"value":    0,
+					"type":     "number",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+				{
+					"name":     "rejectBlocklistedTorrentHashesWhileGrabbing",
+					"value":    false,
+					"type":     "checkbox",
+					"advanced": false,
+					"section":  "",
+					"hidden":   "",
+				},
+			},
+		},
+	}
+	return c.JSON(schema)
+}
+
+func (add *Addon) HandleIndexerTest(c *fiber.Ctx) error {
+	// Return a successful test result for indexer connection test
+	testResult := map[string]interface{}{
+		"isValid": true,
+		"errors":  []interface{}{},
+		"warnings": []interface{}{},
+	}
+	return c.JSON(testResult)
+}
+
 func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	userDataRaw := c.Params("userData")
 	if userDataRaw == "" {

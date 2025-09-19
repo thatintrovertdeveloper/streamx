@@ -88,6 +88,33 @@ func main() {
 	app.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 	app.Post("/trigger-download/:infoHash", add.HandleTriggerDownload)
 	app.Post("/:userData/trigger-download/:infoHash", add.HandleTriggerDownload)
+	
+	// Prowlarr App Integration endpoints (masquerading as Radarr)
+	// v1 endpoints
+	app.Get("/api/v1/system/status", add.HandleSystemStatus)
+	app.Get("/api/v1/health", add.HandleHealth)
+	app.Post("/api/v1/indexer", add.HandleIndexerSync)
+	app.Put("/api/v1/indexer/:id", add.HandleIndexerUpdate)
+	app.Delete("/api/v1/indexer/:id", add.HandleIndexerDelete)
+	app.Get("/api/v1/movie", add.HandleMovieList)
+	app.Get("/api/v1/rootfolder", add.HandleRootFolders)
+	app.Get("/api/v1/profile", add.HandleProfiles)
+	app.Get("/api/v1/qualityprofile", add.HandleQualityProfiles)
+	app.Get("/api/v1/indexer/schema", add.HandleIndexerSchema)
+	
+	// v3 endpoints that Prowlarr expects
+	app.Get("/api/v3/system/status", add.HandleSystemStatus)
+	app.Get("/api/v3/health", add.HandleHealth)
+	app.Get("/api/v3/indexer/schema", add.HandleIndexerSchema)
+	app.Post("/api/v3/indexer", add.HandleIndexerSync)
+	app.Post("/api/v3/indexer/test", add.HandleIndexerTest)
+	app.Put("/api/v3/indexer/:id", add.HandleIndexerUpdate)
+	app.Delete("/api/v3/indexer/:id", add.HandleIndexerDelete)
+	app.Get("/api/v3/movie", add.HandleMovieList)
+	app.Get("/api/v3/rootfolder", add.HandleRootFolders)
+	app.Get("/api/v3/profile", add.HandleProfiles)
+	app.Get("/api/v3/qualityprofile", add.HandleQualityProfiles)
+	
 	app.Get("/configure", static.HandleConfigure)
 	app.Get("/:userData/configure", static.HandleConfigure)
 
@@ -120,6 +147,33 @@ func main() {
 			httpsApp.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 			httpsApp.Post("/trigger-download/:infoHash", add.HandleTriggerDownload)
 			httpsApp.Post("/:userData/trigger-download/:infoHash", add.HandleTriggerDownload)
+			
+			// Prowlarr App Integration endpoints (masquerading as Radarr)
+			// v1 endpoints
+			httpsApp.Get("/api/v1/system/status", add.HandleSystemStatus)
+			httpsApp.Get("/api/v1/health", add.HandleHealth)
+			httpsApp.Post("/api/v1/indexer", add.HandleIndexerSync)
+			httpsApp.Put("/api/v1/indexer/:id", add.HandleIndexerUpdate)
+			httpsApp.Delete("/api/v1/indexer/:id", add.HandleIndexerDelete)
+			httpsApp.Get("/api/v1/movie", add.HandleMovieList)
+			httpsApp.Get("/api/v1/rootfolder", add.HandleRootFolders)
+			httpsApp.Get("/api/v1/profile", add.HandleProfiles)
+			httpsApp.Get("/api/v1/qualityprofile", add.HandleQualityProfiles)
+			httpsApp.Get("/api/v1/indexer/schema", add.HandleIndexerSchema)
+			
+			// v3 endpoints that Prowlarr expects
+			httpsApp.Get("/api/v3/system/status", add.HandleSystemStatus)
+			httpsApp.Get("/api/v3/health", add.HandleHealth)
+			httpsApp.Get("/api/v3/indexer/schema", add.HandleIndexerSchema)
+			httpsApp.Post("/api/v3/indexer", add.HandleIndexerSync)
+			httpsApp.Post("/api/v3/indexer/test", add.HandleIndexerTest)
+			httpsApp.Put("/api/v3/indexer/:id", add.HandleIndexerUpdate)
+			httpsApp.Delete("/api/v3/indexer/:id", add.HandleIndexerDelete)
+			httpsApp.Get("/api/v3/movie", add.HandleMovieList)
+			httpsApp.Get("/api/v3/rootfolder", add.HandleRootFolders)
+			httpsApp.Get("/api/v3/profile", add.HandleProfiles)
+			httpsApp.Get("/api/v3/qualityprofile", add.HandleQualityProfiles)
+			
 			httpsApp.Get("/configure", static.HandleConfigure)
 			httpsApp.Get("/:userData/configure", static.HandleConfigure)
 			

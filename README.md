@@ -172,6 +172,24 @@ StreamX can automatically download and seed torrents from private trackers to ma
 - Download client should have appropriate seeding rules configured
 - Private tracker domains must be listed in the configuration
 
+#### Prowlarr App Integration
+StreamX can be added as an application in Prowlarr for better integration and management.
+
+**To add StreamX to Prowlarr:**
+1. Go to Prowlarr → Settings → Apps
+2. Click the "+" button to add a new application
+3. Configure the connection:
+   - **Name**: StreamX
+   - **Application Server**: `http://streamx:7000` (or your StreamX URL)
+   - **API Key**: Not required (StreamX doesn't use API keys)
+   - **Sync Level**: Choose your preferred sync level
+4. Test the connection and save
+
+**Benefits of Prowlarr Integration:**
+- Monitor StreamX health status from Prowlarr
+- Centralized application management
+- Better visibility into the streaming + download workflow
+
 ### Quality Score Algorithm
 
 StreamX uses an intelligent scoring system to rank torrents for optimal streaming experience. The algorithm adapts based on whether you're using Real Debrid or native torrent streaming.
