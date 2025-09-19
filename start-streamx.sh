@@ -30,7 +30,7 @@ if [ "$SSL_ENABLED" = "true" ]; then
     echo "Host IP: $HOST_IP"
     echo "SSL Domain: $SSL_DOMAIN"
     echo "=================================="
-    echo "🎉 StreamX v2.0 Ready!"
+    echo "🎉 StreamX v2.2 Ready!"
     echo "=================================="
     echo "🎬 For Stremio (Method 1): https://${SSL_DOMAIN}/manifest.json"
     echo "🔧 For Stremio (Method 2): https://${SSL_DOMAIN}/configure (click INSTALL button)"
