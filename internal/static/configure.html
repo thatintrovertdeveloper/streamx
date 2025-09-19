@@ -332,6 +332,37 @@
                     Quality Score: Best overall torrents first (speed + quality). Diversity: Mix of 720p/1080p/4K.
                 </p>
             </div>
+            
+            <div class="separator"></div>
+            <h3>Download & Seeding Settings</h3>
+            <p style="font-size: 1.6vh; opacity: 0.9; margin-bottom: 2vh;">
+                Configure automatic downloading for private trackers to maintain seeding ratios.
+            </p>
+            
+            <div class="form-element">
+                <input type="checkbox" id="enableDownloads" name="enableDownloads" style="margin-right: 1vh;" />
+                <label for="enableDownloads" class="label-to-right">Enable automatic downloads for private trackers</label>
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    When enabled, torrents from private trackers will be sent to Prowlarr's download client for seeding.
+                </p>
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Download Client ID:</div>
+                <input type="number" id="downloadClientId" name="downloadClientId" class="full-width" min="1" value="1" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    ID of the download client configured in Prowlarr (usually 1 for the first client).
+                </p>
+            </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Private Tracker Domains (comma-separated):</div>
+                <input type="text" id="privateTrackers" name="privateTrackers" class="full-width" 
+                       placeholder="example: tracker1.com, tracker2.org, tracker3.net" />
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    List domains of your private trackers. Only torrents from these trackers will be downloaded.
+                </p>
+            </div>
         </form>
 
         <div class="separator"></div>

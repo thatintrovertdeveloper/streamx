@@ -236,8 +236,56 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 		downloadURL = string(rawDownloadURL)
 	}
 
+	// Trigger download to Prowlarr if configured (user is actually streaming this torrent)
+	if userData.EnableDownloads {
+		go add.triggerDownloadForInfoHash(infoHash, userData)
+	}
+
 	c.Response().Header.Add("Cache-control", "max-age=86400, public")
 	return c.Redirect(downloadURL)
+}
+
+func (add *Addon) HandleTriggerDownload(c *fiber.Ctx) error {
+	infoHash := strings.ToLower(c.Params("infoHash"))
+	
+	// Check if this is the base route or userData route
+	userDataRaw := c.Params("userData")
+	
+	var userData *UserData
+	var err error
+	
+	if userDataRaw == "" {
+		// Base route - use environment configuration if available
+		if add.prowlarrClient != nil {
+			userData = NewUserDataWithDefaults()
+		} else {
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Download requires Prowlarr configuration.",
+			})
+		}
+	} else {
+		// userData route - parse userData
+		userData, err = parseUserData(add, c)
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Invalid configuration data.",
+			})
+		}
+	}
+	
+	if !userData.EnableDownloads {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "Downloads are not enabled in configuration.",
+		})
+	}
+	
+	// Trigger download for the specified torrent
+	go add.triggerDownloadForInfoHash(infoHash, userData)
+	
+	return c.JSON(fiber.Map{
+		"success": true,
+		"message": "Download triggered for torrent " + infoHash,
+	})
 }
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
@@ -331,6 +379,10 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 					FileName:  path.Base(r.MediaFile.FileName),
 				},
 			}
+			
+			// For native torrenting, we need to create a callback URL that Stremio can ping
+			// when the user actually starts streaming. This is optional and depends on Stremio behavior.
+			// For now, we'll rely on the user manually triggering downloads if needed.
 		}
 
 		results = append(results, streamItem)
@@ -535,6 +587,9 @@ func (add *Addon) enrichInfoHash(r *streamRecord) ([]*streamRecord, error) {
 		log.Errorf("Failed to cache the InfoHash due to: %v", err)
 		return nil, nil
 	}
+
+	// Cache torrent metadata for potential download later
+	add.cacheTorrentMetadata(r.Torrent, r.Indexer)
 
 	return []*streamRecord{r}, nil
 }
@@ -993,6 +1048,167 @@ func getIPAddress(c *fiber.Ctx) string {
 	}
 
 	return ""
+}
+
+// shouldDownloadTorrent determines if a torrent should be sent to download client
+func (add *Addon) shouldDownloadTorrent(r *streamRecord, userData *UserData) bool {
+	// If no private trackers configured, don't download
+	if userData.PrivateTrackers == "" {
+		return false
+	}
+	
+	// Check if this torrent is from a private tracker
+	return add.isPrivateTracker(r.Torrent, userData.PrivateTrackers)
+}
+
+// isPrivateTracker checks if a torrent is from a private tracker
+func (add *Addon) isPrivateTracker(torrent *prowlarr.Torrent, privateTrackers string) bool {
+	if privateTrackers == "" {
+		return false
+	}
+	
+	// Parse private tracker domains
+	trackerDomains := strings.Split(privateTrackers, ",")
+	for _, domain := range trackerDomains {
+		domain = strings.TrimSpace(domain)
+		if domain == "" {
+			continue
+		}
+		
+		// Check if torrent's magnet URI or link contains the private tracker domain
+		if strings.Contains(torrent.MagnetUri, domain) || strings.Contains(torrent.Link, domain) {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// cacheTorrentMetadata caches torrent metadata for later download decisions
+func (add *Addon) cacheTorrentMetadata(torrent *prowlarr.Torrent, indexer *prowlarr.Indexer) {
+	if torrent.InfoHash == "" {
+		return
+	}
+	
+	// Create a cache key for torrent metadata
+	cacheKey := "torrent_meta_" + torrent.InfoHash
+	
+	// Create metadata object
+	metadata := map[string]interface{}{
+		"title":      torrent.Title,
+		"magnetUri":  torrent.MagnetUri,
+		"link":       torrent.Link,
+		"indexer":    indexer.Name,
+		"seeders":    torrent.Seeders,
+	}
+	
+	// Serialize and cache
+	if metadataBytes, err := json.Marshal(metadata); err == nil {
+		add.cache.Set([]byte(cacheKey), metadataBytes, infoHashCacheExpiry)
+	}
+}
+
+// triggerDownloadForInfoHash triggers download for a torrent by info hash
+func (add *Addon) triggerDownloadForInfoHash(infoHash string, userData *UserData) {
+	if userData.ProwlarrURL == "" || userData.ProwlarrAPIKey == "" {
+		log.Errorf("Prowlarr configuration missing, cannot send torrent to download client")
+		return
+	}
+	
+	// Try to get cached torrent metadata
+	cacheKey := "torrent_meta_" + infoHash
+	cachedData, err := add.cache.Get([]byte(cacheKey))
+	
+	var torrent *prowlarr.Torrent
+	
+	if err == nil {
+		// Parse cached metadata
+		var metadata map[string]interface{}
+		if json.Unmarshal(cachedData, &metadata) == nil {
+			torrent = &prowlarr.Torrent{
+				InfoHash:  infoHash,
+				Title:     metadata["title"].(string),
+				MagnetUri: metadata["magnetUri"].(string),
+				Link:      metadata["link"].(string),
+			}
+			
+			// Check if this is from a private tracker using cached data
+			if add.isPrivateTrackerFromMetadata(metadata, userData.PrivateTrackers) {
+				log.Infof("Triggering download for private tracker torrent: %s", torrent.Title)
+				add.sendTorrentToDownloadClient(torrent, userData)
+			}
+			return
+		}
+	}
+	
+	// Fallback: create minimal torrent object
+	torrent = &prowlarr.Torrent{
+		InfoHash:  infoHash,
+		Title:     "Streamed Content",
+		MagnetUri: "magnet:?xt=urn:btih:" + infoHash,
+	}
+	
+	// Only download if private trackers are configured (conservative approach)
+	if userData.PrivateTrackers != "" {
+		log.Infof("Triggering download for torrent (no cached metadata): %s", infoHash)
+		add.sendTorrentToDownloadClient(torrent, userData)
+	}
+}
+
+// isPrivateTrackerFromMetadata checks if torrent is from private tracker using cached metadata
+func (add *Addon) isPrivateTrackerFromMetadata(metadata map[string]interface{}, privateTrackers string) bool {
+	if privateTrackers == "" {
+		return false
+	}
+	
+	// Get magnet URI and link from metadata
+	magnetUri, _ := metadata["magnetUri"].(string)
+	link, _ := metadata["link"].(string)
+	
+	// Parse private tracker domains
+	trackerDomains := strings.Split(privateTrackers, ",")
+	for _, domain := range trackerDomains {
+		domain = strings.TrimSpace(domain)
+		if domain == "" {
+			continue
+		}
+		
+		// Check if torrent's magnet URI or link contains the private tracker domain
+		if strings.Contains(magnetUri, domain) || strings.Contains(link, domain) {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// sendTorrentToDownloadClient sends a torrent to Prowlarr's download client
+func (add *Addon) sendTorrentToDownloadClient(torrent *prowlarr.Torrent, userData *UserData) {
+	if userData.ProwlarrURL == "" || userData.ProwlarrAPIKey == "" {
+		log.Errorf("Prowlarr configuration missing, cannot send torrent to download client")
+		return
+	}
+	
+	// Create Prowlarr client
+	prowlarrClient := prowlarr.New(userData.ProwlarrURL, userData.ProwlarrAPIKey)
+	
+	// Parse download client ID
+	downloadClientID := 1 // Default
+	if userData.DownloadClientID != "" {
+		if id, err := strconv.Atoi(userData.DownloadClientID); err == nil {
+			downloadClientID = id
+		}
+	}
+	
+	// Send torrent to download client
+	response, err := prowlarrClient.SendToDownloadClient(torrent, downloadClientID)
+	if err != nil {
+		log.Errorf("Failed to send torrent %s to download client: %v", torrent.Title, err)
+		return
+	}
+	
+	log.Infof("Successfully queued torrent %s for download (ID: %s, Status: %s)", 
+		torrent.Title, response.ID, response.Status)
 }
 
 func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {

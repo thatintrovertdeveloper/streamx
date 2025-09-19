@@ -12,6 +12,11 @@ type UserData struct {
 	ExcludedQualities string `json:"excludedQualities"`
 	SearchTimeout     string `json:"searchTimeout"`
 	SortMethod        string `json:"sortMethod"`
+	
+	// Download configuration
+	EnableDownloads   bool   `json:"enableDownloads"`
+	DownloadClientID  string `json:"downloadClientId"`
+	PrivateTrackers   string `json:"privateTrackers"` // Comma-separated list of private tracker domains
 }
 
 // NewUserDataWithDefaults creates UserData with sensible defaults
@@ -25,6 +30,9 @@ func NewUserDataWithDefaults() *UserData {
 		ExcludedQualities: "cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr", // Exclude poor quality
 		SearchTimeout:     "60",       // 45 seconds for good balance
 		SortMethod:        "quality",  // Quality score method
+		EnableDownloads:   false,      // Disabled by default
+		DownloadClientID:  "1",        // Default to first download client
+		PrivateTrackers:   "",         // Empty by default, user needs to configure
 	}
 }
 
@@ -55,5 +63,8 @@ func (u *UserData) ApplyDefaults() {
 	}
 	if u.SortMethod == "" {
 		u.SortMethod = defaults.SortMethod
+	}
+	if u.DownloadClientID == "" {
+		u.DownloadClientID = defaults.DownloadClientID
 	}
 }

@@ -55,3 +55,27 @@ func (t TorrentID) ToString() string {
 func TorrentIDFromString(encoded string) (TorrentID, error) {
 	return hex.DecodeString(encoded)
 }
+
+// DownloadRequest represents a request to send a torrent to a download client
+type DownloadRequest struct {
+	DownloadURL      string `json:"downloadUrl"`
+	Title           string `json:"title"`
+	DownloadClientID int    `json:"downloadClientId"`
+	IndexerID       int    `json:"indexerId"`
+}
+
+// DownloadResponse represents the response from sending a torrent to download client
+type DownloadResponse struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Title  string `json:"title"`
+}
+
+// DownloadClient represents a configured download client in Prowlarr
+type DownloadClient struct {
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	Enable       bool   `json:"enable"`
+	Implementation string `json:"implementation"`
+	ConfigContract string `json:"configContract"`
+}

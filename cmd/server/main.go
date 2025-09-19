@@ -86,6 +86,8 @@ func main() {
 	app.Get("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 	app.Head("/download/:infoHash/:fileID", add.HandleDownload)
 	app.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
+	app.Post("/trigger-download/:infoHash", add.HandleTriggerDownload)
+	app.Post("/:userData/trigger-download/:infoHash", add.HandleTriggerDownload)
 	app.Get("/configure", static.HandleConfigure)
 	app.Get("/:userData/configure", static.HandleConfigure)
 
@@ -116,6 +118,8 @@ func main() {
 			httpsApp.Get("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 			httpsApp.Head("/download/:infoHash/:fileID", add.HandleDownload)
 			httpsApp.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
+			httpsApp.Post("/trigger-download/:infoHash", add.HandleTriggerDownload)
+			httpsApp.Post("/:userData/trigger-download/:infoHash", add.HandleTriggerDownload)
 			httpsApp.Get("/configure", static.HandleConfigure)
 			httpsApp.Get("/:userData/configure", static.HandleConfigure)
 			

@@ -46,7 +46,11 @@ docker compose up -d prowlarr
 **Configure Prowlarr:**
 1. **Add Indexers**: Go to Indexers → Add Indexer → Choose your preferred torrent sites
 2. **Get API Key**: Go to Settings → General → Security → Copy the API Key
-3. **Note the API Key** - you'll need it for the next step
+3. **Configure Download Client** (for private tracker seeding):
+   - Go to Settings → Download Clients → Add Download Client
+   - Choose your client (qBittorrent, Transmission, Deluge, etc.)
+   - Configure connection details and seeding rules
+4. **Note the API Key** - you'll need it for the next step
 
 ### 3. Configure Environment
 Copy the example environment file and edit your settings:
@@ -144,6 +148,26 @@ For advanced users who want to customize filtering and performance settings beyo
 - **Sort Method**: 
   - **Quality Score**: Optimal speed + quality balance (recommended)
   - **Resolution Diversity**: Mix of 720p/1080p/4K results
+
+#### Download & Seeding Settings (Private Trackers)
+StreamX can automatically download and seed torrents from private trackers to maintain your ratio while you stream.
+
+- **Enable Downloads**: ☑️ Automatically download torrents from private trackers
+- **Download Client ID**: ID of the download client configured in Prowlarr (usually `1`)
+- **Private Tracker Domains**: Comma-separated list of your private tracker domains
+  - Example: `tracker1.com, tracker2.org, tracker3.net`
+  - Only torrents from these domains will be downloaded for seeding
+
+**How It Works:**
+1. You search and click a stream in Stremio
+2. **Streaming starts immediately** (via Real Debrid or direct torrent)
+3. **If it's from a private tracker** → Torrent is sent to Prowlarr's download client
+4. Your torrent client downloads and seeds according to your configured ratio rules
+
+**Setup Requirements:**
+- Prowlarr must have a download client configured (qBittorrent, Transmission, etc.)
+- Download client should have appropriate seeding rules configured
+- Private tracker domains must be listed in the configuration
 
 ### Quality Score Algorithm
 

@@ -193,6 +193,64 @@ func generateGID(content string) []byte {
 	return h.Sum(nil)
 }
 
+// SendToDownloadClient sends a torrent to Prowlarr's configured download client
+func (j *Prowlarr) SendToDownloadClient(torrent *Torrent, downloadClientID int) (*DownloadResponse, error) {
+	if torrent.MagnetUri == "" && torrent.Link == "" {
+		return nil, errors.New("no magnet URI or download link available")
+	}
+
+	downloadURL := torrent.MagnetUri
+	if downloadURL == "" {
+		downloadURL = torrent.Link
+	}
+
+	downloadRequest := DownloadRequest{
+		DownloadURL:      downloadURL,
+		Title:           torrent.Title,
+		DownloadClientID: downloadClientID,
+		IndexerID:       torrent.ID,
+	}
+
+	result := &DownloadResponse{}
+	resp, err := j.client.R().
+		SetBody(downloadRequest).
+		SetResult(result).
+		Post("/api/v1/download")
+
+	if err != nil {
+		log.Errorf("Failed to send torrent to download client: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Failed to send torrent to download client: %v", resp.Error())
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	log.Infof("Successfully sent torrent %s to download client", torrent.Title)
+	return result, nil
+}
+
+// GetDownloadClients retrieves the list of configured download clients
+func (j *Prowlarr) GetDownloadClients() ([]*DownloadClient, error) {
+	result := []*DownloadClient{}
+	resp, err := j.client.R().
+		SetResult(&result).
+		Get("/api/v1/downloadclient")
+
+	if err != nil {
+		log.Errorf("Failed to get download clients: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Failed to get download clients: %v", resp.Error())
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	return result, nil
+}
+
 func normaliseTorrent(tor *Torrent, prowlarURL string) {
 	tor.Link = strings.Replace(tor.Link, "http://localhost:9696", prowlarURL, 1)
 	tor.InfoHash = strings.ToLower(tor.InfoHash)
@@ -206,7 +264,7 @@ func normaliseTorrent(tor *Torrent, prowlarURL string) {
 			// ThePirateBay has magnet link in Guid
 			tor.MagnetUri = tor.Guid
 		} else if tor.MagnetUri != "" {
-			log.Errorf("Invalid magnet URI %v", tor.MagnetUri)
+			log.Errorf("Invalid magnet URI from indexer %d (%s): %v", tor.ID, tor.Title, tor.MagnetUri)
 			tor.MagnetUri = ""
 		}
 	}
