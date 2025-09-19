@@ -20,7 +20,6 @@ import (
 type config struct {
 	ProwlarrURL    string `env:"PROWLARR_URL"`
 	ProwlarrAPIKey string `env:"PROWLARR_API_KEY"`
-	RealDebridKey  string `env:"REAL_DEBRID_API_KEY"`
 }
 
 var (
@@ -69,10 +68,6 @@ func main() {
 		opts = append(opts, addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey))
 	}
 	
-	// Only add Real Debrid client if API key is provided
-	if cfg.RealDebridKey != "" {
-		opts = append(opts, addon.WithRealDebrid(cfg.RealDebridKey))
-	}
 	
 	add := addon.New(opts...)
 

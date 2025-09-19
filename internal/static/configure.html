@@ -232,11 +232,11 @@
         </div>
         <h1 class="name">StreamX</h1>
         <h2 class="version">v2.0.0</h2>
-        <h2 class="description">Advanced torrent streaming addon requiring Prowlarr or Real Debrid</h2>
+        <h2 class="description">Advanced torrent streaming addon with Prowlarr integration</h2>
         
         <div class="requirements-info">
-            <p><strong>Requirements:</strong> You must have either Prowlarr (for torrent indexing) or Real Debrid (for cached downloads) configured to use this addon.</p>
-            <p><strong>Note:</strong> If API keys are set in Docker environment variables (PROWLARR_API_KEY, REAL_DEBRID_API_KEY), you can leave those fields empty in this form.</p>
+            <p><strong>Requirements:</strong> You must have Prowlarr configured for torrent indexing to use this addon.</p>
+            <p><strong>Note:</strong> If API keys are set in Docker environment variables (PROWLARR_API_KEY), you can leave those fields empty in this form.</p>
         </div>
 
         <div class="separator"></div>
@@ -249,11 +249,6 @@
             <div class="form-element">
                 <div class="label-to-top">Prowlarr API Key (optional if set in Docker):</div>
                 <input type="text" id="pKey" name="pKey" class="full-width" placeholder="Optional if configured via environment variables" />
-            </div>
-            <div class="form-element">
-                <div class="label-to-top">Real Debrid API Token (<a href="https://real-debrid.com/apitoken"
-                        target="_blank">get here</a>) - Optional:</div>
-                <input type="text" id="rd" name="rd" class="full-width" placeholder="Optional if configured via environment variables" />
             </div>
             
             <div class="separator"></div>

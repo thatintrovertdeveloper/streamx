@@ -76,7 +76,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 	}
 
 	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://localhost:9696", j.apiURL, 1)
+		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
 		torrent.GID = generateGID(torrent.Guid)
 	}
@@ -106,7 +106,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 	}
 
 	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://localhost:9696", j.apiURL, 1)
+		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
 		torrent.GID = generateGID(torrent.Guid)
 	}
@@ -194,7 +194,7 @@ func generateGID(content string) []byte {
 }
 
 func normaliseTorrent(tor *Torrent, prowlarURL string) {
-	tor.Link = strings.Replace(tor.Link, "http://localhost:9696", prowlarURL, 1)
+	tor.Link = strings.Replace(tor.Link, "http://prowlarr:9696", prowlarURL, 1)
 	tor.InfoHash = strings.ToLower(tor.InfoHash)
 	tor.GID = generateGID(tor.Guid)
 	if !strings.HasPrefix(tor.MagnetUri, "magnet") {

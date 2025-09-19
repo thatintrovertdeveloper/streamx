@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,12 +17,10 @@ import (
 
 	"github.com/adrg/strutil/metrics"
 	"github.com/dbytex91/streamx/internal/cinemeta"
-	"github.com/dbytex91/streamx/internal/debrid/realdebrid"
 	"github.com/dbytex91/streamx/internal/model"
 	"github.com/dbytex91/streamx/internal/pipe"
 	"github.com/dbytex91/streamx/internal/prowlarr"
 	"github.com/dbytex91/streamx/internal/titleparser"
-	"github.com/dbytex91/streamx/internal/trakt"
 	"github.com/coocood/freecache"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/log"
@@ -65,6 +62,17 @@ var (
 	}
 )
 
+// obscureAPIKey obscures sensitive API keys for logging
+func obscureAPIKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	if len(key) <= 8 {
+		return "***"
+	}
+	return key[:4] + "..." + key[len(key)-4:]
+}
+
 // Addon implements a Stremio addon
 type Addon struct {
 	id          string
@@ -76,8 +84,6 @@ type Addon struct {
 	prowlarrClient *prowlarr.Prowlarr
 	prowlarrURL    string
 	prowlarrAPIKey string
-	realDebridClient *realdebrid.RealDebrid
-	realDebridAPIKey string
 	cache          *freecache.Cache
 }
 
@@ -88,27 +94,24 @@ type GetStreamsResponse struct {
 }
 
 type streamRecord struct {
-	ContentType              ContentType
-	ID                       string
-	Season                   int
-	Episode                  int
-	BaseURL                  string
-	RemoteAddress            string
-	MetaInfo                 *model.MetaInfo
-	TitleInfo                *titleparser.MetaInfo
-	Indexer                  *prowlarr.Indexer
-	Torrent                  *prowlarr.Torrent
-	Files                    []*realdebrid.File
-	MediaFile                *realdebrid.File
-	SearchBySeason           bool
-	RDClient                 *realdebrid.RealDebrid
-	Prowlarr                 *prowlarr.Prowlarr
-	UserData                 *UserData
+	ContentType    ContentType
+	ID             string
+	Season         int
+	Episode        int
+	BaseURL        string
+	RemoteAddress  string
+	MetaInfo       *model.MetaInfo
+	TitleInfo      *titleparser.MetaInfo
+	Indexer        *prowlarr.Indexer
+	Torrent        *prowlarr.Torrent
+	SearchBySeason bool
+	Prowlarr       *prowlarr.Prowlarr
+	UserData       *UserData
 }
 
 func New(opts ...Option) *Addon {
 	addon := &Addon{
-		description:    "Advanced torrent streaming addon requiring Prowlarr or Real Debrid",
+		description:    "Advanced torrent streaming addon with Prowlarr integration",
 		cinemetaClient: cinemeta.New(),
 		cache:          freecache.NewCache(cacheSize),
 	}
@@ -117,20 +120,14 @@ func New(opts ...Option) *Addon {
 		opt(addon)
 	}
 
-	// At least one service (Prowlarr or Real Debrid) must be configured via environment variables
-	// If none are configured via environment, users can still configure via UI
-	if addon.prowlarrClient == nil && addon.realDebridClient == nil {
-		log.Warn("No services configured via environment variables. Users must configure via UI.")
+	// Prowlarr must be configured via environment variables
+	// If not configured via environment, users can still configure via UI
+	if addon.prowlarrClient == nil {
+		log.Warn("Prowlarr not configured via environment variables. Users must configure via UI.")
 	}
 
 	// Start torrent cleanup service
 	addon.startTorrentCleanup()
-	
-	// Start pre-caching service for popular content
-	addon.startPreCachingService()
-	
-	// Configure Transmission settings via API
-	go addon.configureTransmissionSettings()
 
 	return addon
 }
@@ -143,7 +140,7 @@ func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
 	
 	if userDataRaw == "" {
 		// Base route - only require configuration if no environment clients are available
-		configRequired = add.prowlarrClient == nil && add.realDebridClient == nil
+		configRequired = add.prowlarrClient == nil
 	} else {
 		// userData route - try to parse userData
 		_, err := parseUserData(add, c)
@@ -185,72 +182,9 @@ func (add *Addon) HandleLogo(c *fiber.Ctx) error {
 }
 
 func (add *Addon) HandleDownload(c *fiber.Ctx) error {
-	infoHash := strings.ToLower(c.Params("infoHash"))
-	fileID := strings.ToLower(c.Params("fileID"))
-	ipAddress := getIPAddress(c)
-	
-	// Check if this is the base route (/download/...) or userData route (/:userData/download/...)
-	userDataRaw := c.Params("userData")
-	
-	var userData *UserData
-	var err error
-	
-	if userDataRaw == "" {
-		// Base route - use environment configuration if available
-		if add.realDebridClient != nil {
-			log.Infof("Using environment configuration for download with default settings")
-			userData = NewUserDataWithDefaults()
-		} else {
-			return c.Status(400).JSON(fiber.Map{
-				"error": "Download requires Real Debrid configuration.",
-			})
-		}
-	} else {
-		// userData route - parse userData
-		userData, err = parseUserData(add, c)
-		if err != nil {
-			return c.Status(400).JSON(fiber.Map{
-				"error": "Invalid configuration data.",
-			})
-		}
-	}
-
-	// Use final configuration values (environment + UI overrides)
-	finalRealDebridAPIKey := userData.RDAPIKey
-	if finalRealDebridAPIKey == "" && add.realDebridAPIKey != "" {
-		finalRealDebridAPIKey = add.realDebridAPIKey
-	}
-	
-	var realDebrid *realdebrid.RealDebrid
-	if finalRealDebridAPIKey != "" {
-		realDebrid = realdebrid.New(finalRealDebridAPIKey, ipAddress)
-	}
-
-	if realDebrid == nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "This addon is configured for native torrent streaming. Download URLs are not available without Real Debrid. Please use the stream directly in Stremio.",
-		})
-	}
-
-	var downloadURL string
-	rawDownloadURL, err := add.cache.Get([]byte(userData.RDAPIKey + infoHash + fileID))
-	if err != nil {
-		downloadURL, err = realDebrid.GetDownloadByInfoHash(infoHash, fileID)
-		if err != nil {
-			log.WithContext(c.Context()).Errorf("Couldn't generate the download link for %s, %s: %v", infoHash, fileID, err)
-			return err
-		}
-
-		err = add.cache.Set([]byte(userData.RDAPIKey+infoHash+fileID), []byte(downloadURL), downloadURLExpiry)
-		if err != nil {
-			log.WithContext(c.Context()).Warnf("Failed to cache downloadURL: %v", err)
-		}
-	} else {
-		downloadURL = string(rawDownloadURL)
-	}
-
-	c.Response().Header.Add("Cache-control", "max-age=86400, public")
-	return c.Redirect(downloadURL)
+	return c.Status(400).JSON(fiber.Map{
+		"error": "Download endpoint not supported in this version.",
+	})
 }
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
@@ -262,7 +196,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	
 	if userDataRaw == "" {
 		// Base route - use environment configuration if available
-		if add.prowlarrClient != nil || add.realDebridClient != nil {
+		if add.prowlarrClient != nil {
 			log.Infof("Using environment configuration with optimized default settings")
 			userData = NewUserDataWithDefaults()
 		} else {
@@ -281,7 +215,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 	
-	compiled := regexp.MustCompile(`/stream/(movie|series).+$`)
 	p := pipe.New(add.sourceFromContextWithUserData(c, userData))
 
 	p.Map(add.fetchMetaInfo)
@@ -292,7 +225,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Sorting is now handled in groupByResolution
 	p.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](10))
 	p.Filter(deduplicateTorrent())
-	p.Batch(add.enrichWithCachedFiles)
 	p.FanOut(add.locateMediaFile)
 
 	// Get user-configured timeout
@@ -320,31 +252,16 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	for _, r := range records {
 		var streamItem StreamItem
 		
-		if r.RDClient != nil && len(r.Files) > 0 {
-			// Use debrid download URL (cached content available)
-			streamURL := r.BaseURL + compiled.ReplaceAllString(c.Path(), "/download/"+r.Torrent.InfoHash+"/"+r.MediaFile.ID)
-			streamItem = StreamItem{
-				Name:  formatStreamName(r.TitleInfo, true), // Cached = true for debrid
-				Title: formatStreamTitle(r.TitleInfo, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name, true),
-				URL:   streamURL,
-				BehaviorHints: &StreamBehaviorHints{
-					VideoSize: r.MediaFile.FileSize,
-					FileName:  path.Base(r.MediaFile.FileName),
-				},
-			}
-		} else {
-			// Use native Stremio torrent streaming (no debrid or no cached files)
-			// This now includes cases where Real Debrid is configured but has no cached content
-			streamItem = StreamItem{
-				Name:     formatStreamName(r.TitleInfo, false), // Cached = false for native torrenting
-				Title:    formatStreamTitle(r.TitleInfo, r.MediaFile.FileSize, r.Torrent.Seeders, r.Indexer.Name, false),
-				InfoHash: r.Torrent.InfoHash,
-				FileIndex: 0, // For now, use first file. Could be enhanced to find specific media file
-				BehaviorHints: &StreamBehaviorHints{
-					VideoSize: r.MediaFile.FileSize,
-					FileName:  path.Base(r.MediaFile.FileName),
-				},
-			}
+		// Use native Stremio torrent streaming
+		streamItem = StreamItem{
+			Name:      formatStreamName(r.TitleInfo),
+			Title:     formatStreamTitle(r.TitleInfo, uint64(r.Torrent.Size), r.Torrent.Seeders, r.Indexer.Name),
+			InfoHash:  r.Torrent.InfoHash,
+			FileIndex: 0,
+			BehaviorHints: &StreamBehaviorHints{
+				VideoSize: uint64(r.Torrent.Size),
+				FileName:  r.Torrent.FileName,
+			},
 		}
 
 		results = append(results, streamItem)
@@ -354,28 +271,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 
-	// Auto-add best torrents to Real Debrid for premium streaming (if RD is configured)
-	if len(results) > 0 {
-		// Download to Transmission if downloads enabled
-		if os.Getenv("ENABLE_DOWNLOADS") == "true" {
-			bestStream := results[0]
-			if bestStream.InfoHash != "" {
-				log.Infof("Auto-downloading best stream: %s (InfoHash: %s)", bestStream.Name, bestStream.InfoHash)
-				go add.downloadBestTorrent(bestStream.InfoHash, bestStream.Name)
-			}
-		}
-		
-		// Auto-add to Real Debrid if configured (for premium streaming)
-		log.Infof("Checking Real Debrid auto-add: userData.RDAPIKey='%s', env.RDAPIKey='%s'", 
-			userData.RDAPIKey, add.realDebridAPIKey)
-		if userData.RDAPIKey != "" || add.realDebridAPIKey != "" {
-			bestStream := results[0]
-			if bestStream.InfoHash != "" {
-				log.Infof("Auto-adding best stream to Real Debrid: %s", bestStream.Name)
-				go add.addTorrentToRealDebrid(bestStream.InfoHash, bestStream.Name, userData)
-			}
-		} else {
-			log.Infof("Real Debrid auto-add skipped - no API key configured")
+	// Download the best (top) filtered torrent if downloads are enabled
+	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 {
+		bestStream := results[0]
+		if bestStream.InfoHash != "" {
+			log.Infof("Auto-downloading best stream: %s (InfoHash: %s)", bestStream.Name, bestStream.InfoHash)
+			go add.downloadBestTorrent(bestStream.InfoHash, bestStream.Name)
 		}
 	}
 
@@ -397,28 +298,17 @@ func (add *Addon) sourceFromContext(c *fiber.Ctx) func() ([]*streamRecord, error
 
 func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData) func() ([]*streamRecord, error) {
 	return func() ([]*streamRecord, error) {
-		ipAddress := getIPAddress(c)
 
 		// Use final configuration values (environment + UI overrides)
 		finalProwlarrURL := userData.ProwlarrURL
 		finalProwlarrAPIKey := userData.ProwlarrAPIKey
-		finalRealDebridAPIKey := userData.RDAPIKey
-		
-		// If UI values are empty, use environment variables
-		if finalProwlarrURL == "" && add.prowlarrURL != "" {
-			finalProwlarrURL = add.prowlarrURL
-		}
-		if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
-			finalProwlarrAPIKey = add.prowlarrAPIKey
-		}
-		if finalRealDebridAPIKey == "" && add.realDebridAPIKey != "" {
-			finalRealDebridAPIKey = add.realDebridAPIKey
-		}
-		
-		var realDebrid *realdebrid.RealDebrid
-		if finalRealDebridAPIKey != "" {
-			realDebrid = realdebrid.New(finalRealDebridAPIKey, ipAddress)
-		}
+	// If UI values are empty, use environment variables
+	if finalProwlarrURL == "" && add.prowlarrURL != "" {
+		finalProwlarrURL = add.prowlarrURL
+	}
+	if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
+		finalProwlarrAPIKey = add.prowlarrAPIKey
+	}
 		
 		var prowlarrClient *prowlarr.Prowlarr
 		if finalProwlarrURL != "" && finalProwlarrAPIKey != "" {
@@ -446,7 +336,6 @@ func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData
 			Episode:       episode,
 			BaseURL:       c.BaseURL(),
 			RemoteAddress: c.Context().RemoteIP().String(),
-			RDClient:      realDebrid,
 			Prowlarr:      prowlarrClient,
 			UserData:      userData, // Add user data to stream record
 		}}, nil
@@ -578,516 +467,6 @@ func (add *Addon) enrichInfoHash(r *streamRecord) ([]*streamRecord, error) {
 	return []*streamRecord{r}, nil
 }
 
-func (add *Addon) enrichWithCachedFiles(records []*streamRecord) ([]*streamRecord, error) {
-	if len(records) == 0 {
-		return records, nil
-	}
-
-	// If no debrid client is available, skip debrid entirely and return all records
-	if records[0].RDClient == nil {
-		return records, nil
-	}
-
-	// Only search debrid if client is available
-	infoHashs := make([]string, 0, len(records))
-	for _, record := range records {
-		if record.Torrent.InfoHash == "" {
-			log.Infof("Skipped %s due to missing infoHash", record.Torrent.Title)
-			continue
-		}
-
-		infoHashs = append(infoHashs, record.Torrent.InfoHash)
-	}
-
-	filesByHash, err := records[0].RDClient.GetFiles(infoHashs)
-	if err != nil {
-		log.Errorf("Failed to fetch files from debrid: %v", err)
-		// Return empty files but keep the torrents for native streaming
-		log.Infof("Debrid instant availability check failed, returning %d records for native torrent streaming", len(records))
-		return records, nil
-	}
-
-	cachedRecords := make([]*streamRecord, 0, len(records))
-	for _, r := range records {
-		if files, ok := filesByHash[r.Torrent.InfoHash]; ok {
-			newR := *r
-			newR.Files = files
-			cachedRecords = append(cachedRecords, &newR)
-		}
-	}
-
-	log.Infof("Found %d cached from %d records", len(cachedRecords), len(records))
-	
-	// If no cached files found but we have original records, return them for native streaming
-	if len(cachedRecords) == 0 && len(records) > 0 {
-		log.Infof("No cached files found in Real Debrid, falling back to %d native torrent streams", len(records))
-		return records, nil
-	}
-	
-	return cachedRecords, nil
-}
-
-// addTorrentToRealDebrid automatically adds a torrent to Real Debrid for premium streaming
-func (add *Addon) addTorrentToRealDebrid(infoHash, name string, userData *UserData) {
-	// Get Real Debrid API key
-	apiKey := userData.RDAPIKey
-	if apiKey == "" && add.realDebridAPIKey != "" {
-		apiKey = add.realDebridAPIKey
-	}
-	
-	if apiKey == "" {
-		log.Errorf("No Real Debrid API key available for auto-add")
-		return
-	}
-	
-	// Create magnet URL
-	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s", infoHash)
-	
-	// Create Real Debrid client
-	rdClient := realdebrid.New(apiKey, "127.0.0.1")
-	
-	// Add magnet to Real Debrid
-	torrentID, err := rdClient.AddMagnet(magnetURL)
-	if err != nil {
-		log.Errorf("Failed to add torrent to Real Debrid: %v", err)
-		return
-	}
-	
-	log.Infof("Successfully added torrent to Real Debrid: %s (ID: %s)", name, torrentID)
-	
-	// TODO: Monitor torrent status and create streaming links when ready
-	// This would require polling /torrents/info/{id} until status is "downloaded"
-	// Then use /streaming/transcode/{id} to get streaming URLs
-}
-
-// startPreCachingService starts a background service to pre-cache popular content
-func (add *Addon) startPreCachingService() {
-	if add.realDebridAPIKey == "" {
-		log.Infof("Pre-caching disabled - no Real Debrid API key configured")
-		return
-	}
-	
-	// Run pre-caching daily at 3 AM
-	go func() {
-		for {
-			now := time.Now()
-			next3AM := time.Date(now.Year(), now.Month(), now.Day()+1, 3, 0, 0, 0, now.Location())
-			if now.Hour() < 3 {
-				next3AM = time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
-			}
-			
-			sleepDuration := next3AM.Sub(now)
-			log.Infof("Pre-caching service will run in %v (next 3 AM)", sleepDuration)
-			
-			time.Sleep(sleepDuration)
-			add.preCachePopularContent()
-		}
-	}()
-}
-
-// preCachePopularContent pre-caches trending content with rotation
-func (add *Addon) preCachePopularContent() {
-	log.Infof("Starting pre-caching of popular content...")
-	
-	// Get Trakt API key
-	traktAPIKey := os.Getenv("TRAKT_API_KEY")
-	if traktAPIKey == "" {
-		log.Infof("Pre-caching skipped - no Trakt API key configured")
-		return
-	}
-	
-	// Determine content type based on day of week (rotation)
-	dayOfWeek := time.Now().Weekday()
-	traktClient := trakt.New(traktAPIKey)
-	
-	switch dayOfWeek {
-	case time.Monday:
-		// Trending movies on Monday
-		log.Infof("Pre-caching trending movies (day: %s)", dayOfWeek)
-		add.preCacheTrendingMovies(traktClient)
-	case time.Tuesday:
-		// Trending TV shows on Tuesday
-		log.Infof("Pre-caching trending TV shows (day: %s)", dayOfWeek)
-		add.preCacheTrendingShows(traktClient)
-	case time.Wednesday:
-		// Popular movies on Wednesday
-		log.Infof("Pre-caching popular movies (day: %s)", dayOfWeek)
-		add.preCachePopularMovies(traktClient)
-	case time.Thursday:
-		// New releases on Thursday (movies from last 30 days)
-		log.Infof("Pre-caching new release movies (day: %s)", dayOfWeek)
-		add.preCacheNewReleaseMovies(traktClient)
-	case time.Friday:
-		// Popular TV shows on Friday
-		log.Infof("Pre-caching popular TV shows (day: %s)", dayOfWeek)
-		add.preCachePopularShows(traktClient)
-	case time.Saturday:
-		// Anticipated movies on Saturday (upcoming releases)
-		log.Infof("Pre-caching anticipated movies (day: %s)", dayOfWeek)
-		add.preCacheAnticipatedMovies(traktClient)
-	case time.Sunday:
-		// Mixed content - top 5 movies + top 5 shows
-		log.Infof("Pre-caching mixed content (day: %s)", dayOfWeek)
-		add.preCacheMixedContent(traktClient)
-	}
-}
-
-// preCacheTrendingMovies pre-caches trending movies
-func (add *Addon) preCacheTrendingMovies(traktClient *trakt.Client) {
-	movies, err := traktClient.GetTrendingMovies(30) // Top 30 trending
-	if err != nil {
-		log.Errorf("Failed to get trending movies from Trakt: %v", err)
-		return
-	}
-	
-	log.Infof("Found %d trending movies, filtering for non-duplicates...", len(movies))
-	add.processMoviesForPreCache(movies, "trending")
-}
-
-// preCacheMovie searches for a movie and adds the best torrent to Real Debrid
-func (add *Addon) preCacheMovie(movie *trakt.Movie) bool {
-	if add.prowlarrClient == nil {
-		return false
-	}
-	
-	// Get all indexers
-	indexers, err := add.prowlarrClient.GetAllIndexers()
-	if err != nil {
-		log.Errorf("Failed to get indexers for pre-caching: %v", err)
-		return false
-	}
-	
-	// Search for the movie
-	var bestTorrent *prowlarr.Torrent
-	for _, indexer := range indexers {
-		if !indexer.Enable {
-			continue
-		}
-		
-		torrents, err := add.prowlarrClient.SearchMovieTorrents(indexer, movie.Title)
-		if err != nil {
-			continue
-		}
-		
-		// Find best quality torrent
-		for _, torrent := range torrents {
-			if bestTorrent == nil || torrent.Seeders > bestTorrent.Seeders {
-				bestTorrent = torrent
-			}
-		}
-		
-		if bestTorrent != nil {
-			break // Found a good torrent, no need to search more indexers
-		}
-	}
-	
-	if bestTorrent == nil {
-		log.Infof("No torrents found for pre-caching: %s", movie.Title)
-		return false
-	}
-	
-	// Add to Real Debrid
-	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s", bestTorrent.InfoHash)
-	rdClient := realdebrid.New(add.realDebridAPIKey, "127.0.0.1")
-	
-	torrentID, err := rdClient.AddMagnet(magnetURL)
-	if err != nil {
-		log.Errorf("Failed to pre-cache %s to Real Debrid: %v", movie.Title, err)
-		return false
-	}
-	
-	log.Infof("Successfully pre-cached %s to Real Debrid (ID: %s)", movie.Title, torrentID)
-	return true
-}
-
-// preCacheTrendingShows pre-caches trending TV shows  
-func (add *Addon) preCacheTrendingShows(traktClient *trakt.Client) {
-	shows, err := traktClient.GetTrendingShows(20) // Top 20 trending shows
-	if err != nil {
-		log.Errorf("Failed to get trending shows from Trakt: %v", err)
-		return
-	}
-	
-	log.Infof("Found %d trending shows, pre-caching latest episodes...", len(shows))
-	
-	// For shows, we'll add the latest season (Season 1 for new shows, latest for ongoing)
-	addedCount := 0
-	for _, show := range shows {
-		if addedCount >= 5 { // Limit to 5 shows (shows take more space)
-			break
-		}
-		
-		log.Infof("Pre-caching show %d/5: %s (%d)", addedCount+1, show.Title, show.Year)
-		success := add.preCacheShow(show)
-		if success {
-			addedCount++
-		}
-		
-		// Rate limit: wait 45 seconds between shows (they're larger)
-		time.Sleep(45 * time.Second)
-	}
-	
-	log.Infof("Pre-caching completed - Successfully added %d new shows", addedCount)
-}
-
-// preCachePopularMovies pre-caches popular movies (different from trending)
-func (add *Addon) preCachePopularMovies(traktClient *trakt.Client) {
-	movies, err := traktClient.GetPopularMovies(25) // Top 25 popular
-	if err != nil {
-		log.Errorf("Failed to get popular movies from Trakt: %v", err)
-		return
-	}
-	
-	log.Infof("Found %d popular movies, filtering for non-duplicates...", len(movies))
-	add.processMoviesForPreCache(movies, "popular")
-}
-
-// preCacheShow searches for a show and adds the best torrent to Real Debrid
-func (add *Addon) preCacheShow(show *trakt.Show) bool {
-	if add.prowlarrClient == nil {
-		return false
-	}
-	
-	// Search for the show (Season 1 or latest season)
-	searchTerm := fmt.Sprintf("%s S01", show.Title) // Start with Season 1
-	
-	indexers, err := add.prowlarrClient.GetAllIndexers()
-	if err != nil {
-		log.Errorf("Failed to get indexers for show pre-caching: %v", err)
-		return false
-	}
-	
-	var bestTorrent *prowlarr.Torrent
-	for _, indexer := range indexers {
-		if !indexer.Enable {
-			continue
-		}
-		
-		torrents, err := add.prowlarrClient.SearchSeriesTorrents(indexer, searchTerm)
-		if err != nil {
-			continue
-		}
-		
-		// Find best quality torrent
-		for _, torrent := range torrents {
-			if bestTorrent == nil || torrent.Seeders > bestTorrent.Seeders {
-				bestTorrent = torrent
-			}
-		}
-		
-		if bestTorrent != nil {
-			break
-		}
-	}
-	
-	if bestTorrent == nil {
-		log.Infof("No torrents found for pre-caching show: %s", show.Title)
-		return false
-	}
-	
-	// Add to Real Debrid
-	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s", bestTorrent.InfoHash)
-	rdClient := realdebrid.New(add.realDebridAPIKey, "127.0.0.1")
-	
-	torrentID, err := rdClient.AddMagnet(magnetURL)
-	if err != nil {
-		log.Errorf("Failed to pre-cache show %s to Real Debrid: %v", show.Title, err)
-		return false
-	}
-	
-	log.Infof("Successfully pre-cached show %s to Real Debrid (ID: %s)", show.Title, torrentID)
-	return true
-}
-
-// processMoviesForPreCache handles the common movie pre-caching logic
-func (add *Addon) processMoviesForPreCache(movies []*trakt.Movie, contentType string) {
-	// Get existing Real Debrid torrents to avoid duplicates
-	rdClient := realdebrid.New(add.realDebridAPIKey, "127.0.0.1")
-	existingTorrents, err := rdClient.GetTorrents()
-	if err != nil {
-		log.Errorf("Failed to get existing Real Debrid torrents: %v", err)
-		return
-	}
-	
-	// Create map of existing torrent titles for quick lookup
-	existingTitles := make(map[string]bool)
-	for _, torrent := range existingTorrents {
-		normalizedTitle := strings.ToLower(strings.TrimSpace(torrent.Filename))
-		existingTitles[normalizedTitle] = true
-	}
-	
-	// Filter and add up to 10 non-duplicate movies
-	addedCount := 0
-	for _, movie := range movies {
-		if addedCount >= 10 {
-			break
-		}
-		
-		// Check if movie already exists in Real Debrid
-		alreadyExists := false
-		for existingTitle := range existingTitles {
-			if strings.Contains(existingTitle, strings.ToLower(movie.Title)) {
-				alreadyExists = true
-				break
-			}
-		}
-		
-		if alreadyExists {
-			log.Infof("Skipping %s (%d) - already in Real Debrid", movie.Title, movie.Year)
-			continue
-		}
-		
-		log.Infof("Pre-caching %s movie %d/10: %s (%d)", contentType, addedCount+1, movie.Title, movie.Year)
-		success := add.preCacheMovie(movie)
-		if success {
-			addedCount++
-		}
-		
-		// Rate limit: wait 30 seconds between requests
-		time.Sleep(30 * time.Second)
-	}
-	
-	log.Infof("Pre-caching completed - Successfully added %d new %s movies", addedCount, contentType)
-}
-
-// Missing rotation functions (simplified implementations)
-func (add *Addon) preCacheNewReleaseMovies(traktClient *trakt.Client) {
-	// For now, use popular movies as new releases (can be enhanced with date filtering)
-	add.preCachePopularMovies(traktClient)
-}
-
-func (add *Addon) preCachePopularShows(traktClient *trakt.Client) {
-	// For now, use trending shows (can be enhanced with separate popular shows endpoint)
-	add.preCacheTrendingShows(traktClient)
-}
-
-func (add *Addon) preCacheAnticipatedMovies(traktClient *trakt.Client) {
-	// For now, use trending movies (can be enhanced with anticipated endpoint)
-	add.preCacheTrendingMovies(traktClient)
-}
-
-func (add *Addon) preCacheMixedContent(traktClient *trakt.Client) {
-	// Mixed: 5 trending movies + 3 trending shows
-	log.Infof("Pre-caching mixed content: 5 movies + 3 shows")
-	
-	// Get 5 trending movies
-	movies, err := traktClient.GetTrendingMovies(15)
-	if err == nil && len(movies) > 0 {
-		add.processMoviesForPreCache(movies[:5], "mixed-movies")
-	}
-	
-	// Get 3 trending shows  
-	shows, err := traktClient.GetTrendingShows(10)
-	if err == nil && len(shows) > 0 {
-		for i, show := range shows {
-			if i >= 3 {
-				break
-			}
-			add.preCacheShow(show)
-			time.Sleep(45 * time.Second)
-		}
-	}
-}
-
-// configureTransmissionSettings configures Transmission via RPC API
-func (add *Addon) configureTransmissionSettings() {
-	if os.Getenv("ENABLE_DOWNLOADS") != "true" {
-		return
-	}
-	
-	// Wait for Transmission to start up
-	time.Sleep(10 * time.Second)
-	
-	transmissionURL := os.Getenv("TRANSMISSION_URL")
-	if transmissionURL == "" {
-		transmissionURL = "http://transmission:9091/transmission/rpc"
-	}
-	
-	// Get configuration from environment variables
-	seedRatio := 2.0 // default
-	if ratioStr := os.Getenv("SEED_RATIO_LIMIT"); ratioStr != "" {
-		if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil {
-			seedRatio = ratio
-		}
-	}
-	
-	seedIdleLimit := 30 // default 30 minutes
-	if idleStr := os.Getenv("SEED_IDLE_LIMIT_MINUTES"); idleStr != "" {
-		if idle, err := strconv.Atoi(idleStr); err == nil {
-			seedIdleLimit = idle
-		}
-	}
-	
-	// Configure Transmission session settings
-	sessionConfig := map[string]interface{}{
-		"method": "session-set",
-		"arguments": map[string]interface{}{
-			"seedRatioLimit":        seedRatio,
-			"seedRatioLimited":      true,
-			"idle-seeding-limit":    seedIdleLimit,
-			"idle-seeding-limit-enabled": true,
-			"peer-limit-global":     500,
-			"peer-limit-per-torrent": 100,
-			"upload-slots-per-torrent": 20,
-		},
-	}
-	
-	requestBody, err := json.Marshal(sessionConfig)
-	if err != nil {
-		log.Errorf("Failed to marshal Transmission config: %v", err)
-		return
-	}
-	
-	// Make HTTP request to configure Transmission
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
-	if err != nil {
-		log.Errorf("Failed to create Transmission config request: %v", err)
-		return
-	}
-	
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
-	req.SetBasicAuth("admin", "admin")
-	
-	resp, err := client.Do(req)
-	if err != nil {
-		log.Errorf("Failed to configure Transmission: %v", err)
-		return
-	}
-	defer resp.Body.Close()
-	
-	// Handle session ID requirement
-	if resp.StatusCode == 409 {
-		sessionID := resp.Header.Get("X-Transmission-Session-Id")
-		if sessionID != "" {
-			// Create new request with session ID
-			req, err = http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
-			if err != nil {
-				log.Errorf("Failed to create retry request: %v", err)
-				return
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
-			req.Header.Set("X-Transmission-Session-Id", sessionID)
-			req.SetBasicAuth("admin", "admin")
-			
-			resp, err = client.Do(req)
-			if err != nil {
-				log.Errorf("Failed to configure Transmission with session ID: %v", err)
-				return
-			}
-			defer resp.Body.Close()
-		}
-	}
-	
-	if resp.StatusCode == 200 {
-		log.Infof("Successfully configured Transmission: ratio=%.1f, idle=%dm, peers=%d", 
-			seedRatio, seedIdleLimit, 100)
-	} else {
-		log.Errorf("Failed to configure Transmission: HTTP %d", resp.StatusCode)
-	}
-}
 
 func (add *Addon) sinkResults(p *pipe.Pipe[streamRecord]) []*streamRecord {
 	return add.sinkResultsWithTimeout(p, 45*time.Second)
@@ -1138,7 +517,7 @@ func calculateQualityScore(r *streamRecord) float64 {
 	sourceScore := float64(getQualityScore(r.TitleInfo.Quality)) * 10 // Convert 1-10 to 10-100
 	
 	// File size score (0-100) - Optimal sizes get highest scores
-	sizeGB := float64(r.MediaFile.FileSize) / (1024 * 1024 * 1024)
+	sizeGB := float64(r.Torrent.Size) / (1024 * 1024 * 1024)
 	var sizeScore float64
 	
 	// Optimal size ranges for different resolutions
@@ -1184,25 +563,15 @@ func calculateQualityScore(r *streamRecord) float64 {
 		}
 	}
 	
-	// Check if using Real Debrid (has cached files)
-	usingDebrid := r.RDClient != nil && len(r.Files) > 0
-	
-	if usingDebrid {
-		// With Real Debrid: Seeders irrelevant, focus on quality
-		// Weighted combination: Visual (50%) + Source (35%) + Size (15%)
-		totalScore := (resolutionScore * 0.5) + (sourceScore * 0.35) + (sizeScore * 0.15)
-		return totalScore
-	} else {
-		// Without Real Debrid: Seeders important for speed
-		seederScore := float64(r.Torrent.Seeders)
-		if seederScore > 100 {
-			seederScore = 100 // Cap at 100 for normalization
-		}
-		
-		// Weighted combination: Speed (40%) + Visual (30%) + Source (20%) + Size (10%)
-		totalScore := (seederScore * 0.4) + (resolutionScore * 0.3) + (sourceScore * 0.2) + (sizeScore * 0.1)
-		return totalScore
+	// Native torrenting: Seeders important for speed
+	seederScore := float64(r.Torrent.Seeders)
+	if seederScore > 100 {
+		seederScore = 100 // Cap at 100 for normalization
 	}
+	
+	// Weighted combination: Speed (40%) + Visual (30%) + Source (20%) + Size (10%)
+	totalScore := (seederScore * 0.4) + (resolutionScore * 0.3) + (sourceScore * 0.2) + (sizeScore * 0.1)
+	return totalScore
 }
 
 // groupByResolution groups torrents by resolution and takes the top N from each group
@@ -1269,46 +638,11 @@ func (add *Addon) parseTorrentTitle(r *streamRecord) (*streamRecord, error) {
 }
 
 func (add *Addon) locateMediaFile(r *streamRecord) ([]*streamRecord, error) {
-	// If no debrid client is available OR no files from debrid, use torrent data directly
-	if r.RDClient == nil || len(r.Files) == 0 {
-		r.MediaFile = &realdebrid.File{
-			ID:       r.Torrent.InfoHash,
-			FileName: r.Torrent.FileName,
-			FileSize: uint64(r.Torrent.Size),
-		}
-		return []*streamRecord{r}, nil
-	}
-
-	// Original debrid-based file filtering logic
-	switch r.ContentType {
-	case ContentTypeMovie:
-		r.MediaFile = findMovieMediaFile(r.Files)
-	case ContentTypeSeries:
-		// Season & Episode together
-		r.MediaFile = findEpisodeMediaFile(r.Files, fmt.Sprintf(`(?i)(\b|_)S?(%d|%02d)[x\.\-]?E?%02d(\b|_)`, r.Season, r.Season, r.Episode))
-
-		if r.MediaFile == nil {
-			// Season & Episode are separate
-			r.MediaFile = findEpisodeMediaFile(r.Files, fmt.Sprintf(`(?i)\bS?%02d\b.+\bE?%02d\b`, r.Season, r.Episode))
-		}
-
-		if r.MediaFile == nil {
-			// Episode only
-			r.MediaFile = findEpisodeMediaFile(r.Files, fmt.Sprintf(`(?i)\bE?(%d|%02d)\b`, r.Episode, r.Episode))
-		}
-	default:
-		return nil, errors.New("invalid content type")
-	}
-
-	if r.MediaFile == nil {
-		log.Infof("Couldn't locate media file: %s, %d, %d", r.Torrent.Title, r.Season, r.Episode)
-		return nil, nil
-	}
-
-	if r.MediaFile.FileSize >= maxSizeInBytes || r.MediaFile.FileSize < minSizeInBytes {
+	// Use torrent data directly for native streaming
+	if r.Torrent.Size >= uint(maxSizeInBytes) || r.Torrent.Size < uint(minSizeInBytes) {
 		log.Debugf("Excluded %s due to file size: %s (outside range %s - %s)", 
 			r.Torrent.Title, 
-			bytesConvert(r.MediaFile.FileSize),
+			bytesConvert(uint64(r.Torrent.Size)),
 			bytesConvert(minSizeInBytes),
 			bytesConvert(maxSizeInBytes))
 		return nil, nil
@@ -1334,36 +668,6 @@ func deduplicateTorrent() func(r *streamRecord) bool {
 	}
 }
 
-func findEpisodeMediaFile(files []*realdebrid.File, pattern string) *realdebrid.File {
-	var mediaFile *realdebrid.File
-	compiled := regexp.MustCompile(pattern)
-	for _, f := range files {
-		if !hasMediaExtension(f.FileName) || !compiled.MatchString(f.FileName) {
-			continue
-		}
-
-		if mediaFile == nil || mediaFile.FileSize < f.FileSize {
-			mediaFile = f
-		}
-	}
-
-	return mediaFile
-}
-
-func findMovieMediaFile(files []*realdebrid.File) *realdebrid.File {
-	var mediaFile *realdebrid.File
-	for _, f := range files {
-		if !hasMediaExtension(f.FileName) {
-			continue
-		}
-
-		if mediaFile == nil || mediaFile.FileSize < f.FileSize {
-			mediaFile = f
-		}
-	}
-
-	return mediaFile
-}
 
 func hasMediaExtension(fileName string) bool {
 	fileName = strings.ToLower(fileName)
@@ -1473,14 +777,22 @@ func (add *Addon) downloadBestTorrent(infoHash, name string) {
 	// Create magnet URL from InfoHash
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", infoHash, url.QueryEscape(name))
 	
-	// Send to Transmission via RPC
-	err := add.sendToTransmission(magnetURL, name)
-	if err != nil {
-		log.Errorf("Failed to send torrent to Transmission: %v", err)
-		return
+	// Retry sending to Transmission (it might be starting up)
+	var err error
+	for i := 0; i < 3; i++ {
+		err = add.sendToTransmission(magnetURL, name)
+		if err == nil {
+			log.Infof("Successfully sent torrent to Transmission: %s", name)
+			return
+		}
+		
+		if i < 2 { // Don't sleep on the last attempt
+			log.Warnf("Transmission attempt %d failed, retrying in 5s: %v", i+1, err)
+			time.Sleep(5 * time.Second)
+		}
 	}
 	
-	log.Infof("Successfully sent torrent to Transmission: %s", name)
+	log.Errorf("Failed to send torrent to Transmission after 3 attempts: %v", err)
 }
 
 // sendToTransmission sends a magnet URL to Transmission via RPC
@@ -1523,7 +835,7 @@ func (add *Addon) sendToTransmission(magnetURL, name string) error {
 	}
 	
 	// Make HTTP request to Transmission
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %v", err)
@@ -1620,7 +932,7 @@ func (add *Addon) cleanupCompletedTorrents() {
 		return
 	}
 	
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
 	if err != nil {
 		log.Errorf("Failed to create torrent-get request: %v", err)
@@ -1724,7 +1036,7 @@ func (add *Addon) deleteTorrents(torrentIDs []int) {
 		return
 	}
 	
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
 	if err != nil {
 		log.Errorf("Failed to create torrent-remove request: %v", err)
@@ -1827,25 +1139,19 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	// Apply defaults for any missing values
 	userData.ApplyDefaults()
 
-	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s, RDAPIKey=%s", 
+	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s", 
 		userData.ProwlarrURL, 
-		userData.ProwlarrAPIKey, 
-		userData.RDAPIKey)
+		userData.ProwlarrAPIKey)
 
 	// Determine final configuration (environment variables + UI overrides)
 	finalProwlarrURL := userData.ProwlarrURL
 	finalProwlarrAPIKey := userData.ProwlarrAPIKey
-	finalRealDebridAPIKey := userData.RDAPIKey
-	
 	// If UI values are empty, use environment variables
 	if finalProwlarrURL == "" && add.prowlarrURL != "" {
 		finalProwlarrURL = add.prowlarrURL
 	}
 	if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
 		finalProwlarrAPIKey = add.prowlarrAPIKey
-	}
-	if finalRealDebridAPIKey == "" && add.realDebridAPIKey != "" {
-		finalRealDebridAPIKey = add.realDebridAPIKey
 	}
 	
 	// Validate Prowlarr configuration consistency
@@ -1863,18 +1169,16 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 		}
 	}
 
-	// Validate that at least one service is configured
+	// Validate that Prowlarr is configured
 	prowlarrConfigured := (finalProwlarrURL != "" && finalProwlarrAPIKey != "")
-	realDebridConfigured := (finalRealDebridAPIKey != "")
 	
-	if !prowlarrConfigured && !realDebridConfigured {
-		log.Errorf("No services configured: Prowlarr or Real Debrid required")
-		return nil, errors.New("prowlarr or real debrid configuration is required")
+	if !prowlarrConfigured {
+		log.Errorf("Prowlarr configuration required")
+		return nil, errors.New("prowlarr configuration is required")
 	}
 	
-	log.Infof("Final configuration - Prowlarr: %v (URL: %v, APIKey: %v), Real Debrid: %v (APIKey: %v)", 
-		prowlarrConfigured, finalProwlarrURL, finalProwlarrAPIKey != "",
-		realDebridConfigured, finalRealDebridAPIKey != "")
+	log.Infof("Final configuration - Prowlarr: %v (URL: %v, APIKey: %v)", 
+		prowlarrConfigured, finalProwlarrURL, finalProwlarrAPIKey != "")
 
 	return userData, nil
 }
@@ -1887,14 +1191,9 @@ func formatResolution(resolution int) string {
 	return fmt.Sprintf("%dp", resolution)
 }
 
-func formatStreamName(titleInfo *titleparser.MetaInfo, isCached bool) string {
+func formatStreamName(titleInfo *titleparser.MetaInfo) string {
 	// Format: StreamX on first line, [Resolution] on second line, [Codec] on third line
-	cachedIndicator := ""
-	if isCached {
-		cachedIndicator = " ⚡"
-	}
-	
-	firstLine := fmt.Sprintf("StreamX%s", cachedIndicator)
+	firstLine := fmt.Sprintf("StreamX")
 	lines := []string{firstLine}
 	
 	// Always add resolution in brackets on second line
@@ -1910,7 +1209,7 @@ func formatStreamName(titleInfo *titleparser.MetaInfo, isCached bool) string {
 	return strings.Join(lines, "\n")
 }
 
-func formatStreamTitle(titleInfo *titleparser.MetaInfo, fileSize uint64, seeders uint, indexerName string, isCached bool) string {
+func formatStreamTitle(titleInfo *titleparser.MetaInfo, fileSize uint64, seeders uint, indexerName string) string {
 	// Use clean parsed title instead of raw filename
 	cleanTitle := titleInfo.Title
 	if cleanTitle == "" {

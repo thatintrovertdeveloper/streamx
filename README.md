@@ -1,8 +1,8 @@
 # StreamX
 
-An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and debrid-aware optimization. Built with Go and designed for seamless integration with Stremio.
+An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and automatic torrent management. Built with Go and designed for seamless integration with Stremio.
 
-**New in v2.2**: Advanced torrent management + Trakt pre-caching + Real Debrid auto-add!
+**New in v2.2**: Advanced torrent management with automatic downloads and seeding!
 
 ## 🚀 Features
 
@@ -10,8 +10,7 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Smart Quality Scoring**: Weighted algorithm prioritizing speed (seeders) and quality (resolution, source, file size)
 - **Configurable Sorting**: Choose between Quality Score optimization or Resolution Diversity
 - **Advanced Filtering**: Filter by resolution, file size, seeders, and excluded qualities
-- **Optional Real Debrid**: Works with or without Real Debrid integration
-- **Native Torrent Streaming**: Direct streaming to Stremio when debrid is unavailable
+- **Native Torrent Streaming**: Direct streaming to Stremio
 - **Configurable Timeouts**: Adjustable search timeout (10-120 seconds)
 - **Prowlarr Integration**: Search across multiple indexers simultaneously
 - **Built-in SSL Support**: Direct HTTPS for Stremio (no tunnel required)
@@ -20,19 +19,7 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Automatic Downloads**: Best torrents downloaded to Transmission for seeding
 - **Smart Seeding**: Configurable ratio limits and idle timeouts
 - **Auto-Delete**: Completed torrents automatically removed after seeding
-- **Real Debrid Auto-Add**: Best torrents added to RD for premium access
 - **Background Processing**: Downloads happen in parallel with streaming
-
-### 📅 **Trakt Pre-Caching** *(NEW)*
-- **7-Day Rotation**: Different content types cached each day
-- **Trending Movies**: Monday - Latest trending films
-- **Popular Movies**: Tuesday - Most popular films  
-- **Trending Shows**: Wednesday - Latest trending series
-- **New Releases**: Thursday - Recent movie releases
-- **Anticipated Movies**: Friday - Most anticipated films
-- **Popular Shows**: Saturday - Most popular series
-- **Mixed Content**: Sunday - Variety of trending content
-- **Smart Deduplication**: Avoids re-caching existing content
 
 ### 🐳 **Deployment**
 - **Docker Support**: Easy deployment with Docker Compose
@@ -48,12 +35,9 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 
 ### Required Services
 - **Prowlarr Instance** - Configured with torrent indexers
-- **Real Debrid Account** (Optional) - For cached torrent streaming
-- **Trakt Account** (Optional) - For pre-caching trending content
 
 ### Optional Services *(For Advanced Features)*
 - **Transmission** - Included in Docker Compose for automatic downloads
-- **Trakt API Key** - For trending content pre-caching
 
 ## 🛠️ Installation
 
@@ -87,8 +71,6 @@ cp env.example .env
 - Set `PROWLARR_API_KEY=your-actual-api-key` (from step 2)
 
 **Optional advanced features:**
-- Set `REAL_DEBRID_API_KEY=your-rd-key` (for cached streaming + auto-add)
-- Set `TRAKT_API_KEY=your-trakt-key` (for trending content pre-caching)
 - Set `ENABLE_DOWNLOADS=true` (enable automatic torrent downloads)
 
 *SSL is enabled by default - no additional SSL configuration needed.*
@@ -111,7 +93,7 @@ docker compose logs -f streamx
 
 **Option B: Using Web Configuration**
 1. **Configure first**: Open `https://your-ip-address.my.local-ip.co/configure` in your browser
-2. **Fill in settings**: Prowlarr URL, API key, optional Real Debrid key
+2. **Fill in settings**: Prowlarr URL and API key
 3. **Copy generated URL**: Use the manifest URL provided after configuration
 4. **Open Stremio** → Addons → Community Addons
 5. **Paste URL** and install
@@ -135,38 +117,6 @@ AUTO_DELETE_COMPLETED=true              # Delete torrents after seeding
 CLEANUP_INTERVAL_MINUTES=10             # Check for completed torrents every 10 min
 ```
 
-### 📅 Trakt Pre-Caching Settings
-
-Enable trending content pre-caching with Trakt integration:
-
-```env
-# Trakt integration
-TRAKT_API_KEY=your-trakt-api-key        # Get from https://trakt.tv/oauth/applications
-
-# Pre-caching runs daily at 3 AM with this rotation:
-# Monday: Trending Movies
-# Tuesday: Popular Movies  
-# Wednesday: Trending Shows
-# Thursday: New Release Movies
-# Friday: Anticipated Movies
-# Saturday: Popular Shows
-# Sunday: Mixed Content
-```
-
-### 🎯 Real Debrid Auto-Add
-
-When both Real Debrid and downloads are enabled, StreamX will:
-
-1. **Stream immediately** using native torrenting
-2. **Auto-add best torrent** to Real Debrid in background  
-3. **Download for seeding** to Transmission simultaneously
-4. **Next time**: Stream from Real Debrid premium servers
-
-```env
-# Enable both features
-REAL_DEBRID_API_KEY=your-rd-key
-ENABLE_DOWNLOADS=true
-```
 
 ### 🔧 Transmission Configuration
 
@@ -310,14 +260,14 @@ For advanced users who want to customize filtering and performance settings beyo
 
 ### Quality Score Algorithm
 
-StreamX uses an intelligent scoring system to rank torrents for optimal streaming experience. The algorithm adapts based on whether you're using Real Debrid or native torrent streaming.
+StreamX uses an intelligent scoring system to rank torrents for optimal streaming experience.
 
 #### Result Limiting
 - **Maximum Results**: StreamX returns exactly **5 torrents** to prevent UI overload
 - **Smart Filtering**: Automatically removes duplicates, bad quality, and mismatched content
 - **Two Sorting Methods**: Choose between overall quality optimization or resolution diversity
 
-#### Scoring Without Real Debrid (Native Torrent Streaming)
+#### Native Torrent Streaming Scoring
 When using direct torrent streaming, download speed is crucial:
 
 | Factor | Weight | Score Range | Example |
@@ -337,23 +287,6 @@ When using direct torrent streaming, download speed is crucial:
 Total Score: 76.6 points
 ```
 
-#### Scoring With Real Debrid (Cached Downloads)
-When using Real Debrid, seeders become irrelevant since downloads are instant:
-
-| Factor | Weight | Score Range | Example |
-|--------|--------|-------------|---------|
-| **Resolution** | 50% | 0-100 | 720p=33, 1080p=50, 4K=100 |
-| **Source Quality** | 35% | 10-100 | Web-DL=100, BluRay=80, CAM=10 |
-| **File Size** | 15% | 0-100 | Optimal size ranges per resolution |
-
-**Example Calculation:**
-```
-4K BluRay with Real Debrid, 25GB file:
-- Resolution: 100 points × 0.5 = 50
-- Source: 80 points × 0.35 = 28
-- Size: 50 points × 0.15 = 7.5
-Total Score: 85.5 points
-```
 
 #### Source Quality Scoring
 Different encoding sources receive different quality scores:
@@ -421,7 +354,7 @@ Files outside acceptable ranges receive significantly lower scores (20-60 points
 
 **Method 2: Web Configuration First**
 1. Open browser: `https://your-ip-address.my.local-ip.co/configure`
-2. Configure Prowlarr URL, API key, and optional Real Debrid
+2. Configure Prowlarr URL and API key
 3. Copy the generated manifest URL from the configuration page
 4. Open Stremio → **Addons** → **Add addon**
 5. Paste the URL and click **Install**
@@ -439,7 +372,6 @@ Files outside acceptable ranges receive significantly lower scores (20-60 points
 ### Components
 - **Go Backend**: Handles torrent searching and filtering
 - **Prowlarr Integration**: Searches across multiple indexers
-- **Real Debrid Client**: Optional cached torrent downloads
 - **Docker Container**: Isolated deployment environment
 
 ### Data Flow
@@ -530,11 +462,6 @@ docker run -d \
 - Use Quality Score sorting method
 - Increase min seeders to filter out slow torrents
 
-#### Real Debrid Issues
-- Verify API key is valid and active
-- Check Real Debrid service status
-- Ensure torrents are cached (green checkmark)
-
 ### Logs and Debugging
 ```bash
 # View application logs
@@ -542,9 +469,6 @@ docker compose logs -f streamx
 
 # Check Prowlarr connectivity
 curl -H "X-Api-Key: your-key" http://your-prowlarr:9696/api/v1/system/status
-
-# Test Real Debrid API
-curl -H "Authorization: Bearer your-token" https://api.real-debrid.com/rest/1.0/user
 ```
 
 ## 🤝 Contributing
@@ -570,8 +494,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📞 Support
 
-- **Issues**: [GitHub Issues](https://github.com/dx616b/streamx/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/dx616b/streamx/discussions)
+- **Issues**: [GitLab Issues](https://gitlab.com/dx616b/streamx/-/issues)
+- **Discussions**: [GitLab Discussions](https://gitlab.com/dx616b/streamx/-/merge_requests)
 
 ---
 
