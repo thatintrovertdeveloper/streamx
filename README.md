@@ -2,10 +2,11 @@
 
 An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and debrid-aware optimization. Built with Go and designed for seamless integration with Stremio.
 
-**New in v2.0**: Built-in SSL support + intelligent defaults - no tunnel setup required!
+**New in v2.2**: Advanced torrent management + Trakt pre-caching + Real Debrid auto-add!
 
 ## 🚀 Features
 
+### 🎬 **Core Streaming**
 - **Smart Quality Scoring**: Weighted algorithm prioritizing speed (seeders) and quality (resolution, source, file size)
 - **Configurable Sorting**: Choose between Quality Score optimization or Resolution Diversity
 - **Advanced Filtering**: Filter by resolution, file size, seeders, and excluded qualities
@@ -14,7 +15,29 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Configurable Timeouts**: Adjustable search timeout (10-120 seconds)
 - **Prowlarr Integration**: Search across multiple indexers simultaneously
 - **Built-in SSL Support**: Direct HTTPS for Stremio (no tunnel required)
+
+### 🌱 **Advanced Torrent Management** *(NEW)*
+- **Automatic Downloads**: Best torrents downloaded to Transmission for seeding
+- **Smart Seeding**: Configurable ratio limits and idle timeouts
+- **Auto-Delete**: Completed torrents automatically removed after seeding
+- **Real Debrid Auto-Add**: Best torrents added to RD for premium access
+- **Background Processing**: Downloads happen in parallel with streaming
+
+### 📅 **Trakt Pre-Caching** *(NEW)*
+- **7-Day Rotation**: Different content types cached each day
+- **Trending Movies**: Monday - Latest trending films
+- **Popular Movies**: Tuesday - Most popular films  
+- **Trending Shows**: Wednesday - Latest trending series
+- **New Releases**: Thursday - Recent movie releases
+- **Anticipated Movies**: Friday - Most anticipated films
+- **Popular Shows**: Saturday - Most popular series
+- **Mixed Content**: Sunday - Variety of trending content
+- **Smart Deduplication**: Avoids re-caching existing content
+
+### 🐳 **Deployment**
 - **Docker Support**: Easy deployment with Docker Compose
+- **Optimized Builds**: Minimal 45KB build context vs 2GB+
+- **Environment Configuration**: All settings via environment variables
 
 ## 📋 Prerequisites
 
@@ -26,6 +49,11 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 ### Required Services
 - **Prowlarr Instance** - Configured with torrent indexers
 - **Real Debrid Account** (Optional) - For cached torrent streaming
+- **Trakt Account** (Optional) - For pre-caching trending content
+
+### Optional Services *(For Advanced Features)*
+- **Transmission** - Included in Docker Compose for automatic downloads
+- **Trakt API Key** - For trending content pre-caching
 
 ## 🛠️ Installation
 
@@ -57,7 +85,11 @@ cp env.example .env
 **Required changes in `.env`:**
 - Set `HOST_IP=your-ip-address` (find with `ipconfig` or `ifconfig`)
 - Set `PROWLARR_API_KEY=your-actual-api-key` (from step 2)
-- Optionally set `REAL_DEBRID_API_KEY=your-rd-key`
+
+**Optional advanced features:**
+- Set `REAL_DEBRID_API_KEY=your-rd-key` (for cached streaming + auto-add)
+- Set `TRAKT_API_KEY=your-trakt-key` (for trending content pre-caching)
+- Set `ENABLE_DOWNLOADS=true` (enable automatic torrent downloads)
 
 *SSL is enabled by default - no additional SSL configuration needed.*
 
@@ -85,6 +117,67 @@ docker compose logs -f streamx
 5. **Paste URL** and install
 
 *Note: If your `.env` file has valid API keys, Option A works immediately. If using placeholder values, use Option B to configure via web interface.*
+
+## ⚙️ Advanced Configuration
+
+### 🌱 Torrent Management Settings
+
+Configure automatic torrent downloads and seeding via environment variables:
+
+```env
+# Enable automatic downloads
+ENABLE_DOWNLOADS=true
+
+# Seeding configuration  
+SEED_RATIO_LIMIT=2.0                    # Stop seeding at 2.0 ratio
+SEED_IDLE_LIMIT_MINUTES=30              # Stop seeding after 30 min idle
+AUTO_DELETE_COMPLETED=true              # Delete torrents after seeding
+CLEANUP_INTERVAL_MINUTES=10             # Check for completed torrents every 10 min
+```
+
+### 📅 Trakt Pre-Caching Settings
+
+Enable trending content pre-caching with Trakt integration:
+
+```env
+# Trakt integration
+TRAKT_API_KEY=your-trakt-api-key        # Get from https://trakt.tv/oauth/applications
+
+# Pre-caching runs daily at 3 AM with this rotation:
+# Monday: Trending Movies
+# Tuesday: Popular Movies  
+# Wednesday: Trending Shows
+# Thursday: New Release Movies
+# Friday: Anticipated Movies
+# Saturday: Popular Shows
+# Sunday: Mixed Content
+```
+
+### 🎯 Real Debrid Auto-Add
+
+When both Real Debrid and downloads are enabled, StreamX will:
+
+1. **Stream immediately** using native torrenting
+2. **Auto-add best torrent** to Real Debrid in background  
+3. **Download for seeding** to Transmission simultaneously
+4. **Next time**: Stream from Real Debrid premium servers
+
+```env
+# Enable both features
+REAL_DEBRID_API_KEY=your-rd-key
+ENABLE_DOWNLOADS=true
+```
+
+### 🔧 Transmission Configuration
+
+All Transmission settings are configured automatically via API:
+
+- **Peer Limits**: 500 global, 100 per torrent
+- **Upload Slots**: 20 per torrent
+- **Seeding**: Configurable ratio and idle limits
+- **Auto-Delete**: Removes completed torrents after seeding
+
+No manual Transmission configuration needed!
 
 ## 🔧 HTTP-Only Version (Advanced Users)
 

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/go-resty/resty/v2"
 	"github.com/gofiber/fiber/v2/log"
@@ -62,45 +61,63 @@ func New(apiToken string, ipAddress string) *RealDebrid {
 }
 
 func (rd *RealDebrid) GetFiles(infoHashs []string) (map[string][]*File, error) {
-	result := map[string]safeCatchedTorrentResponse{}
+	// Real Debrid has permanently disabled the instantAvailability endpoint as of 2025
+	// This was part of their anti-piracy measures. Instead of making failed API calls,
+	// we directly return an empty map to trigger fallback to native torrenting.
+	log.Infof("Real Debrid instantAvailability endpoint has been permanently disabled. Falling back to native torrenting.")
+	return map[string][]*File{}, nil
+}
+
+// TorrentInfo represents a torrent in Real Debrid
+type TorrentInfo struct {
+	ID       string `json:"id"`
+	Filename string `json:"filename"`
+	Hash     string `json:"hash"`
+	Bytes    int64  `json:"bytes"`
+	Status   string `json:"status"`
+}
+
+// GetTorrents returns user's downloaded torrents from Real Debrid
+func (rd *RealDebrid) GetTorrents() ([]*TorrentInfo, error) {
+	result := []*TorrentInfo{}
 	resp, err := rd.client.R().
 		SetResult(&result).
-		Get("/torrents/instantAvailability/" + strings.Join(infoHashs, "/"))
+		Get("/torrents")
 	if err != nil {
-		log.Errorf("Failed to get result from Debrid, err: %v", err)
-		return nil, err
+		return nil, fmt.Errorf("failed to get torrents: %v", err)
 	}
 
 	if resp.IsError() {
-		// Check if this is the disabled endpoint error
-		if errorResp, ok := resp.Error().(*ErrorResponse); ok && errorResp.ErrorCode == 37 {
-			log.Warnf("Real Debrid instantAvailability endpoint is disabled (error 37). Instant availability checking is not available, but downloads may still work.")
-			// Return empty map instead of error to allow fallback to native torrents
-			return map[string][]*File{}, nil
-		}
-		log.Errorf("Failed to get result from Debrid, err: %v", resp.Error())
-		return nil, resp.Error().(error)
+		return nil, fmt.Errorf("failed to get torrents: %v", resp.Error())
 	}
 
-	files := map[string][]*File{}
-	for infoHash, hosterFiles := range result {
-		found := map[string]bool{}
-		for _, variants := range hosterFiles {
-			for _, variant := range variants {
-				for id, f := range variant {
-					if !found[id] {
-						newFile := f
-						newFile.ID = id
-						files[infoHash] = append(files[infoHash], newFile)
-						found[id] = true
-					}
-				}
-			}
-		}
+	return result, nil
+}
 
+// AddMagnet adds a magnet link to Real Debrid and returns the torrent ID
+func (rd *RealDebrid) AddMagnet(magnetURL string) (string, error) {
+	type AddMagnetResponse struct {
+		ID  string `json:"id"`
+		URI string `json:"uri"`
+	}
+	
+	result := &AddMagnetResponse{}
+	resp, err := rd.client.R().
+		SetFormData(map[string]string{
+			"magnet": magnetURL,
+		}).
+		SetResult(result).
+		Post("/torrents/addMagnet")
+	
+	if err != nil {
+		return "", fmt.Errorf("failed to add magnet: %v", err)
 	}
 
-	return files, nil
+	if resp.IsError() {
+		return "", fmt.Errorf("failed to add magnet: %v", resp.Error())
+	}
+
+	return result.ID, nil
 }
 
 func (rd *RealDebrid) GetDownloadByInfoHash(infoHash string, fileID string) (string, error) {
