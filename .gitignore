@@ -1,4 +1,3 @@
-<<<<<<< Updated upstream
 # If you prefer the allow list template instead of the deny list, see community template:
 # https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
 #
@@ -27,34 +26,24 @@ go.work.sum
 # Development and IDE files
 .specstory/
 .cursorindexingignore
-=======
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
 
-# Test binary, built with `go test -c`
-*.test
+# Downloads and media files
+downloads/
+*.mkv
+*.mp4
+*.avi
+*.part
+*.torrent
 
-# Output of the go coverage tool, specifically when used with LiteIDE
-*.out
+# Docker volumes and configs
+*-config/
+qbt-config/
+transmission-config/
+cookies.txt
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# Temporary files
+internal/transmission/
+internal/static/downloads.html
+internal/model/movie.go
 
-# Go workspace file
-go.work
-go.work.sum
-
-.env
-
-# Development and IDE files
-.specstory/
-.cursorindexingignore
->>>>>>> Stashed changes
 *POST.md

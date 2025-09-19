@@ -72,6 +72,12 @@ func (rd *RealDebrid) GetFiles(infoHashs []string) (map[string][]*File, error) {
 	}
 
 	if resp.IsError() {
+		// Check if this is the disabled endpoint error
+		if errorResp, ok := resp.Error().(*ErrorResponse); ok && errorResp.ErrorCode == 37 {
+			log.Warnf("Real Debrid instantAvailability endpoint is disabled (error 37). Instant availability checking is not available, but downloads may still work.")
+			// Return empty map instead of error to allow fallback to native torrents
+			return map[string][]*File{}, nil
+		}
 		log.Errorf("Failed to get result from Debrid, err: %v", resp.Error())
 		return nil, resp.Error().(error)
 	}

@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -118,6 +121,9 @@ func New(opts ...Option) *Addon {
 	if addon.prowlarrClient == nil && addon.realDebridClient == nil {
 		log.Warn("No services configured via environment variables. Users must configure via UI.")
 	}
+
+	// Start torrent cleanup service
+	addon.startTorrentCleanup()
 
 	return addon
 }
@@ -337,6 +343,15 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 		if len(results) == maxStreamsResult {
 			break
+		}
+	}
+
+	// Download the best (top) filtered torrent if downloads are enabled
+	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 {
+		bestStream := results[0]
+		if bestStream.InfoHash != "" {
+			log.Infof("Auto-downloading best stream: %s (InfoHash: %s)", bestStream.Name, bestStream.InfoHash)
+			go add.downloadBestTorrent(bestStream.InfoHash, bestStream.Name)
 		}
 	}
 
@@ -564,7 +579,7 @@ func (add *Addon) enrichWithCachedFiles(records []*streamRecord) ([]*streamRecor
 	if err != nil {
 		log.Errorf("Failed to fetch files from debrid: %v", err)
 		// Return empty files but keep the torrents for native streaming
-		log.Infof("Debrid failed, returning %d records for native torrent streaming", len(records))
+		log.Infof("Debrid instant availability check failed, returning %d records for native torrent streaming", len(records))
 		return records, nil
 	}
 
@@ -958,6 +973,305 @@ func checkTitleSimilarity(left, right string) int {
 		ReplaceCost:   3,
 	}
 	return metrics.Distance(left, right)
+}
+
+// downloadBestTorrent sends the best torrent to Transmission for downloading and seeding
+func (add *Addon) downloadBestTorrent(infoHash, name string) {
+	// Create magnet URL from InfoHash
+	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", infoHash, url.QueryEscape(name))
+	
+	// Send to Transmission via RPC
+	err := add.sendToTransmission(magnetURL, name)
+	if err != nil {
+		log.Errorf("Failed to send torrent to Transmission: %v", err)
+		return
+	}
+	
+	log.Infof("Successfully sent torrent to Transmission: %s", name)
+}
+
+// sendToTransmission sends a magnet URL to Transmission via RPC
+func (add *Addon) sendToTransmission(magnetURL, name string) error {
+	transmissionURL := os.Getenv("TRANSMISSION_URL")
+	if transmissionURL == "" {
+		transmissionURL = "http://transmission:9091/transmission/rpc"
+	}
+	
+	// Get seeding configuration from environment variables
+	seedRatio := 2.0 // default
+	if ratioStr := os.Getenv("SEED_RATIO_LIMIT"); ratioStr != "" {
+		if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil {
+			seedRatio = ratio
+		}
+	}
+	
+	seedIdleLimit := 30 // default 30 minutes
+	if idleStr := os.Getenv("SEED_IDLE_LIMIT_MINUTES"); idleStr != "" {
+		if idle, err := strconv.Atoi(idleStr); err == nil {
+			seedIdleLimit = idle
+		}
+	}
+	
+	// Transmission RPC request with configurable seeding
+	rpcRequest := map[string]interface{}{
+		"method": "torrent-add",
+		"arguments": map[string]interface{}{
+			"filename": magnetURL,
+			"seedRatioLimit": seedRatio,
+			"seedRatioMode": 1, // 1 = use torrent-level ratio limit
+			"seedIdleLimit": seedIdleLimit,
+			"seedIdleMode": 1,   // 1 = use torrent-level idle limit
+		},
+	}
+	
+	requestBody, err := json.Marshal(rpcRequest)
+	if err != nil {
+		return fmt.Errorf("failed to marshal request: %v", err)
+	}
+	
+	// Make HTTP request to Transmission
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %v", err)
+	}
+	
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
+	
+	// Add basic authentication (admin/admin from docker-compose)
+	req.SetBasicAuth("admin", "admin")
+	
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %v", err)
+	}
+	defer resp.Body.Close()
+	
+	// Check if we need to handle session ID (Transmission CSRF protection)
+	if resp.StatusCode == 409 {
+		sessionID := resp.Header.Get("X-Transmission-Session-Id")
+		if sessionID != "" {
+			// Create a new request with session ID
+			req, err = http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+			if err != nil {
+				return fmt.Errorf("failed to create retry request: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
+			req.Header.Set("X-Transmission-Session-Id", sessionID)
+			req.SetBasicAuth("admin", "admin")
+			
+			resp, err = client.Do(req)
+			if err != nil {
+				return fmt.Errorf("failed to send request with session ID: %v", err)
+			}
+			defer resp.Body.Close()
+		}
+	}
+	
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("transmission returned status %d", resp.StatusCode)
+	}
+	
+	return nil
+}
+
+// startTorrentCleanup starts a background service to clean up completed torrents
+func (add *Addon) startTorrentCleanup() {
+	if os.Getenv("ENABLE_DOWNLOADS") != "true" {
+		return
+	}
+	
+	// Check if auto-delete is enabled
+	if os.Getenv("AUTO_DELETE_COMPLETED") != "true" {
+		log.Infof("Auto-delete disabled - torrents will remain in Transmission after seeding")
+		return
+	}
+	
+	// Get cleanup interval from environment (default 10 minutes)
+	cleanupInterval := 10 * time.Minute
+	if intervalStr := os.Getenv("CLEANUP_INTERVAL_MINUTES"); intervalStr != "" {
+		if interval, err := strconv.Atoi(intervalStr); err == nil {
+			cleanupInterval = time.Duration(interval) * time.Minute
+		}
+	}
+	
+	log.Infof("Starting torrent cleanup service - checking every %v", cleanupInterval)
+	ticker := time.NewTicker(cleanupInterval)
+	go func() {
+		for range ticker.C {
+			add.cleanupCompletedTorrents()
+		}
+	}()
+}
+
+// cleanupCompletedTorrents removes torrents that have finished seeding
+func (add *Addon) cleanupCompletedTorrents() {
+	transmissionURL := os.Getenv("TRANSMISSION_URL")
+	if transmissionURL == "" {
+		transmissionURL = "http://transmission:9091/transmission/rpc"
+	}
+	
+	// Get list of all torrents
+	rpcRequest := map[string]interface{}{
+		"method": "torrent-get",
+		"arguments": map[string]interface{}{
+			"fields": []string{"id", "name", "status", "uploadRatio", "seedRatioLimit", "seedRatioMode"},
+		},
+	}
+	
+	requestBody, err := json.Marshal(rpcRequest)
+	if err != nil {
+		log.Errorf("Failed to marshal torrent-get request: %v", err)
+		return
+	}
+	
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+	if err != nil {
+		log.Errorf("Failed to create torrent-get request: %v", err)
+		return
+	}
+	
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
+	req.SetBasicAuth("admin", "admin")
+	
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Errorf("Failed to get torrents from Transmission: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	
+	// Handle session ID if needed
+	if resp.StatusCode == 409 {
+		sessionID := resp.Header.Get("X-Transmission-Session-Id")
+		if sessionID != "" {
+			req, _ = http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
+			req.Header.Set("X-Transmission-Session-Id", sessionID)
+			req.SetBasicAuth("admin", "admin")
+			resp, err = client.Do(req)
+			if err != nil {
+				log.Errorf("Failed to get torrents with session ID: %v", err)
+				return
+			}
+			defer resp.Body.Close()
+		}
+	}
+	
+	if resp.StatusCode != 200 {
+		log.Errorf("Transmission returned status %d for torrent-get", resp.StatusCode)
+		return
+	}
+	
+	// Parse response to find completed torrents
+	var response struct {
+		Arguments struct {
+			Torrents []struct {
+				ID            int     `json:"id"`
+				Name          string  `json:"name"`
+				Status        int     `json:"status"`
+				UploadRatio   float64 `json:"uploadRatio"`
+				SeedRatioLimit float64 `json:"seedRatioLimit"`
+				SeedRatioMode int     `json:"seedRatioMode"`
+			} `json:"torrents"`
+		} `json:"arguments"`
+	}
+	
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Errorf("Failed to read torrent-get response: %v", err)
+		return
+	}
+	
+	err = json.Unmarshal(body, &response)
+	if err != nil {
+		log.Errorf("Failed to parse torrent-get response: %v", err)
+		return
+	}
+	
+	// Find torrents that have completed seeding
+	var toDelete []int
+	for _, torrent := range response.Arguments.Torrents {
+		// Status 6 = seeding stopped, or check if ratio limit reached
+		if torrent.Status == 6 || (torrent.SeedRatioMode == 1 && torrent.UploadRatio >= torrent.SeedRatioLimit) {
+			toDelete = append(toDelete, torrent.ID)
+			log.Infof("Marking torrent for deletion: %s (ratio: %.2f/%.2f)", torrent.Name, torrent.UploadRatio, torrent.SeedRatioLimit)
+		}
+	}
+	
+	// Delete completed torrents
+	if len(toDelete) > 0 {
+		add.deleteTorrents(toDelete)
+	}
+}
+
+// deleteTorrents removes torrents and their data from Transmission
+func (add *Addon) deleteTorrents(torrentIDs []int) {
+	transmissionURL := os.Getenv("TRANSMISSION_URL")
+	if transmissionURL == "" {
+		transmissionURL = "http://transmission:9091/transmission/rpc"
+	}
+	
+	rpcRequest := map[string]interface{}{
+		"method": "torrent-remove",
+		"arguments": map[string]interface{}{
+			"ids": torrentIDs,
+			"delete-local-data": true, // Also delete the downloaded files
+		},
+	}
+	
+	requestBody, err := json.Marshal(rpcRequest)
+	if err != nil {
+		log.Errorf("Failed to marshal torrent-remove request: %v", err)
+		return
+	}
+	
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+	if err != nil {
+		log.Errorf("Failed to create torrent-remove request: %v", err)
+		return
+	}
+	
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
+	req.SetBasicAuth("admin", "admin")
+	
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Errorf("Failed to delete torrents from Transmission: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	
+	// Handle session ID if needed
+	if resp.StatusCode == 409 {
+		sessionID := resp.Header.Get("X-Transmission-Session-Id")
+		if sessionID != "" {
+			req, _ = http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Length", fmt.Sprintf("%d", len(requestBody)))
+			req.Header.Set("X-Transmission-Session-Id", sessionID)
+			req.SetBasicAuth("admin", "admin")
+			resp, err = client.Do(req)
+			if err != nil {
+				log.Errorf("Failed to delete torrents with session ID: %v", err)
+				return
+			}
+			defer resp.Body.Close()
+		}
+	}
+	
+	if resp.StatusCode == 200 {
+		log.Infof("Successfully deleted %d completed torrents", len(torrentIDs))
+	} else {
+		log.Errorf("Transmission returned status %d for torrent-remove", resp.StatusCode)
+	}
 }
 
 

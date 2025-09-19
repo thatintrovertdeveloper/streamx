@@ -7,7 +7,10 @@ RUN apk add --no-cache wget
 COPY go.* .
 RUN go mod download
 
-COPY . .
+# Copy only necessary source files
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY VERSION.txt .
 RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" /src/cmd/server/main.go
 
 FROM alpine

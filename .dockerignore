@@ -1,8 +1,27 @@
+# Git and development files
 .git/
 .gitignore
 .dockerignore
+
+# Documentation
 README.md
 LICENSE
-docker compose.*
+REDDIT_*
+
+# Docker files
+docker-compose*.yml
 Dockerfile
-REDDIT_POST.md
+
+# Scripts and utilities (exclude the ones needed for Docker build)
+# renew-certs.sh - needed for build
+# start-streamx.sh - needed for build
+
+# Downloads and media files
+downloads/
+*.mkv
+*.mp4
+*.avi
+*.part
+*.torrent
+
+# Build artifacts (keep VERSION.txt as it's needed for build)

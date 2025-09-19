@@ -1,11 +1,16 @@
 services:
   streamx:
-    image: dx616b/streamx:latest
+    image: streamx:full-config
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
       - REAL_DEBRID_API_KEY=${REAL_DEBRID_API_KEY}
       - PRODUCTION=true
+      - ENABLE_DOWNLOADS=true
+      - SEED_RATIO_LIMIT=2.0
+      - SEED_IDLE_LIMIT_MINUTES=30
+      - AUTO_DELETE_COMPLETED=true
+      - CLEANUP_INTERVAL_MINUTES=10
       - SSL_ENABLED=${SSL_ENABLED:-true}
       - HOST_IP=${HOST_IP}
     ports:
@@ -32,8 +37,30 @@ services:
       - 9696:9696
     restart: unless-stopped
 
+  transmission:
+    image: lscr.io/linuxserver/transmission:latest
+    container_name: transmission
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - USER=admin
+      - PASS=admin
+    volumes:
+      - transmission-config:/config
+      - ./downloads:/downloads
+      - ./downloads/complete:/downloads/complete
+      - ./downloads/incomplete:/downloads/incomplete
+      - ./downloads/watch:/watch
+    networks:
+      - streamx
+    ports:
+      - 9091:9091
+    restart: unless-stopped
+
 networks:
   streamx:
 
 volumes:
   prowlarr-config:
+  transmission-config:

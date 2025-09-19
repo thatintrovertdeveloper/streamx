@@ -127,6 +127,76 @@ go build -o bin/server cmd/server/main.go
 ./bin/server
 ```
 
+## 🌱 Automatic Download & Seeding
+
+StreamX can automatically download and seed torrents to maintain private tracker ratios while you stream.
+
+### Environment Variables Configuration
+
+Add these to your `docker-compose.yml` environment section:
+
+```yaml
+environment:
+  # Download Control
+  - ENABLE_DOWNLOADS=true              # Enable/disable auto-downloads
+  
+  # Seeding Configuration
+  - SEED_RATIO_LIMIT=2.0              # Seed until this ratio (1.0, 1.5, 3.0, etc.)
+  - SEED_IDLE_LIMIT_MINUTES=30        # Stop seeding after idle time
+  
+  # Auto-Delete Configuration
+  - AUTO_DELETE_COMPLETED=true        # Enable/disable auto-deletion
+  - CLEANUP_INTERVAL_MINUTES=10       # How often to check for completed torrents
+```
+
+### How It Works
+
+1. **Search** → StreamX finds torrents via Prowlarr
+2. **Auto-Download** → Best torrent sent to Transmission with seeding config
+3. **Smart Seeding** → Seeds until ratio + idle time limits
+4. **Auto-Cleanup** → Deletes torrents + files when seeding completes
+
+### Configuration Examples
+
+**Conservative (keep files):**
+```yaml
+- AUTO_DELETE_COMPLETED=false       # Keep torrents in Transmission
+- SEED_RATIO_LIMIT=1.0              # Minimal seeding
+```
+
+**Aggressive (quick cleanup):**
+```yaml
+- AUTO_DELETE_COMPLETED=true        # Auto-delete enabled
+- CLEANUP_INTERVAL_MINUTES=5        # Check every 5 minutes
+- SEED_RATIO_LIMIT=1.5              # Lower ratio for faster cleanup
+```
+
+**Private Tracker (long seeding):**
+```yaml
+- SEED_RATIO_LIMIT=3.0              # High ratio for private trackers
+- SEED_IDLE_LIMIT_MINUTES=60        # Wait longer before stopping
+- CLEANUP_INTERVAL_MINUTES=30       # Less frequent cleanup checks
+```
+
+### Transmission Configuration
+
+You can also customize Transmission settings in `transmission-settings.json`:
+
+```json
+{
+  "peer-limit-global": 500,           // Max total peer connections
+  "peer-limit-per-torrent": 100,      // Max peers per torrent
+  "upload-slots-per-torrent": 20,     // Upload slots for seeding
+  "download-dir": "/downloads/complete", // Where files go
+  "incomplete-dir": "/downloads/incomplete" // Temp download location
+}
+```
+
+### Access Points
+
+- **Transmission Web UI**: `http://localhost:9091` (admin/admin)
+- **Downloads Folder**: `./downloads/` in your project directory
+
 ## ⚙️ Advanced Configuration
 
 For advanced users who want to customize filtering and performance settings beyond the optimized defaults, use the web interface at `https://your-ip.my.local-ip.co/configure`.
