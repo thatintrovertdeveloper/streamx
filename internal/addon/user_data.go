@@ -14,9 +14,10 @@ type UserData struct {
 	SortMethod        string `json:"sortMethod"`
 	
 	// Download configuration
-	EnableDownloads   bool   `json:"enableDownloads"`
-	DownloadClientID  string `json:"downloadClientId"`
-	PrivateTrackers   string `json:"privateTrackers"` // Comma-separated list of private tracker domains
+	EnableDownloads     bool   `json:"enableDownloads"`
+	DownloadClientID    string `json:"downloadClientId"`
+	PrivateTrackers     string `json:"privateTrackers"`   // Comma-separated list of private tracker domains
+	DownloadAllTorrents bool   `json:"downloadAllTorrents"` // Download from both private and public trackers
 }
 
 // NewUserDataWithDefaults creates UserData with sensible defaults
@@ -28,11 +29,12 @@ func NewUserDataWithDefaults() *UserData {
 		MaxSize:           "25",       // 25GB maximum to avoid oversized files
 		MinSeeders:        "10",        // 5 seeders minimum for reliability
 		ExcludedQualities: "cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr", // Exclude poor quality
-		SearchTimeout:     "60",       // 45 seconds for good balance
-		SortMethod:        "quality",  // Quality score method
-		EnableDownloads:   false,      // Disabled by default
-		DownloadClientID:  "1",        // Default to first download client
-		PrivateTrackers:   "",         // Empty by default, user needs to configure
+		SearchTimeout:       "60",       // 45 seconds for good balance
+		SortMethod:          "quality",  // Quality score method
+		EnableDownloads:     false,      // Disabled by default
+		DownloadClientID:    "1",        // Default to first download client
+		PrivateTrackers:     "",         // Empty by default, user needs to configure
+		DownloadAllTorrents: false,      // Only private trackers by default
 	}
 }
 

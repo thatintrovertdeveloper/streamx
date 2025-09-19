@@ -152,16 +152,19 @@ For advanced users who want to customize filtering and performance settings beyo
 #### Download & Seeding Settings (Private Trackers)
 StreamX can automatically download and seed torrents from private trackers to maintain your ratio while you stream.
 
-- **Enable Downloads**: ☑️ Automatically download torrents from private trackers
+- **Download from private trackers only**: ☑️ Downloads only from private trackers to maintain ratios
+- **Download from all trackers**: ☑️ Downloads ALL torrents you stream (private + public, use with caution)
 - **Download Client ID**: ID of the download client configured in Prowlarr (usually `1`)
 - **Private Tracker Domains**: Comma-separated list of your private tracker domains
   - Example: `tracker1.com, tracker2.org, tracker3.net`
-  - Only torrents from these domains will be downloaded for seeding
+  - When "Download ALL" is disabled, only torrents from these domains will be downloaded
 
 **How It Works:**
 1. You search and click a stream in Stremio
 2. **Streaming starts immediately** (via Real Debrid or direct torrent)
-3. **If it's from a private tracker** → Torrent is sent to Prowlarr's download client
+3. **Download logic** (based on your settings):
+   - **Private trackers only** (default): Downloads only from configured private tracker domains
+   - **Download ALL enabled**: Downloads every torrent you stream (private + public)
 4. Your torrent client downloads and seeds according to your configured ratio rules
 
 **Setup Requirements:**

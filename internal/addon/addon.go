@@ -1132,9 +1132,21 @@ func (add *Addon) triggerDownloadForInfoHash(infoHash string, userData *UserData
 				Link:      metadata["link"].(string),
 			}
 			
-			// Check if this is from a private tracker using cached data
-			if add.isPrivateTrackerFromMetadata(metadata, userData.PrivateTrackers) {
+			// Check if we should download this torrent
+			isPrivateTracker := add.isPrivateTrackerFromMetadata(metadata, userData.PrivateTrackers)
+			shouldDownload := false
+			
+			if userData.DownloadAllTorrents {
+				// Download all torrents (both private and public)
+				shouldDownload = true
+				log.Infof("Triggering download for torrent (download all enabled): %s", torrent.Title)
+			} else if isPrivateTracker {
+				// Download only private trackers (default behavior)
+				shouldDownload = true
 				log.Infof("Triggering download for private tracker torrent: %s", torrent.Title)
+			}
+			
+			if shouldDownload {
 				add.sendTorrentToDownloadClient(torrent, userData)
 			}
 			return
@@ -1148,9 +1160,14 @@ func (add *Addon) triggerDownloadForInfoHash(infoHash string, userData *UserData
 		MagnetUri: "magnet:?xt=urn:btih:" + infoHash,
 	}
 	
-	// Only download if private trackers are configured (conservative approach)
-	if userData.PrivateTrackers != "" {
-		log.Infof("Triggering download for torrent (no cached metadata): %s", infoHash)
+	// Fallback logic when no cached metadata is available
+	if userData.DownloadAllTorrents {
+		// Download all torrents when enabled
+		log.Infof("Triggering download for torrent (download all enabled, no cached metadata): %s", infoHash)
+		add.sendTorrentToDownloadClient(torrent, userData)
+	} else if userData.PrivateTrackers != "" {
+		// Conservative approach: only download if private trackers are configured
+		log.Infof("Triggering download for torrent (private trackers configured, no cached metadata): %s", infoHash)
 		add.sendTorrentToDownloadClient(torrent, userData)
 	}
 }

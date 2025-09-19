@@ -341,9 +341,17 @@
             
             <div class="form-element">
                 <input type="checkbox" id="enableDownloads" name="enableDownloads" style="margin-right: 1vh;" />
-                <label for="enableDownloads" class="label-to-right">Enable automatic downloads for private trackers</label>
+                <label for="enableDownloads" class="label-to-right">Download from private trackers only</label>
                 <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
-                    When enabled, torrents from private trackers will be sent to Prowlarr's download client for seeding.
+                    Downloads torrents only from private trackers to maintain seeding ratios.
+                </p>
+            </div>
+            
+            <div class="form-element">
+                <input type="checkbox" id="downloadAllTorrents" name="downloadAllTorrents" style="margin-right: 1vh;" />
+                <label for="downloadAllTorrents" class="label-to-right">Download from all trackers</label>
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    ⚠️ Downloads ALL torrents you stream (private + public). Use with caution - can consume significant storage and bandwidth.
                 </p>
             </div>
             
