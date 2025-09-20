@@ -3,6 +3,7 @@ package cinemeta
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dbytex91/streamx/internal/model"
 	"github.com/go-resty/resty/v2"
@@ -24,7 +25,12 @@ type MetaInfo struct {
 
 func New() *CineMeta {
 	return &CineMeta{
-		client: resty.New().SetBaseURL("https://v3-cinemeta.strem.io"),
+		client: resty.New().
+			SetBaseURL("https://v3-cinemeta.strem.io").
+			SetTimeout(10 * time.Second).        // 10 second timeout
+			SetRetryCount(2).                    // Retry twice on failure
+			SetRetryWaitTime(1 * time.Second).   // Wait 1s between retries
+			SetRetryMaxWaitTime(3 * time.Second), // Max 3s wait between retries
 	}
 }
 

@@ -410,7 +410,14 @@ func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 		resp, err := add.cinemetaClient.GetMovieById(r.ID)
 		if err != nil {
 			log.Warnf("Pipeline: Failed to fetch movie metadata for %s: %v", r.ID, err)
-			return r, err
+			// Create fallback metadata to allow pipeline to continue
+			r.MetaInfo = &model.MetaInfo{
+				Name:     "Unknown Movie",
+				FromYear: 2000,
+				ToYear:   2000,
+			}
+			log.Infof("Pipeline: Using fallback metadata for %s, continuing pipeline", r.ID)
+			return r, nil
 		}
 
 		r.MetaInfo = resp
@@ -420,7 +427,14 @@ func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 		resp, err := add.cinemetaClient.GetSeriesById(r.ID)
 		if err != nil {
 			log.Warnf("Pipeline: Failed to fetch series metadata for %s: %v", r.ID, err)
-			return r, err
+			// Create fallback metadata to allow pipeline to continue
+			r.MetaInfo = &model.MetaInfo{
+				Name:     "Unknown Series",
+				FromYear: 2000,
+				ToYear:   2000,
+			}
+			log.Infof("Pipeline: Using fallback metadata for %s, continuing pipeline", r.ID)
+			return r, nil
 		}
 
 		r.MetaInfo = resp
