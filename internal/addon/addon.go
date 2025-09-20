@@ -438,16 +438,55 @@ func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) 
 
 	log.Infof("Pipeline: Found %d indexers, filtering by tags and status", len(allIndexers))
 	
-	// Parse requested tags from user data
+	// Parse requested tags from user data (support both names and IDs)
 	var requestedTags []int
+	var hasTagFilter bool
 	if r.UserData.ProwlarrTags != "" {
+		hasTagFilter = true
+		// Get all tags from Prowlarr to resolve names to IDs
+		allTags, err := r.Prowlarr.GetAllTags()
+		if err != nil {
+			log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
+			allTags = []*prowlarr.Tag{}
+		}
+		
+		// Create name-to-ID mapping
+		tagNameToID := make(map[string]int)
+		for _, tag := range allTags {
+			tagNameToID[strings.ToLower(tag.Label)] = tag.ID
+		}
+		
 		tagStrings := strings.Split(strings.TrimSpace(r.UserData.ProwlarrTags), ",")
 		for _, tagStr := range tagStrings {
-			if tagID, err := strconv.Atoi(strings.TrimSpace(tagStr)); err == nil {
+			tagStr = strings.TrimSpace(tagStr)
+			
+			// Try parsing as ID first
+			if tagID, err := strconv.Atoi(tagStr); err == nil {
 				requestedTags = append(requestedTags, tagID)
+				log.Infof("Pipeline: Added tag by ID: %d", tagID)
+			} else {
+				// Try resolving as tag name
+				if tagID, exists := tagNameToID[strings.ToLower(tagStr)]; exists {
+					requestedTags = append(requestedTags, tagID)
+					log.Infof("Pipeline: Resolved tag name '%s' to ID: %d", tagStr, tagID)
+				} else {
+					log.Warnf("Pipeline: Tag '%s' not found in Prowlarr (available: %v)", tagStr, func() []string {
+						names := make([]string, 0, len(allTags))
+						for _, tag := range allTags {
+							names = append(names, tag.Label)
+						}
+						return names
+					}())
+				}
 			}
 		}
-		log.Infof("Pipeline: Filtering indexers by tags: %v", requestedTags)
+		
+		if len(requestedTags) > 0 {
+			log.Infof("Pipeline: Filtering indexers by resolved tag IDs: %v", requestedTags)
+		} else {
+			log.Errorf("Pipeline: No valid tags found from specified filter '%s' - returning no results", r.UserData.ProwlarrTags)
+			return []*streamRecord{}, nil
+		}
 	} else {
 		log.Infof("Pipeline: No tag filter specified, using all indexers")
 	}
@@ -463,7 +502,7 @@ func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) 
 		}
 		
 		// Check tag filtering
-		if len(requestedTags) > 0 {
+		if hasTagFilter {
 			hasMatchingTag := false
 			for _, requestedTag := range requestedTags {
 				for _, indexerTag := range indexer.Tags {
@@ -492,7 +531,7 @@ func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) 
 		enabledCount++
 	}
 
-	if len(requestedTags) > 0 {
+	if hasTagFilter {
 		log.Infof("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected", 
 			enabledCount+tagFilteredCount, tagFilteredCount, enabledCount)
 	}

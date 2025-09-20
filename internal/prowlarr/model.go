@@ -15,6 +15,11 @@ type Indexer struct {
 	Capabilities IndexerCapabilities `json:"capabilities"`
 }
 
+type Tag struct {
+	ID    int    `json:"id"`
+	Label string `json:"label"`
+}
+
 type IndexerCapabilities struct {
 	LimitMax      int `json:"limitsMax"`
 	LimitDefaults int `json:"limitsDefault"`

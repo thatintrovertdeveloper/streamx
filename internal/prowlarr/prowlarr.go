@@ -65,6 +65,35 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 	return result, nil
 }
 
+func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
+	log.Infof("Getting all tags from Prowlarr: %s", j.apiURL)
+	
+	result := []*Tag{}
+	resp, err := j.client.
+		R().
+		SetResult(&result).
+		Get("/api/v1/tag")
+
+	if err != nil {
+		log.Errorf("Network error getting tags from Prowlarr: %v", err)
+		return nil, fmt.Errorf("network error: %v", err)
+	}
+
+	log.Debugf("Prowlarr tags response: status=%d, body_length=%d", resp.StatusCode(), len(resp.Body()))
+
+	if resp.IsError() {
+		log.Errorf("HTTP error %d getting tags from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Successfully loaded %d tags from Prowlarr", len(result))
+	for i, tag := range result {
+		log.Debugf("Tag %d: ID=%d, Label=%s", i, tag.ID, tag.Label)
+	}
+
+	return result, nil
+}
+
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 	
