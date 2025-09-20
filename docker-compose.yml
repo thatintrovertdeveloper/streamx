@@ -4,6 +4,7 @@ services:
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
+      - PROWLARR_TAGS=${PROWLARR_TAGS}
       - PRODUCTION=true
       - ENABLE_DOWNLOADS=${ENABLE_DOWNLOADS:-true}
       - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-2.0}

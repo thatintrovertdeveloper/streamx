@@ -3,6 +3,7 @@ package addon
 type UserData struct {
 	ProwlarrURL       string `json:"pUrl"`
 	ProwlarrAPIKey    string `json:"pKey"`
+	ProwlarrTags      string `json:"pTags"`
 	MinResolution     string `json:"minRes"`
 	MaxResolution     string `json:"maxRes"`
 	MinSize           string `json:"minSize"`
@@ -16,6 +17,7 @@ type UserData struct {
 // NewUserDataWithDefaults creates UserData with sensible defaults
 func NewUserDataWithDefaults() *UserData {
 	return &UserData{
+		ProwlarrTags:      "",         // Empty = use all indexers
 		MinResolution:     "720",      // 720p minimum for good quality
 		MaxResolution:     "2160",     // 4K maximum
 		MinSize:           "0.5",      // 0.5GB minimum to avoid low quality
@@ -31,6 +33,9 @@ func NewUserDataWithDefaults() *UserData {
 func (u *UserData) ApplyDefaults() {
 	defaults := NewUserDataWithDefaults()
 	
+	if u.ProwlarrTags == "" {
+		u.ProwlarrTags = defaults.ProwlarrTags
+	}
 	if u.MinResolution == "" {
 		u.MinResolution = defaults.MinResolution
 	}

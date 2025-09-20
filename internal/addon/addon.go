@@ -84,6 +84,7 @@ type Addon struct {
 	prowlarrClient *prowlarr.Prowlarr
 	prowlarrURL    string
 	prowlarrAPIKey string
+	prowlarrTags   string
 	cache          *freecache.Cache
 }
 
@@ -349,12 +350,16 @@ func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData
 		// Use final configuration values (environment + UI overrides)
 		finalProwlarrURL := userData.ProwlarrURL
 		finalProwlarrAPIKey := userData.ProwlarrAPIKey
+		finalProwlarrTags := userData.ProwlarrTags
 	// If UI values are empty, use environment variables
 	if finalProwlarrURL == "" && add.prowlarrURL != "" {
 		finalProwlarrURL = add.prowlarrURL
 	}
 	if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
 		finalProwlarrAPIKey = add.prowlarrAPIKey
+	}
+	if finalProwlarrTags == "" && add.prowlarrTags != "" {
+		finalProwlarrTags = add.prowlarrTags
 	}
 		
 		var prowlarrClient *prowlarr.Prowlarr
@@ -376,6 +381,10 @@ func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData
 			episode, _ = strconv.Atoi(tokens[2])
 		}
 
+		// Update userData with final configuration values
+		finalUserData := *userData
+		finalUserData.ProwlarrTags = finalProwlarrTags
+		
 		return []*streamRecord{{
 			ContentType:   contentType,
 			ID:            id,
@@ -384,7 +393,7 @@ func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData
 			BaseURL:       c.BaseURL(),
 			RemoteAddress: c.Context().RemoteIP().String(),
 			Prowlarr:      prowlarrClient,
-			UserData:      userData, // Add user data to stream record
+			UserData:      &finalUserData, // Add final user data to stream record
 		}}, nil
 	}
 }
@@ -427,24 +436,68 @@ func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) 
 		return nil, fmt.Errorf("couldn't load all indexers: %v", err)
 	}
 
-	log.Infof("Pipeline: Found %d indexers, creating search tasks", len(allIndexers))
+	log.Infof("Pipeline: Found %d indexers, filtering by tags and status", len(allIndexers))
+	
+	// Parse requested tags from user data
+	var requestedTags []int
+	if r.UserData.ProwlarrTags != "" {
+		tagStrings := strings.Split(strings.TrimSpace(r.UserData.ProwlarrTags), ",")
+		for _, tagStr := range tagStrings {
+			if tagID, err := strconv.Atoi(strings.TrimSpace(tagStr)); err == nil {
+				requestedTags = append(requestedTags, tagID)
+			}
+		}
+		log.Infof("Pipeline: Filtering indexers by tags: %v", requestedTags)
+	} else {
+		log.Infof("Pipeline: No tag filter specified, using all indexers")
+	}
 	
 	records := make([]*streamRecord, 0, len(allIndexers))
 	enabledCount := 0
+	tagFilteredCount := 0
+	
 	for _, indexer := range allIndexers {
 		if !indexer.Enable {
 			log.Infof("Pipeline: Skipping disabled indexer - %s", indexer.Name)
 			continue
 		}
+		
+		// Check tag filtering
+		if len(requestedTags) > 0 {
+			hasMatchingTag := false
+			for _, requestedTag := range requestedTags {
+				for _, indexerTag := range indexer.Tags {
+					if requestedTag == indexerTag {
+						hasMatchingTag = true
+						break
+					}
+				}
+				if hasMatchingTag {
+					break
+				}
+			}
+			
+			if !hasMatchingTag {
+				log.Infof("Pipeline: Skipping indexer %s - no matching tags (has: %v, want: %v)", 
+					indexer.Name, indexer.Tags, requestedTags)
+				tagFilteredCount++
+				continue
+			}
+		}
 
-		log.Infof("Pipeline: Adding indexer to search queue - %s", indexer.Name)
+		log.Infof("Pipeline: Adding indexer to search queue - %s (tags: %v)", indexer.Name, indexer.Tags)
 		newR := *r
 		newR.Indexer = indexer
 		records = append(records, &newR)
 		enabledCount++
 	}
 
-	log.Infof("Pipeline: Created %d search tasks from %d enabled indexers", len(records), enabledCount)
+	if len(requestedTags) > 0 {
+		log.Infof("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected", 
+			enabledCount+tagFilteredCount, tagFilteredCount, enabledCount)
+	}
+	
+	log.Infof("Pipeline: Created %d search tasks from %d selected indexers", len(records), enabledCount)
 	return records, nil
 }
 

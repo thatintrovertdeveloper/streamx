@@ -16,11 +16,12 @@ func WithName(name string) Option {
 	}
 }
 
-func WithProwlarr(jacketUrl string, jacketApiKey string) Option {
+func WithProwlarr(prowlarrUrl string, prowlarrApiKey string, prowlarrTags string) Option {
 	return func(a *Addon) {
-		a.prowlarrClient = prowlarr.New(jacketUrl, jacketApiKey)
-		a.prowlarrURL = jacketUrl
-		a.prowlarrAPIKey = jacketApiKey
+		a.prowlarrClient = prowlarr.New(prowlarrUrl, prowlarrApiKey)
+		a.prowlarrURL = prowlarrUrl
+		a.prowlarrAPIKey = prowlarrApiKey
+		a.prowlarrTags = prowlarrTags
 	}
 }
 

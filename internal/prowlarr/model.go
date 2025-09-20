@@ -11,6 +11,7 @@ type Indexer struct {
 	Name         string              `json:"name"`
 	SortName     string              `json:"sortName"`
 	Enable       bool                `json:"enable"`
+	Tags         []int               `json:"tags"`
 	Capabilities IndexerCapabilities `json:"capabilities"`
 }
 

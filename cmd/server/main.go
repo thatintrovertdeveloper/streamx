@@ -20,6 +20,7 @@ import (
 type config struct {
 	ProwlarrURL    string `env:"PROWLARR_URL"`
 	ProwlarrAPIKey string `env:"PROWLARR_API_KEY"`
+	ProwlarrTags   string `env:"PROWLARR_TAGS"`
 }
 
 var (
@@ -65,7 +66,7 @@ func main() {
 	
 	// Only add Prowlarr client if both URL and API key are provided
 	if cfg.ProwlarrURL != "" && cfg.ProwlarrAPIKey != "" {
-		opts = append(opts, addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey))
+		opts = append(opts, addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, cfg.ProwlarrTags))
 	}
 	
 	

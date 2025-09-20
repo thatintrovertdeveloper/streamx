@@ -4,6 +4,7 @@ services:
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
+      - PROWLARR_TAGS=${PROWLARR_TAGS}
       - PRODUCTION=true
       - SSL_ENABLED=${SSL_ENABLED:-true}
       - HOST_IP=${HOST_IP}
