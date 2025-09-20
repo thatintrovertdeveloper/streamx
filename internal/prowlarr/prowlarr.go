@@ -37,6 +37,8 @@ func New(apiURL string, apiKey string) *Prowlarr {
 }
 
 func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
+	log.Infof("Getting all indexers from Prowlarr: %s", j.apiURL)
+	
 	result := []*Indexer{}
 	resp, err := j.client.
 		R().
@@ -44,17 +46,28 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 		Get("/api/v1/indexer")
 
 	if err != nil {
-		return nil, err
+		log.Errorf("Network error getting indexers from Prowlarr: %v", err)
+		return nil, fmt.Errorf("network error: %v", err)
 	}
 
+	log.Debugf("Prowlarr indexers response: status=%d, body_length=%d", resp.StatusCode(), len(resp.Body()))
+
 	if resp.IsError() {
-		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+		log.Errorf("HTTP error %d getting indexers from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Successfully loaded %d indexers from Prowlarr", len(result))
+	for i, indexer := range result {
+		log.Debugf("Indexer %d: ID=%d, Name=%s, Enable=%t", i, indexer.ID, indexer.Name, indexer.Enable)
 	}
 
 	return result, nil
 }
 
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
+	
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -66,29 +79,37 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 		Get("/api/v1/search")
 
 	if err != nil {
-		log.Errorf("Failed to search for %v from %v: %v", name, indexer.Name, err)
+		log.Errorf("Prowlarr: Network error searching for '%s' on %s: %v", name, indexer.Name, err)
 		return nil, err
 	}
 
+	log.Infof("Prowlarr: Search response from %s - Status: %d, Results: %d", indexer.Name, resp.StatusCode(), len(result))
+
 	if resp.IsError() {
-		log.Errorf("Failed to search for %v from %v: %v", name, indexer.Name, resp.Error())
+		log.Errorf("Prowlarr: HTTP error %d searching for '%s' on %s: %s", resp.StatusCode(), name, indexer.Name, string(resp.Body()))
 		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
 	}
 
+	log.Infof("Prowlarr: Processing %d torrents from %s", len(result), indexer.Name)
+	
 	for _, torrent := range result {
 		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
 		torrent.GID = generateGID(torrent.Guid)
 	}
 
+	log.Infof("Prowlarr: Movie search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
 	return result, nil
 }
 
 func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season int) ([]*Torrent, error) {
+	searchQuery := fmt.Sprintf("%s{Season:%02d}", name, season)
+	log.Infof("Prowlarr: Starting season search for '%s' on indexer %s (ID: %d)", searchQuery, indexer.Name, indexer.ID)
+	
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
-		SetQueryParam("query", fmt.Sprintf("%s{Season:%02d}", name, season)).
+		SetQueryParam("query", searchQuery).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
@@ -96,14 +117,18 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 		Get("/api/v1/search")
 
 	if err != nil {
-		log.Errorf("Failed to search for %v from %v: %v", name, indexer.Name, err)
+		log.Errorf("Prowlarr: Network error searching for season '%s' on %s: %v", searchQuery, indexer.Name, err)
 		return nil, err
 	}
 
+	log.Infof("Prowlarr: Season search response from %s - Status: %d, Results: %d", indexer.Name, resp.StatusCode(), len(result))
+
 	if resp.IsError() {
-		log.Errorf("Failed to search for %v from %v: %v", name, indexer.Name, resp.Error())
+		log.Errorf("Prowlarr: HTTP error %d searching for season '%s' on %s: %s", resp.StatusCode(), searchQuery, indexer.Name, string(resp.Body()))
 		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
 	}
+
+	log.Infof("Prowlarr: Processing %d season torrents from %s", len(result), indexer.Name)
 
 	for _, torrent := range result {
 		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
@@ -111,10 +136,13 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 		torrent.GID = generateGID(torrent.Guid)
 	}
 
+	log.Infof("Prowlarr: Season search completed for '%s' on %s - returning %d torrents", searchQuery, indexer.Name, len(result))
 	return result, nil
 }
 
 func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting series search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
+	
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -126,19 +154,24 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 		Get("/api/v1/search")
 
 	if err != nil {
-		log.Errorf("Failed to search for %v from %v: %v", name, indexer.Name, err)
+		log.Errorf("Prowlarr: Network error searching for series '%s' on %s: %v", name, indexer.Name, err)
 		return nil, err
 	}
 
+	log.Infof("Prowlarr: Series search response from %s - Status: %d, Results: %d", indexer.Name, resp.StatusCode(), len(result))
+
 	if resp.IsError() {
-		log.Errorf("Failed to search for %v from %v: %v", name, indexer.Name, resp.Error())
+		log.Errorf("Prowlarr: HTTP error %d searching for series '%s' on %s: %s", resp.StatusCode(), name, indexer.Name, string(resp.Body()))
 		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
 	}
+
+	log.Infof("Prowlarr: Processing %d series torrents from %s", len(result), indexer.Name)
 
 	for _, torrent := range result {
 		normaliseTorrent(torrent, j.apiURL)
 	}
 
+	log.Infof("Prowlarr: Series search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
 	return result, nil
 }
 

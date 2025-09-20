@@ -110,12 +110,15 @@ type streamRecord struct {
 }
 
 func New(opts ...Option) *Addon {
+	log.Infof("Addon: Initializing StreamX addon")
+	
 	addon := &Addon{
 		description:    "Advanced torrent streaming addon with Prowlarr integration",
 		cinemetaClient: cinemeta.New(),
 		cache:          freecache.NewCache(cacheSize),
 	}
 
+	log.Infof("Addon: Applying %d configuration options", len(opts))
 	for _, opt := range opts {
 		opt(addon)
 	}
@@ -123,12 +126,16 @@ func New(opts ...Option) *Addon {
 	// Prowlarr must be configured via environment variables
 	// If not configured via environment, users can still configure via UI
 	if addon.prowlarrClient == nil {
-		log.Warn("Prowlarr not configured via environment variables. Users must configure via UI.")
+		log.Warn("Addon: Prowlarr not configured via environment variables. Users must configure via UI.")
+	} else {
+		log.Infof("Addon: Prowlarr client initialized successfully")
 	}
 
 	// Start torrent cleanup service
+	log.Infof("Addon: Starting background services")
 	addon.startTorrentCleanup()
 
+	log.Infof("Addon: StreamX addon initialization completed")
 	return addon
 }
 
@@ -188,8 +195,11 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 }
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
-	// Check if this is the base route (/stream/...) or userData route (/:userData/stream/...)
+	contentType := c.Params("type")
+	contentID := c.Params("id")
 	userDataRaw := c.Params("userData")
+	
+	log.Infof("Request: Stream request for %s ID: %s (userData: %t)", contentType, contentID, userDataRaw != "")
 	
 	var userData *UserData
 	var err error
@@ -197,43 +207,72 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	if userDataRaw == "" {
 		// Base route - use environment configuration if available
 		if add.prowlarrClient != nil {
-			log.Infof("Using environment configuration with optimized default settings")
+			log.Infof("Config: Using environment configuration with optimized default settings")
 			userData = NewUserDataWithDefaults()
 		} else {
+			log.Warnf("Config: No environment configuration available, requiring UI setup")
 			return c.Status(400).JSON(fiber.Map{
 				"error": "Configuration required. Please configure the addon.",
 			})
 		}
 	} else {
 		// userData route - parse userData
+		log.Infof("Config: Parsing user-provided configuration data")
 		userData, err = parseUserData(add, c)
 		if err != nil {
-			log.Errorf("Failed to parse user data: %v", err)
+			log.Errorf("Config: Failed to parse user data: %v", err)
 			return c.Status(400).JSON(fiber.Map{
 				"error": "Invalid configuration data.",
 			})
 		}
+		log.Infof("Config: User configuration loaded successfully")
 	}
 	
 	p := pipe.New(add.sourceFromContextWithUserData(c, userData))
 
 	p.Map(add.fetchMetaInfo)
-	p.FanOut(add.fanOutToAllIndexers)
+	p.FanOut(add.fanOutToAllIndexers, pipe.Concurrency[streamRecord](25))
 	p.Channel(add.searchForTorrents)
 	p.Map(add.parseTorrentTitle)
+	p.Map(func(r *streamRecord) (*streamRecord, error) {
+		log.Infof("Pipeline: Parsed torrent - %s [%s] Size: %s Seeders: %d", 
+			r.TitleInfo.Title, formatResolution(r.TitleInfo.Resolution), 
+			bytesConvert(uint64(r.Torrent.Size)), r.Torrent.Seeders)
+		return r, nil
+	})
 	p.Filter(add.createExcludeTorrentsFilter())
+	p.Map(func(r *streamRecord) (*streamRecord, error) {
+		log.Infof("Pipeline: Quality filter passed - %s", r.TitleInfo.Title)
+		return r, nil
+	})
 	// Sorting is now handled in groupByResolution
-	p.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](10))
+	p.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](100))
+	p.Map(func(r *streamRecord) (*streamRecord, error) {
+		if r.Torrent.InfoHash != "" {
+			log.Infof("Pipeline: InfoHash enriched - %s [%s]", r.TitleInfo.Title, r.Torrent.InfoHash[:16]+"...")
+		}
+		return r, nil
+	})
 	p.Filter(deduplicateTorrent())
-	p.FanOut(add.locateMediaFile)
+	p.Map(func(r *streamRecord) (*streamRecord, error) {
+		log.Infof("Pipeline: Deduplication passed - %s", r.TitleInfo.Title)
+		return r, nil
+	})
+	p.FanOut(add.locateMediaFile, pipe.Concurrency[streamRecord](50))
+	p.Map(func(r *streamRecord) (*streamRecord, error) {
+		log.Infof("Pipeline: Final stage completed - %s ready for streaming", r.TitleInfo.Title)
+		return r, nil
+	})
 
 	// Get user-configured timeout
 	timeoutSeconds, err := strconv.Atoi(userData.SearchTimeout)
 	if err != nil || timeoutSeconds < 10 || timeoutSeconds > 120 {
-		timeoutSeconds = 45 // Default fallback
+		timeoutSeconds = 60 // Increased default fallback for better results
 	}
 	
+	log.Infof("Pipeline: Starting pipeline execution with %ds timeout", timeoutSeconds)
 	records := add.sinkResultsWithTimeout(p, time.Duration(timeoutSeconds)*time.Second)
+	log.Infof("Pipeline: Pipeline execution completed - collected %d records", len(records))
 	
 	// Apply user-selected sorting method
 	sortMethod := userData.SortMethod
@@ -243,13 +282,15 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	
 	if sortMethod == "quality" {
 		records = sortByQualityScore(records)
-		log.Infof("Pipeline completed - Processing %d total records (sorted by quality score)", len(records))
+		log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
 	} else {
 		records = groupByResolution(records, 3)
-		log.Infof("Pipeline completed - Processing %d total records (sorted by resolution diversity)", len(records))
+		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
 	}
+	log.Infof("Pipeline: Generating stream items from %d filtered records", len(records))
+	
 	results := make([]StreamItem, 0, maxStreamsResult)
-	for _, r := range records {
+	for i, r := range records {
 		var streamItem StreamItem
 		
 		// Use native Stremio torrent streaming
@@ -264,12 +305,18 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			},
 		}
 
+		log.Infof("Pipeline: Created stream %d - %s [%s] %s", 
+			i+1, r.TitleInfo.Title, formatResolution(r.TitleInfo.Resolution), bytesConvert(uint64(r.Torrent.Size)))
+		
 		results = append(results, streamItem)
 
 		if len(results) == maxStreamsResult {
+			log.Infof("Pipeline: Reached maximum streams limit (%d), stopping", maxStreamsResult)
 			break
 		}
 	}
+	
+	log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
 
 	// Download the best (top) filtered torrent if downloads are enabled
 	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 {
@@ -343,22 +390,28 @@ func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData
 }
 
 func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
+	log.Infof("Pipeline: Fetching metadata for %s ID: %s", r.ContentType, r.ID)
+	
 	switch r.ContentType {
 	case ContentTypeMovie:
 		resp, err := add.cinemetaClient.GetMovieById(r.ID)
 		if err != nil {
+			log.Warnf("Pipeline: Failed to fetch movie metadata for %s: %v", r.ID, err)
 			return r, err
 		}
 
 		r.MetaInfo = resp
+		log.Infof("Pipeline: Movie metadata loaded - %s (%d)", resp.Name, resp.FromYear)
 		return r, nil
 	case ContentTypeSeries:
 		resp, err := add.cinemetaClient.GetSeriesById(r.ID)
 		if err != nil {
+			log.Warnf("Pipeline: Failed to fetch series metadata for %s: %v", r.ID, err)
 			return r, err
 		}
 
 		r.MetaInfo = resp
+		log.Infof("Pipeline: Series metadata loaded - %s (%d-%d)", resp.Name, resp.FromYear, resp.ToYear)
 		return r, nil
 	default:
 		return r, errors.New("not supported content type")
@@ -366,23 +419,32 @@ func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 }
 
 func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) {
+	log.Infof("Pipeline: Loading indexers from Prowlarr for %s: %s", r.ContentType, r.MetaInfo.Name)
+	
 	allIndexers, err := r.Prowlarr.GetAllIndexers()
 	if err != nil {
+		log.Errorf("Pipeline: Failed to load indexers: %v", err)
 		return nil, fmt.Errorf("couldn't load all indexers: %v", err)
 	}
 
+	log.Infof("Pipeline: Found %d indexers, creating search tasks", len(allIndexers))
+	
 	records := make([]*streamRecord, 0, len(allIndexers))
+	enabledCount := 0
 	for _, indexer := range allIndexers {
 		if !indexer.Enable {
-			log.Infof("Skip %s as it's disabled", indexer.Name)
+			log.Infof("Pipeline: Skipping disabled indexer - %s", indexer.Name)
 			continue
 		}
 
+		log.Infof("Pipeline: Adding indexer to search queue - %s", indexer.Name)
 		newR := *r
 		newR.Indexer = indexer
 		records = append(records, &newR)
+		enabledCount++
 	}
 
+	log.Infof("Pipeline: Created %d search tasks from %d enabled indexers", len(records), enabledCount)
 	return records, nil
 }
 
@@ -412,28 +474,46 @@ func (add *Addon) searchForTorrents(r *streamRecord, stopCh <-chan struct{}, out
 		}
 	}
 
+	log.Infof("Pipeline: Starting %s search on indexer %s for '%s'", r.ContentType, r.Indexer.Name, r.MetaInfo.Name)
+	
 	switch r.ContentType {
 	case ContentTypeMovie:
+		searchStart := time.Now()
 		torrents, err = r.Prowlarr.SearchMovieTorrents(r.Indexer, r.MetaInfo.Name)
+		searchDuration := time.Since(searchStart)
+		
 		if err != nil {
-			return nil
+			log.Errorf("Pipeline: Movie search failed on %s after %.1fs: %v", r.Indexer.Name, searchDuration.Seconds(), err)
+			return err
 		}
 
+		log.Infof("Pipeline: Movie search completed on %s in %.1fs - found %d torrents", r.Indexer.Name, searchDuration.Seconds(), len(torrents))
+		sendStart := time.Now()
 		sendAllRecords(torrents)
+		sendDuration := time.Since(sendStart)
+		log.Infof("Pipeline: Sent %d torrents to pipeline in %.1fs", len(torrents), sendDuration.Seconds())
 	case ContentTypeSeries:
 		torrents, err = r.Prowlarr.SearchSeriesTorrents(r.Indexer, r.MetaInfo.Name)
 		if err != nil {
-			return nil
+			log.Errorf("Pipeline: Series search failed on %s: %v", r.Indexer.Name, err)
+			return err
 		}
 
+		log.Infof("Pipeline: Series search completed on %s - found %d torrents", r.Indexer.Name, len(torrents))
 		sendAllRecords(torrents)
 		if !isStopped() && len(torrents) == r.Indexer.Capabilities.LimitDefaults && r.Indexer.Capabilities.LimitDefaults > 0 {
-			torrents, _ = r.Prowlarr.SearchSeasonTorrents(r.Indexer, r.MetaInfo.Name, r.Season)
-			sendAllRecords(torrents)
+			log.Infof("Pipeline: Searching for season-specific torrents on %s", r.Indexer.Name)
+			seasonTorrents, seasonErr := r.Prowlarr.SearchSeasonTorrents(r.Indexer, r.MetaInfo.Name, r.Season)
+			if seasonErr != nil {
+				log.Warnf("Pipeline: Season search failed on %s: %v", r.Indexer.Name, seasonErr)
+			} else {
+				log.Infof("Pipeline: Season search completed on %s - found %d additional torrents", r.Indexer.Name, len(seasonTorrents))
+				sendAllRecords(seasonTorrents)
+			}
 		}
 	}
 
-	log.Infof("Completed search from %s - Found %d torrents", r.Indexer.Name, totalRecords)
+	log.Infof("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)
 	return nil
 }
 
@@ -473,14 +553,26 @@ func (add *Addon) sinkResults(p *pipe.Pipe[streamRecord]) []*streamRecord {
 }
 
 func (add *Addon) sinkResultsWithTimeout(p *pipe.Pipe[streamRecord], timeout time.Duration) []*streamRecord {
+	log.Infof("Pipeline: Starting result collection with %.1fs timeout", timeout.Seconds())
+	
 	records := []*streamRecord{}
+	startTime := time.Now()
+	
 	err := p.SinkWithTimeout(func(r *streamRecord) error {
 		records = append(records, r)
 		return nil
 	}, timeout)
 
+	elapsed := time.Since(startTime)
+	
 	if err != nil {
-		log.Errorf("Error while processing: %v", err)
+		log.Errorf("Pipeline: Processing error after %.1fs: %v", elapsed.Seconds(), err)
+	} else {
+		log.Infof("Pipeline: Result collection completed in %.1fs", elapsed.Seconds())
+	}
+
+	if elapsed >= timeout {
+		log.Warnf("Pipeline: TIMEOUT REACHED (%.1fs) - some results may be incomplete", elapsed.Seconds())
 	}
 
 	return records
@@ -1127,7 +1219,7 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 		return nil, errors.New("invalid userData")
 	}
 
-	log.Infof("Parsing user data: %s", userDataJson)
+	log.Infof("Config: Parsing user data JSON (%d chars)", len(userDataJson))
 
 	userData := &UserData{}
 	err = json.Unmarshal([]byte(userDataJson), userData)

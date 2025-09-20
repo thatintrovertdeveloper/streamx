@@ -2,9 +2,8 @@ services:
   streamx:
     build: .
     environment:
-      - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
+      - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
-      - REAL_DEBRID_API_KEY=${REAL_DEBRID_API_KEY}
       - PRODUCTION=true
       - SSL_ENABLED=${SSL_ENABLED:-true}
       - HOST_IP=${HOST_IP}

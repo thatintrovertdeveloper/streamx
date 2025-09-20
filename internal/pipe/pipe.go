@@ -3,7 +3,7 @@ package pipe
 import "time"
 
 const (
-	defaultConcurrency = 5
+	defaultConcurrency = 50
 )
 
 type Pipe[R any] struct {
@@ -56,7 +56,7 @@ func (p *Pipe[R]) FanOut(fn func(r *R) ([]*R, error), opts ...SimpleStageOption[
 }
 
 func (p *Pipe[R]) Sink(sink Sink[R]) error {
-	return p.SinkWithTimeout(sink, 45*time.Second)
+	return p.SinkWithTimeout(sink, 60*time.Second)
 }
 
 func (p *Pipe[R]) SinkWithTimeout(sink Sink[R], timeout time.Duration) error {
