@@ -134,6 +134,10 @@ func New(opts ...Option) *Addon {
 
 	// Start torrent cleanup service
 	log.Infof("Addon: Starting background services")
+	
+	// Start Transmission settings sync service (will retry until successful)
+	go addon.startTransmissionSettingsSync()
+	
 	addon.startTorrentCleanup()
 
 	log.Infof("Addon: StreamX addon initialization completed")
@@ -967,6 +971,14 @@ func (add *Addon) downloadBestTorrent(infoHash, name string) {
 		err = add.sendToTransmission(magnetURL, name)
 		if err == nil {
 			log.Infof("Successfully sent torrent to Transmission: %s", name)
+			
+			// Ensure Transmission settings are still synced (in case they were reset)
+			go func() {
+				if syncErr := add.syncTransmissionSettings(); syncErr != nil {
+					log.Debugf("Failed to re-sync Transmission settings after torrent add: %v", syncErr)
+				}
+			}()
+			
 			return
 		}
 		
@@ -1064,6 +1076,184 @@ func (add *Addon) sendToTransmission(magnetURL, name string) error {
 	}
 	
 	return nil
+}
+
+// syncTransmissionSettings updates Transmission settings to match environment variables
+func (add *Addon) syncTransmissionSettings() error {
+	if os.Getenv("ENABLE_DOWNLOADS") != "true" {
+		log.Debugf("Transmission sync skipped: ENABLE_DOWNLOADS not set to true")
+		return nil
+	}
+
+	transmissionURL := os.Getenv("TRANSMISSION_URL")
+	if transmissionURL == "" {
+		transmissionURL = "http://transmission:9091/transmission/rpc"
+	}
+	
+	log.Infof("Transmission sync: Connecting to %s", transmissionURL)
+
+	// Build settings from environment variables
+	settings := make(map[string]interface{})
+	
+	// Seed ratio limit
+	if ratioStr := os.Getenv("SEED_RATIO_LIMIT"); ratioStr != "" {
+		if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil {
+			settings["seedRatioLimit"] = ratio
+			settings["seedRatioLimited"] = true
+			log.Infof("Transmission sync: Setting seed ratio limit to %.1f", ratio)
+		} else {
+			log.Warnf("Transmission sync: Invalid SEED_RATIO_LIMIT value: %s", ratioStr)
+		}
+	}
+	
+	// Idle seeding limit
+	if idleStr := os.Getenv("SEED_IDLE_LIMIT_MINUTES"); idleStr != "" {
+		if idle, err := strconv.Atoi(idleStr); err == nil {
+			settings["idle-seeding-limit"] = idle
+			settings["idle-seeding-limit-enabled"] = true
+			log.Infof("Transmission sync: Setting idle seeding limit to %d minutes", idle)
+		} else {
+			log.Warnf("Transmission sync: Invalid SEED_IDLE_LIMIT_MINUTES value: %s", idleStr)
+		}
+	}
+
+	if len(settings) == 0 {
+		log.Infof("Transmission sync: No settings to apply (no environment variables set)")
+		return nil
+	}
+	
+	log.Infof("Transmission sync: Applying %d settings: %v", len(settings), settings)
+
+	// Transmission RPC request to update session settings
+	rpcRequest := map[string]interface{}{
+		"method":    "session-set",
+		"arguments": settings,
+	}
+
+	requestBody, err := json.Marshal(rpcRequest)
+	if err != nil {
+		return fmt.Errorf("failed to marshal settings request: %v", err)
+	}
+
+	req, err := http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	
+	// Add basic auth if credentials are provided
+	username := os.Getenv("TRANSMISSION_USER")
+	if username != "" {
+		password := os.Getenv("TRANSMISSION_PASS")
+		req.SetBasicAuth(username, password)
+		log.Infof("Transmission sync: Using authentication for user '%s'", username)
+	} else {
+		log.Infof("Transmission sync: No authentication credentials provided")
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	log.Infof("Transmission sync: Sending session-set request...")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("network error connecting to Transmission: %v", err)
+	}
+	defer resp.Body.Close()
+	
+	log.Infof("Transmission sync: Received response with status %d", resp.StatusCode)
+
+	// Handle Transmission CSRF protection
+	if resp.StatusCode == 409 {
+		sessionID := resp.Header.Get("X-Transmission-Session-Id")
+		if sessionID != "" {
+			log.Infof("Transmission sync: Received CSRF challenge, retrying with session ID")
+			req, _ = http.NewRequest("POST", transmissionURL, strings.NewReader(string(requestBody)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Transmission-Session-Id", sessionID)
+			
+			// Add basic auth again for retry
+			if username != "" {
+				password := os.Getenv("TRANSMISSION_PASS")
+				req.SetBasicAuth(username, password)
+			}
+			
+			resp, err = client.Do(req)
+			if err != nil {
+				return fmt.Errorf("failed to send settings with session ID: %v", err)
+			}
+			defer resp.Body.Close()
+			log.Infof("Transmission sync: Retry response status %d", resp.StatusCode)
+		} else {
+			log.Errorf("Transmission sync: Received 409 but no session ID in response")
+		}
+	}
+
+	if resp.StatusCode != 200 {
+		// Read response body for more details
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("transmission returned status %d for session-set, body: %s", resp.StatusCode, string(body))
+	}
+
+	// Read and log the successful response
+	body, err := io.ReadAll(resp.Body)
+	if err == nil {
+		log.Infof("Transmission sync: Response body: %s", string(body))
+	}
+
+	log.Infof("Transmission sync: Successfully applied settings: %v", settings)
+	return nil
+}
+
+// startTransmissionSettingsSync continuously attempts to sync Transmission settings until successful
+func (add *Addon) startTransmissionSettingsSync() {
+	if os.Getenv("ENABLE_DOWNLOADS") != "true" {
+		log.Infof("Transmission settings sync service disabled (ENABLE_DOWNLOADS not set to true)")
+		return
+	}
+
+	log.Infof("Transmission settings sync service: Starting background sync service")
+	
+	// Show what environment variables we're using
+	ratioLimit := os.Getenv("SEED_RATIO_LIMIT")
+	idleLimit := os.Getenv("SEED_IDLE_LIMIT_MINUTES")
+	transmissionURL := os.Getenv("TRANSMISSION_URL")
+	if transmissionURL == "" {
+		transmissionURL = "http://transmission:9091/transmission/rpc"
+	}
+	
+	log.Infof("Transmission settings sync service: Environment config - URL: %s, SEED_RATIO_LIMIT: %s, SEED_IDLE_LIMIT_MINUTES: %s", 
+		transmissionURL, ratioLimit, idleLimit)
+	
+	// Try immediately first
+	log.Infof("Transmission settings sync service: Attempting initial sync...")
+	if err := add.syncTransmissionSettings(); err == nil {
+		log.Infof("Transmission settings sync service: Initial sync successful, service complete")
+		return
+	} else {
+		log.Warnf("Transmission settings sync service: Initial sync failed, will retry: %v", err)
+	}
+	
+	// If initial sync failed, retry every 30 seconds until successful
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	
+	retryCount := 0
+	for range ticker.C {
+		retryCount++
+		log.Infof("Transmission settings sync service: Retry attempt %d/10...", retryCount)
+		
+		if err := add.syncTransmissionSettings(); err != nil {
+			log.Warnf("Transmission settings sync service: Attempt %d failed: %v", retryCount, err)
+			
+			// Give up after 10 attempts (5 minutes)
+			if retryCount >= 10 {
+				log.Errorf("Transmission settings sync service: Giving up after 10 attempts (5 minutes). Please check Transmission configuration.")
+				return
+			}
+		} else {
+			log.Infof("Transmission settings sync service: Successfully synced after %d attempts, service complete", retryCount)
+			return
+		}
+	}
 }
 
 // startTorrentCleanup starts a background service to clean up completed torrents
