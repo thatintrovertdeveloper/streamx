@@ -2,7 +2,29 @@
 
 An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and automatic torrent management. Built with Go and designed for seamless integration with Stremio.
 
-**New in v2.2**: Advanced torrent management with automatic downloads and seeding!
+**New in v2.2.2**: Enhanced Prowlarr tag filtering with user-friendly tag names and automatic Transmission settings sync!
+
+## 📋 What's New in v2.2.2
+
+### 🏷️ **Prowlarr Tag Filtering**
+- **Tag Names Support**: Use intuitive names like `streamx,public,private` instead of numeric IDs
+- **Strict Filtering**: Invalid tags return no results (no unwanted fallback behavior)
+- **Mixed Support**: Combine names and IDs like `streamx,2,private`
+- **Error Messages**: Shows available tags when invalid names are used
+- **Environment & UI**: Configure via `PROWLARR_TAGS` or web interface
+
+### 🔧 **Transmission Settings Sync**
+- **Automatic Sync**: Environment variables now actually control Transmission behavior
+- **Background Service**: Retries until Transmission is available (up to 5 minutes)
+- **Authentication**: Full support for Transmission credentials
+- **CSRF Handling**: Automatically handles Transmission's security requirements
+- **Re-sync on Torrent Add**: Ensures settings persist after torrent additions
+
+### 🧹 **Performance & Logging**
+- **Cleaner Logs**: Removed verbose worker logs for better readability
+- **Enhanced Logging**: Detailed INFO-level logging for debugging
+- **Faster Invalid Tag Exit**: Quick response when no indexers match tags
+- **Optimized Concurrency**: Maintained high-performance parallel processing
 
 ## 🚀 Features
 
@@ -13,13 +35,15 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Native Torrent Streaming**: Direct streaming to Stremio
 - **Configurable Timeouts**: Adjustable search timeout (10-120 seconds)
 - **Prowlarr Integration**: Search across multiple indexers simultaneously
+- **Prowlarr Tag Filtering**: Use intuitive tag names to select specific indexers
 - **Built-in SSL Support**: Direct HTTPS for Stremio (no tunnel required)
 
-### 🌱 **Advanced Torrent Management** *(NEW)*
+### 🌱 **Advanced Torrent Management**
 - **Automatic Downloads**: Best torrents downloaded to Transmission for seeding
 - **Smart Seeding**: Configurable ratio limits and idle timeouts
 - **Auto-Delete**: Completed torrents automatically removed after seeding
 - **Background Processing**: Downloads happen in parallel with streaming
+- **Settings Sync**: Environment variables automatically applied to Transmission
 
 ### 🐳 **Deployment**
 - **Docker Support**: Easy deployment with Docker Compose
@@ -70,6 +94,11 @@ cp env.example .env
 - Set `HOST_IP=your-ip-address` (find with `ipconfig` or `ifconfig`)
 - Set `PROWLARR_API_KEY=your-actual-api-key` (from step 2)
 
+**Optional Prowlarr tag filtering:**
+- Set `PROWLARR_TAGS=streamx,public,private` (use tag names)
+- Or `PROWLARR_TAGS=1,2,3` (use tag IDs)
+- Leave empty to use all enabled indexers
+
 **Optional advanced features:**
 - Set `ENABLE_DOWNLOADS=true` (enable automatic torrent downloads)
 
@@ -118,16 +147,33 @@ CLEANUP_INTERVAL_MINUTES=10             # Check for completed torrents every 10 
 ```
 
 
-### 🔧 Transmission Configuration
+### 🔧 Transmission Configuration *(Enhanced in v2.2.2)*
 
-All Transmission settings are configured automatically via API:
+StreamX now automatically syncs your environment variables to Transmission's configuration via RPC API:
 
-- **Peer Limits**: 500 global, 100 per torrent
-- **Upload Slots**: 20 per torrent
-- **Seeding**: Configurable ratio and idle limits
-- **Auto-Delete**: Removes completed torrents after seeding
+**Automatic Settings Sync:**
+- **Seed Ratio Limits**: `SEED_RATIO_LIMIT=2.0` → Applied to Transmission
+- **Idle Seeding Limits**: `SEED_IDLE_LIMIT_MINUTES=30` → Applied to Transmission  
+- **Authentication**: Handles Transmission credentials automatically
+- **CSRF Protection**: Automatically handles Transmission's security requirements
+- **Retry Logic**: Continues trying until Transmission is available (up to 5 minutes)
 
-No manual Transmission configuration needed!
+**Environment Variables (Applied to Transmission):**
+```env
+TRANSMISSION_USER=admin                  # Transmission username
+TRANSMISSION_PASS=admin                  # Transmission password
+TRANSMISSION_URL=http://transmission:9091/transmission/rpc
+SEED_RATIO_LIMIT=2.0                    # Stop seeding at 200% ratio
+SEED_IDLE_LIMIT_MINUTES=30              # Stop seeding after 30 min idle
+```
+
+**What Gets Synced:**
+- ✅ **Seed ratio limits** → `seedRatioLimit` and `seedRatioLimited`
+- ✅ **Idle seeding limits** → `idle-seeding-limit` and `idle-seeding-limit-enabled`
+- ✅ **Background retry service** → Syncs when Transmission becomes available
+- ✅ **Re-sync on torrent add** → Ensures settings persist
+
+**No manual Transmission configuration needed!** Your environment variables now control Transmission's actual behavior.
 
 ## 🔧 HTTP-Only Version (Advanced Users)
 
@@ -239,6 +285,75 @@ You can also customize Transmission settings in `transmission-settings.json`:
 
 - **Transmission Web UI**: `http://localhost:9091` (admin/admin)
 - **Downloads Folder**: `./downloads/` in your project directory
+
+## 🏷️ Prowlarr Tag Filtering *(NEW in v2.2.2)*
+
+StreamX now supports Prowlarr tag filtering to selectively use specific indexers based on tags you assign in Prowlarr.
+
+### How Tag Filtering Works
+
+1. **Create Tags in Prowlarr**: Go to Settings → Tags → Add tags like "streamx", "public", "private", "movies", "tv"
+2. **Assign Tags to Indexers**: Edit indexers in Prowlarr and assign your custom tags
+3. **Configure StreamX**: Use tag names or IDs to filter which indexers to use
+
+### Configuration Options
+
+**Environment Variables:**
+```env
+# Use tag names (recommended - user-friendly)
+PROWLARR_TAGS=streamx,public,private
+
+# Use tag IDs (if you prefer numeric IDs)
+PROWLARR_TAGS=1,2,3
+
+# Mix names and IDs
+PROWLARR_TAGS=streamx,2,private
+
+# Leave empty to use all enabled indexers
+PROWLARR_TAGS=
+```
+
+**Web Interface:**
+- Navigate to the configuration page
+- Fill in the "Prowlarr Tags" field with comma-separated tag names or IDs
+- Examples: `streamx,public` or `1,2,3`
+
+### Use Cases
+
+**Selective Indexer Usage:**
+```env
+# Use only your best/fastest indexers
+PROWLARR_TAGS=fast,reliable
+
+# Use only public indexers (no private trackers)
+PROWLARR_TAGS=public
+
+# Use only private trackers
+PROWLARR_TAGS=private
+
+# Use only movie-specific indexers
+PROWLARR_TAGS=movies
+```
+
+**Performance Optimization:**
+```env
+# Use only your fastest indexers for quick results
+PROWLARR_TAGS=fast
+
+# Use comprehensive indexers for maximum coverage
+PROWLARR_TAGS=comprehensive,backup
+```
+
+### Error Handling
+
+- **Invalid tag names**: Shows available tags and returns no results (strict filtering)
+- **Invalid tag IDs**: Returns no results (strict filtering)
+- **No tags specified**: Uses all enabled indexers (normal behavior)
+
+Example error message:
+```
+Pipeline: Tag 'nonexistent' not found in Prowlarr (available: [streamx, public, private])
+```
 
 ## ⚙️ Advanced Configuration
 
@@ -408,13 +523,13 @@ These defaults provide excellent streaming quality while maintaining good perfor
 ```yaml
 services:
   streamx:
-    image: dx616b/streamx:latest
+    image: dx616b/streamx:2.2.2
     ports:
       - "7000:7000"
     environment:
       - PROWLARR_URL=${PROWLARR_URL}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
-      - RD_API_KEY=${RD_API_KEY}
+      - PROWLARR_TAGS=${PROWLARR_TAGS}
     restart: unless-stopped
 ```
 
@@ -428,7 +543,7 @@ services:
     environment:
       - PROWLARR_URL=${PROWLARR_URL}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
-      - RD_API_KEY=${RD_API_KEY}
+      - PROWLARR_TAGS=${PROWLARR_TAGS}
     restart: unless-stopped
 ```
 
@@ -439,8 +554,8 @@ docker run -d \
   -p 7000:7000 \
   -e PROWLARR_URL=http://your-prowlarr:9696 \
   -e PROWLARR_API_KEY=your-key \
-  -e RD_API_KEY=your-rd-key \
-  dx616b/streamx:latest
+  -e PROWLARR_TAGS=streamx,public \
+  dx616b/streamx:2.2.2
 ```
 
 ## 🔧 Troubleshooting
