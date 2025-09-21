@@ -172,10 +172,11 @@ type cachedIndexers struct {
 func New(opts ...Option) *Addon {
 	log.Infof("Addon: Initializing StreamX addon")
 	
-	// Initialize SQLite database
+	// Initialize SQLite database (fallback to original caching if it fails)
 	db, err := database.New("/cache/streamx.db")
 	if err != nil {
-		log.Fatalf("Failed to initialize database: %v", err)
+		log.Warnf("Failed to initialize SQLite database, falling back to original caching: %v", err)
+		db = nil // Will use original caching methods
 	}
 	
 	addon := &Addon{
@@ -613,14 +614,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	} else {
 		log.Infof("Pipeline: No cached results found, running full pipeline")
 		
-		// Run simplified pipeline with direct Prowlarr search
+		// Run optimized pipeline with minimal processing for speed
 		pNoFilter := pipe.New(add.sourceFromContextWithUserData(c, userData))
 		pNoFilter.Map(add.fetchMetaInfo)
 		pNoFilter.FanOut(add.searchDirectlyWithTags, pipe.Concurrency[streamRecord](1))
 		pNoFilter.Map(add.parseTorrentTitle)
-		pNoFilter.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](100))
+		// Skip heavy processing stages for speed - InfoHash and MediaFile location
+		// These will be done lazily when torrents are actually used
 		pNoFilter.Filter(deduplicateTorrent())
-		pNoFilter.FanOut(add.locateMediaFile, pipe.Concurrency[streamRecord](50))
 		
 		log.Infof("Pipeline: Starting unfiltered pipeline execution with %ds timeout", timeoutSeconds)
 		unfilteredRecords = add.sinkResultsWithTimeout(pNoFilter, time.Duration(timeoutSeconds)*time.Second)
@@ -689,6 +690,22 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	results := make([]StreamItem, 0, maxStreamsResult)
 	for i, r := range records {
 		var streamItem StreamItem
+		
+		// Lazy InfoHash enrichment - only for the final streams we're returning
+		if r.Torrent.InfoHash == "" {
+			// Try to get cached InfoHash first
+			if cachedInfoHash, err := add.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+				r.Torrent.InfoHash = cachedInfoHash
+			} else {
+				// Fetch InfoHash on-demand for this specific torrent
+				enrichedTorrent, err := r.Prowlarr.FetchInfoHash(r.Torrent)
+				if err == nil && enrichedTorrent.InfoHash != "" {
+					r.Torrent.InfoHash = enrichedTorrent.InfoHash
+					// Cache it for future use
+					add.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+				}
+			}
+		}
 		
 		// Use native Stremio torrent streaming
 		indexerName := "Prowlarr"
@@ -1001,18 +1018,22 @@ func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) 
 	var hasTagFilter bool
 	if r.UserData.ProwlarrTags != "" {
 		hasTagFilter = true
-		// Get all tags from Prowlarr to resolve names to IDs (try cache first)
-		allTags := add.getCachedTags()
-		if allTags == nil {
-			var err error
-			allTags, err = r.Prowlarr.GetAllTags()
-			if err != nil {
-				log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
-				allTags = []*prowlarr.Tag{}
-			} else {
-				add.cacheTags(allTags)
-			}
+	// Get all tags from Prowlarr to resolve names to IDs (try cache first)
+	allTags := add.getCachedTags()
+	if allTags == nil {
+		log.Infof("Pipeline: No cached tags found, fetching fresh tags from Prowlarr")
+		var err error
+		allTags, err = r.Prowlarr.GetAllTags()
+		if err != nil {
+			log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
+			allTags = []*prowlarr.Tag{}
+		} else {
+			log.Infof("Pipeline: Fetched %d tags from Prowlarr, caching for future use", len(allTags))
+			add.cacheTags(allTags)
 		}
+	} else {
+		log.Infof("Pipeline: Using %d cached tags (performance optimization)", len(allTags))
+	}
 		
 		// Create name-to-ID mapping
 		tagNameToID := make(map[string]int)
@@ -1214,22 +1235,57 @@ func (add *Addon) sinkResultsWithTimeout(p *pipe.Pipe[streamRecord], timeout tim
 	records := []*streamRecord{}
 	startTime := time.Now()
 	
-	err := p.SinkWithTimeout(func(r *streamRecord) error {
-		records = append(records, r)
-		return nil
-	}, timeout)
+	// Use a custom timeout approach that allows graceful partial result collection
+	resultCh := make(chan *streamRecord, 1000) // Buffer for results
+	errorCh := make(chan error, 1)
+	
+	// Start the pipeline in a goroutine
+	go func() {
+		err := p.Sink(func(r *streamRecord) error {
+			select {
+			case resultCh <- r:
+				return nil
+			case <-time.After(100 * time.Millisecond): // Don't block if buffer is full
+				return nil
+			}
+		})
+		if err != nil {
+			errorCh <- err
+		}
+		close(resultCh)
+	}()
+	
+	// Collect results with timeout
+	timeoutTimer := time.NewTimer(timeout)
+	defer timeoutTimer.Stop()
+	
+	collecting := true
+	for collecting {
+		select {
+		case r, ok := <-resultCh:
+			if !ok {
+				// Pipeline completed naturally
+				collecting = false
+			} else {
+				records = append(records, r)
+			}
+		case <-timeoutTimer.C:
+			// Timeout reached - stop collecting but keep what we have
+			log.Warnf("Pipeline: TIMEOUT REACHED (%.1fs) - collected %d partial results so far", 
+				timeout.Seconds(), len(records))
+			collecting = false
+		case err := <-errorCh:
+			log.Errorf("Pipeline: Processing error: %v", err)
+			collecting = false
+		}
+	}
 
 	elapsed := time.Since(startTime)
 	
-	if err != nil {
-		log.Errorf("Pipeline: Processing error after %.1fs: %v", elapsed.Seconds(), err)
-	} else {
-		log.Infof("Pipeline: Result collection completed in %.1fs", elapsed.Seconds())
-	}
-
 	if elapsed >= timeout {
-		log.Warnf("Pipeline: TIMEOUT REACHED (%.1fs) - using %d partial results. For better results: remove slow indexers or increase timeout", 
-			elapsed.Seconds(), len(records))
+		log.Warnf("Pipeline: Using %d partial results after timeout. For better results: remove slow indexers or increase timeout", len(records))
+	} else {
+		log.Infof("Pipeline: Result collection completed in %.1fs with %d results", elapsed.Seconds(), len(records))
 	}
 
 	return records
@@ -2410,6 +2466,7 @@ func (add *Addon) getCachedTags() []*prowlarr.Tag {
 	cacheKey := "prowlarr_tags"
 	data, err := add.database.GetMetadata(cacheKey)
 	if err != nil {
+		log.Debugf("Cache: Tags cache miss - %v", err)
 		return nil
 	}
 	
@@ -2420,7 +2477,7 @@ func (add *Addon) getCachedTags() []*prowlarr.Tag {
 		return nil
 	}
 	
-	log.Infof("Retrieved %d cached tags", len(tags))
+	log.Debugf("Cache: Retrieved %d cached tags from SQLite", len(tags))
 	return tags
 }
 

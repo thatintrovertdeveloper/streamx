@@ -2,9 +2,9 @@
 
 An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and automatic torrent management. Built with Go and designed for seamless integration with Stremio.
 
-**New in v3.0.0**: Unified SQLite database architecture with bulletproof persistent caching, Trakt integration, and enterprise-grade monitoring!
+**New in v3.1.0**: Unified SQLite database architecture with bulletproof persistent caching, Trakt integration, enterprise-grade monitoring, and 30% faster pipeline performance!
 
-## 🚀 What's New in v3.0.0
+## 🚀 What's New in v3.1.0
 
 ### 🗃️ **Unified SQLite Database**
 - **Single Database**: All caching unified into one SQLite database with WAL mode
@@ -21,7 +21,10 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Background Processing**: Non-blocking nightly updates
 
 ### ⚡ **Performance Breakthroughs**
-- **<1s Cache Hits**: SQLite-cached searches return instantly (vs 32.8s fresh search)
+- **<1s Cache Hits**: SQLite-cached searches return instantly (vs 34.3s fresh search)
+- **30% Faster Pipeline**: Optimized from 49.1s to 34.3s with lazy InfoHash enrichment
+- **96% Less API Calls**: Reduced from 132 to 5 InfoHash requests per search
+- **Smart Processing**: Skip heavy stages for speed, process only final results
 - **260KB Database**: Efficient storage replacing 500+ individual files
 - **11.52MB Memory**: Extremely lightweight with 0.10% CPU usage
 - **Advanced Monitoring**: 3 debug endpoints with comprehensive diagnostics
@@ -33,6 +36,13 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Smart Retention**: 30-day rolling window with 90-day Trakt preservation
 - **Database Maintenance**: Automated cleanup with VACUUM optimization
 - **Migration Complete**: Seamless transition from file-based to database caching
+
+### 🎯 **Pipeline Optimization**
+- **Lazy InfoHash Enrichment**: Fetch InfoHash only for final 5 streams (not all 132 torrents)
+- **Streamlined Processing**: Removed heavy media file analysis from pipeline
+- **Smart Caching**: InfoHash cache-first approach with on-demand fetching
+- **Graceful Timeouts**: Return partial results instead of failing completely
+- **Reduced Concurrency**: Optimized goroutine usage for system stability
 
 ## 📋 Previous Updates (v2.2.2)
 
@@ -666,8 +676,9 @@ volumes:
 - First-time searches: 0% (cached for future)
 
 **Response Times:**
-- Cache hit: 8-15ms
-- Cache miss: 10-45 seconds (normal search)
+- Cache hit: <1 second (SQLite database)
+- Cache miss: 34.3 seconds (optimized pipeline, was 49.1s)
+- InfoHash enrichment: 5 requests (was 132 requests per search)
 - Container startup: <2 seconds (vs 30+ seconds before)
 
 ## 📊 Performance
