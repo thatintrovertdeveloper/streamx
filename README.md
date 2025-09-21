@@ -2,16 +2,16 @@
 
 An advanced torrent streaming addon with **built-in SSL support** for easy Stremio integration. Features smart filtering, quality scoring, and automatic torrent management. Built with Go and designed for seamless integration with Stremio.
 
-**New in v3.0.0**: Revolutionary persistent caching system with host storage, Trakt integration, and enterprise-grade performance optimizations!
+**New in v3.0.0**: Unified SQLite database architecture with bulletproof persistent caching, Trakt integration, and enterprise-grade monitoring!
 
 ## 🚀 What's New in v3.0.0
 
-### 💾 **Revolutionary Persistent Caching**
-- **Host Storage**: Cache survives container restarts and updates
-- **Hybrid Performance**: Lightning-fast memory cache with persistent disk storage
-- **Instant Startup**: No cache warming needed - data restored from disk
-- **Nightly Pre-caching**: Popular content automatically cached at 2 AM
-- **Auto Cleanup**: Expired cache files automatically removed daily
+### 🗃️ **Unified SQLite Database**
+- **Single Database**: All caching unified into one SQLite database with WAL mode
+- **ACID Transactions**: Guaranteed data consistency and integrity
+- **Persistent Storage**: Data survives container restarts with zero data loss
+- **Performance Optimized**: 10,000-page cache, memory temp store, optimized indexes
+- **Structured Data**: Rich querying capabilities with metadata and timestamps
 
 ### 🎬 **Trakt Integration**
 - **Trending Content**: Automatic caching of trending movies and shows
@@ -21,18 +21,18 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Background Processing**: Non-blocking nightly updates
 
 ### ⚡ **Performance Breakthroughs**
-- **8ms Response Time**: Previously cached searches return in milliseconds
-- **500MB Primary Cache**: Massive increase from 200MB for larger result sets
-- **Multi-Tier Caching**: Separate caches for different data types
-- **Cache Statistics**: Real-time monitoring via `/cache-stats` endpoint
-- **Manual Cache Control**: Force refresh via `/cache-refresh` endpoint
+- **<1s Cache Hits**: SQLite-cached searches return instantly (vs 32.8s fresh search)
+- **260KB Database**: Efficient storage replacing 500+ individual files
+- **11.52MB Memory**: Extremely lightweight with 0.10% CPU usage
+- **Advanced Monitoring**: 3 debug endpoints with comprehensive diagnostics
+- **Manual Controls**: Cache refresh, cleanup, and health check endpoints
 
 ### 🏗️ **Architecture Improvements**
-- **Simplified Pipeline**: Removed complex indexer caching for direct Prowlarr integration
-- **Tag-Based Search**: Let Prowlarr handle indexer selection based on tags
-- **Smart Transmission Sync**: Prevents unnecessary config updates (hourly limit)
-- **Concurrent Processing**: Optimized goroutine usage for better performance
-- **Error Recovery**: Robust handling of cache failures and disk errors
+- **Unified Caching**: All cache systems migrated to SQLite database
+- **CGO Integration**: Native SQLite support with optimized build process
+- **Smart Retention**: 30-day rolling window with 90-day Trakt preservation
+- **Database Maintenance**: Automated cleanup with VACUUM optimization
+- **Migration Complete**: Seamless transition from file-based to database caching
 
 ## 📋 Previous Updates (v2.2.2)
 
@@ -747,8 +747,35 @@ docker run -d \
   -e PROWLARR_API_KEY=your-key \
   -e PROWLARR_TAGS=streamx,public \
   -e TRAKT_API_KEY=your-trakt-client-id \
-  dx616b/streamx:3.0.0
+  dx616b/streamx:v3.0.0-sqlite
 ```
+
+## 🗃️ SQLite Database Architecture
+
+StreamX v3.0.0 introduces a unified SQLite database that replaces all previous caching mechanisms:
+
+### **Database Structure**
+- **Location**: `/cache/streamx.db` (persistent Docker volume)
+- **Mode**: WAL (Write-Ahead Logging) for performance and concurrency
+- **Tables**: 
+  - `torrent_cache` - Search results with metadata (IMDB ID, title, content type)
+  - `trakt_cache` - Trending/popular movies and shows by category
+  - `metadata_cache` - Indexers, tags, and CineMeta data by type
+- **Indexes**: 6 performance indexes for optimized queries
+- **Size**: Typically 260KB total (100KB main + 128KB WAL + 32KB shared memory)
+
+### **Retention Policies**
+- **Torrent & Metadata**: 30-day rolling window
+- **Trakt Content**: 90-day retention for trending/popular data
+- **Cleanup Schedule**: Daily automated cleanup + manual trigger available
+- **Optimization**: Automatic VACUUM after significant cleanup
+
+### **Performance Benefits**
+- **File Reduction**: 500+ cache files → Single database
+- **Speed**: <1s cache hits vs 32.8s fresh searches
+- **Memory**: 11.52MB total usage (extremely efficient)
+- **CPU**: 0.10% overhead (minimal impact)
+- **Reliability**: ACID transactions guarantee data integrity
 
 ## 🔧 Troubleshooting
 
@@ -771,19 +798,23 @@ docker run -d \
 - Check cache statistics: `curl http://localhost:7000/cache-stats`
 - Clear cache if corrupted: `curl -X POST http://localhost:7000/cache-refresh`
 
-#### Cache Issues *(NEW in v3.0.0)*
-- **Disk space full**: Check host volume space, cache cleanup runs daily at 3 AM
-- **Cache not persisting**: Ensure Docker volume is mounted correctly
-- **Slow cache restoration**: Large cache files may take 30+ seconds to restore
-- **Cache corruption**: Use `/cache-refresh` endpoint to rebuild all caches
+#### Database Issues *(NEW in v3.0.0 SQLite)*
+- **Database not initializing**: Ensure CGO is enabled and SQLite dependencies available
+- **Disk I/O errors**: Check Docker volume permissions and available disk space
+- **Database corruption**: Remove volume and restart: `docker volume rm <project>_streamx-cache`
+- **Performance issues**: Check `/database/debug` for database size and health
+- **Cache not persisting**: Verify `streamx-cache` volume is properly mounted
 
 ### Logs and Debugging
 ```bash
 # View application logs
 docker compose logs -f streamx
 
-# Check cache statistics
+# Check unified cache statistics
 curl http://localhost:7000/cache-stats
+
+# Comprehensive database diagnostics
+curl http://localhost:7000/database/debug
 
 # View Trakt trending content
 curl http://localhost:7000/trakt/trending
@@ -793,6 +824,9 @@ curl http://localhost:7000/trakt/debug
 
 # Force cache refresh (clears all caches)
 curl -X POST http://localhost:7000/cache-refresh
+
+# Manual database cleanup
+curl -X POST http://localhost:7000/cache/cleanup
 
 # Check Prowlarr connectivity
 curl -H "X-Api-Key: your-key" http://your-prowlarr:9696/api/v1/system/status

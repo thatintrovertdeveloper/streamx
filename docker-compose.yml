@@ -1,6 +1,6 @@
 services:
   streamx:
-    image: dx616b/streamx:develop
+    image: dx616b/streamx:v3.0.0-sqlite
     environment:
       - PROWLARR_URL=${PROWLARR_URL:-"http://prowlarr:9696"}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
