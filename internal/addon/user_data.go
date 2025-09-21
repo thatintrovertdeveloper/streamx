@@ -14,6 +14,18 @@ type UserData struct {
 	SortMethod        string `json:"sortMethod"`
 }
 
+// Interface methods for torrent service compatibility
+func (ud *UserData) GetProwlarrURL() string       { return ud.ProwlarrURL }
+func (ud *UserData) GetProwlarrAPIKey() string    { return ud.ProwlarrAPIKey }
+func (ud *UserData) GetProwlarrTags() string      { return ud.ProwlarrTags }
+func (ud *UserData) GetMinResolution() string     { return ud.MinResolution }
+func (ud *UserData) GetMaxResolution() string     { return ud.MaxResolution }
+func (ud *UserData) GetMinSize() string           { return ud.MinSize }
+func (ud *UserData) GetMaxSize() string           { return ud.MaxSize }
+func (ud *UserData) GetMinSeeders() string        { return ud.MinSeeders }
+func (ud *UserData) GetExcludedQualities() string { return ud.ExcludedQualities }
+func (ud *UserData) GetSearchTimeout() string     { return ud.SearchTimeout }
+
 // NewUserDataWithDefaults creates UserData with sensible defaults
 func NewUserDataWithDefaults() *UserData {
 	return &UserData{

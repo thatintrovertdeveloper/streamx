@@ -1,9 +1,9 @@
 package addon
 
 import (
-	"github.com/dbytex91/streamx/internal/database"
-	"github.com/dbytex91/streamx/internal/prowlarr"
-	"github.com/dbytex91/streamx/internal/trakt"
+	"gitlab.com/dx616b/streamx/internal/database"
+	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/trakt"
 )
 
 func WithID(id string) Option {

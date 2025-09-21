@@ -1,4 +1,4 @@
-module github.com/dbytex91/streamx
+module gitlab.com/dx616b/streamx
 
 go 1.22.4
 

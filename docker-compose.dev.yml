@@ -1,0 +1,77 @@
+services:
+  streamx:
+    build: .
+    environment:
+      - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
+      - PROWLARR_API_KEY=${PROWLARR_API_KEY}
+      - PROWLARR_TAGS=${PROWLARR_TAGS}
+      - TRAKT_API_KEY=${TRAKT_API_KEY:-7d7c2d36da08ff0e1a4e04aca8cc4c3b72bea00e3977ac3a2c0d29dc1e85746c}
+      - PRODUCTION=false  # Development mode
+      - ENABLE_DOWNLOADS=${ENABLE_DOWNLOADS:-true}
+      - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-2.0}
+      - SEED_IDLE_LIMIT_MINUTES=${SEED_IDLE_LIMIT_MINUTES:-30}
+      - AUTO_DELETE_COMPLETED=${AUTO_DELETE_COMPLETED:-true}
+      - CLEANUP_INTERVAL_MINUTES=${CLEANUP_INTERVAL_MINUTES:-10}
+      - TRANSMISSION_USER=${TRANSMISSION_USER:-admin}
+      - TRANSMISSION_PASS=${TRANSMISSION_PASS:-admin}
+      - SSL_ENABLED=${SSL_ENABLED:-false}  # Disable SSL for development
+      - HOST_IP=${HOST_IP}
+    ports:
+      - 7000:7000   # HTTP for configuration
+      - 7443:7443   # HTTPS port (disabled in dev)
+    depends_on:
+      - prowlarr
+      - transmission
+    volumes:
+      - streamx-cache:/cache
+      # Mount internal directory for real-time development
+      - ./internal:/app/internal
+      # Mount the main.go file for hot reloading
+      - ./cmd:/app/cmd
+    networks:
+      - streamx
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - prowlarr-config:/config
+    networks:
+      - streamx
+    ports:
+      - 9696:9696
+    restart: unless-stopped
+
+  transmission:
+    image: lscr.io/linuxserver/transmission:latest
+    container_name: transmission
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - USER=${TRANSMISSION_USER:-admin}
+      - PASS=${TRANSMISSION_PASS:-admin}
+    volumes:
+      - transmission-config:/config
+      - ./downloads:/downloads
+      - ./downloads/complete:/downloads/complete
+      - ./downloads/incomplete:/downloads/incomplete
+      - ./downloads/watch:/watch
+    networks:
+      - streamx
+    ports:
+      - 9091:9091
+    restart: unless-stopped
+
+networks:
+  streamx:
+
+volumes:
+  prowlarr-config:
+  transmission-config:
+  streamx-cache:

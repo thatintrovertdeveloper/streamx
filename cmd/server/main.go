@@ -13,8 +13,8 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	_ "github.com/joho/godotenv/autoload"
 
-	"github.com/dbytex91/streamx/internal/addon"
-	"github.com/dbytex91/streamx/internal/static"
+	"gitlab.com/dx616b/streamx/internal/addon"
+	"gitlab.com/dx616b/streamx/internal/static"
 )
 
 type config struct {
@@ -94,6 +94,7 @@ func main() {
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
 	app.Get("/trakt/trending", add.HandleTraktTrending)
 	app.Get("/trakt/debug", add.HandleTraktDebug)
+	app.Get("/metadata/debug", add.HandleMetadataDebug)
 	app.Get("/database/debug", add.HandleDatabaseDebug)
 	app.Post("/cache/cleanup", add.HandleManualCleanup)
 
@@ -126,6 +127,13 @@ func main() {
 			httpsApp.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 			httpsApp.Get("/configure", static.HandleConfigure)
 			httpsApp.Get("/:userData/configure", static.HandleConfigure)
+			httpsApp.Get("/cache-stats", add.HandleCacheStats)
+			httpsApp.Post("/cache-refresh", add.HandleCacheRefresh)
+			httpsApp.Get("/trakt/trending", add.HandleTraktTrending)
+			httpsApp.Get("/trakt/debug", add.HandleTraktDebug)
+			httpsApp.Get("/metadata/debug", add.HandleMetadataDebug)
+			httpsApp.Get("/database/debug", add.HandleDatabaseDebug)
+			httpsApp.Post("/cache/cleanup", add.HandleManualCleanup)
 			
 			// SSL certificate paths
 			certFile := "/etc/ssl/local-ip-co/server.pem"

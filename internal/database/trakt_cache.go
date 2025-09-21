@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dbytex91/streamx/internal/trakt"
+	"gitlab.com/dx616b/streamx/internal/trakt"
 	"github.com/gofiber/fiber/v2/log"
 )
 
@@ -32,6 +32,11 @@ func NewTraktCache(database *Database, apiKey string) *TraktCache {
 		client:   trakt.New(apiKey),
 		database: database,
 	}
+}
+
+// IsAvailable checks if the TraktCache has a valid database connection
+func (tc *TraktCache) IsAvailable() bool {
+	return tc != nil && tc.database != nil
 }
 
 // GetTrendingMovies returns cached trending movies or fetches fresh data

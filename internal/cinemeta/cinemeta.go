@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dbytex91/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/model"
 	"github.com/go-resty/resty/v2"
 )
 
