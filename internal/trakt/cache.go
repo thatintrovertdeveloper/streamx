@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	traktCacheExpiry = 6 * 60 * 60 // 6 hours - trending data changes throughout the day
-	defaultLimit     = 50          // Default number of items to fetch
+	traktCacheExpiry = 30 * 24 * 60 * 60 // 30 days - build a persistent database of content
+	defaultLimit     = 50                // Default number of items to fetch
 )
 
 type TraktCache struct {
@@ -161,11 +161,9 @@ func (tc *TraktCache) getCachedMovies(key string) []*TraktMovie {
 		return nil
 	}
 	
-	// Check if cache is still valid
-	if time.Now().Unix()-cached.Timestamp > traktCacheExpiry {
-		log.Infof("Trakt Cache: Cached movies expired")
-		return nil
-	}
+	// Always return cached data - maintain persistent database of 100 entries
+	// Cache is refreshed nightly with latest data, no expiry needed
+	log.Debugf("Trakt Cache: Using persistent database of %d movies", len(cached.Movies))
 	
 	return cached.Movies
 }
@@ -183,11 +181,9 @@ func (tc *TraktCache) getCachedShows(key string) []*TraktShow {
 		return nil
 	}
 	
-	// Check if cache is still valid
-	if time.Now().Unix()-cached.Timestamp > traktCacheExpiry {
-		log.Infof("Trakt Cache: Cached shows expired")
-		return nil
-	}
+	// Always return cached data - maintain persistent database of 100 entries
+	// Cache is refreshed nightly with latest data, no expiry needed
+	log.Debugf("Trakt Cache: Using persistent database of %d shows", len(cached.Shows))
 	
 	return cached.Shows
 }

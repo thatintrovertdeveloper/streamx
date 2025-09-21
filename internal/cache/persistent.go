@@ -167,7 +167,7 @@ func (pc *PersistentCache) getFilePath(key []byte) string {
 	return filepath.Join(pc.cacheDir, filename)
 }
 
-// CleanExpiredFiles removes expired cache files from disk
+// CleanExpiredFiles removes cache files older than 30 days (keeps last 30 days)
 func (pc *PersistentCache) CleanExpiredFiles() error {
 	if !pc.enabled {
 		return nil
@@ -178,12 +178,16 @@ func (pc *PersistentCache) CleanExpiredFiles() error {
 		return err
 	}
 	
+	// Calculate 30 days ago timestamp
+	thirtyDaysAgo := time.Now().AddDate(0, 0, -30).Unix()
+	
 	cleaned := 0
+	kept := 0
 	for _, entry := range entries {
 		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".cache" {
 			filePath := filepath.Join(pc.cacheDir, entry.Name())
 			
-			// Read and check expiry
+			// Read and check age
 			data, err := os.ReadFile(filePath)
 			if err != nil {
 				continue
@@ -191,16 +195,20 @@ func (pc *PersistentCache) CleanExpiredFiles() error {
 			
 			var cacheEntry CacheEntry
 			if json.Unmarshal(data, &cacheEntry) == nil {
-				if time.Now().Unix()-cacheEntry.Timestamp > int64(cacheEntry.TTL) {
+				if cacheEntry.Timestamp < thirtyDaysAgo {
+					// File is older than 30 days, remove it
 					os.Remove(filePath)
 					cleaned++
+				} else {
+					// File is within last 30 days, keep it
+					kept++
 				}
 			}
 		}
 	}
 	
-	if cleaned > 0 {
-		log.Infof("Persistent Cache: Cleaned %d expired files", cleaned)
+	if cleaned > 0 || kept > 0 {
+		log.Infof("Persistent Cache: Cleaned %d old files, kept %d recent files (last 30 days)", cleaned, kept)
 	}
 	
 	return nil

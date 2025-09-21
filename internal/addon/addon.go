@@ -35,15 +35,15 @@ const (
 	metadataCacheSize     = 100 * 1024 * 1024 // 100MB for metadata cache
 	traktCacheSize        = 50 * 1024 * 1024  // 50MB for Trakt trending/popular data
 	
-	// Cache expiry times - optimized based on data volatility
+	// Cache expiry times - database approach with 1-month retention for all data
 	downloadURLExpiry     = 5 * 60
 	maxTitleDistance      = 5
 	maxStreamsResult      = 5
-	infoHashCacheExpiry   = 24 * 60 * 60      // 24 hours - stable data
-	unfilteredCacheExpiry = 60 * 60           // 1 hour - search results
+	infoHashCacheExpiry   = 30 * 24 * 60 * 60 // 30 days - persistent database approach
+	unfilteredCacheExpiry = 30 * 24 * 60 * 60 // 30 days - persistent torrent database
 	indexerCacheExpiry    = 5 * 60            // 5 minutes - indexers can change frequently
-	cinemetaCacheExpiry   = 6 * 60 * 60       // 6 hours - metadata is stable
-	torrentMetaCacheExpiry = 2 * 60 * 60      // 2 hours - processed torrent data
+	cinemetaCacheExpiry   = 30 * 24 * 60 * 60 // 30 days - persistent metadata database
+	torrentMetaCacheExpiry = 30 * 24 * 60 * 60 // 30 days - persistent processed data
 	
 	// Size limits
 	maxSizeInBytes        = 30 * 1 << 30      // 30GB
@@ -374,9 +374,10 @@ func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {
 		"trakt_cache_debug": fiber.Map{
 			"cache_stats": add.traktCache.GetCacheStats(),
 			"cache_info": fiber.Map{
-				"ttl_hours":    6,
+				"ttl_days":     30,
+				"ttl_hours":    720, // 30 days in hours
 				"cache_size":   "50MB",
-				"refresh_type": "automatic_on_expiry_and_manual",
+				"refresh_type": "nightly_updates_with_monthly_expiry",
 			},
 		},
 		"timestamp": time.Now().Unix(),
@@ -2161,11 +2162,9 @@ func (add *Addon) getCachedUnfilteredResults(key string) []*streamRecord {
 		return nil
 	}
 	
-	// Check if cache is still valid (within 1 hour)
-	if time.Now().Unix()-cached.Timestamp > unfilteredCacheExpiry {
-		log.Infof("Cached results expired for key: %s", key)
-		return nil
-	}
+	// Always return cached data if available - maintain persistent database
+	// Cleanup service removes old entries daily, but we don't expire on read
+	log.Debugf("Retrieved %d cached results from persistent database for key: %s", len(cached.Records), key)
 	
 	log.Infof("Retrieved %d cached unfiltered results for key: %s", len(cached.Records), key)
 	return cached.Records
@@ -2504,11 +2503,9 @@ func (add *Addon) preCacheMovieContent(imdbID, title string) bool {
 	// Create cache key for this content
 	cacheKey := add.getCacheKey("movie", imdbID, userData)
 	
-	// Check if already cached
-	if cached := add.getCachedUnfilteredResults(cacheKey); cached != nil {
-		log.Debugf("Trakt pre-caching: %s already cached, skipping", title)
-		return true
-	}
+	// Always cache/refresh Trakt content to maintain database freshness
+	// This ensures we keep updating the database with latest torrents
+	log.Infof("Trakt pre-caching: Caching/refreshing torrents for %s (%s)", title, imdbID)
 	
 	// Parse user tags for Prowlarr search
 	var requestedTags []int
@@ -2577,7 +2574,7 @@ func (add *Addon) preCacheMovieContent(imdbID, title string) bool {
 
 // startCacheCleanup starts periodic cache cleanup service
 func (add *Addon) startCacheCleanup() {
-	log.Info("Cache cleanup: Starting periodic cache cleanup service")
+	log.Info("Cache cleanup: Starting database cleanup service (keeps last 30 days)")
 	
 	// Clean up immediately on startup
 	go func() {
@@ -2585,8 +2582,8 @@ func (add *Addon) startCacheCleanup() {
 		add.cleanupCaches()
 	}()
 	
-	// Set up daily cleanup at 3 AM (after pre-caching)
-	ticker := time.NewTicker(24 * time.Hour)
+	// Set up daily cleanup (removes only 30+ day old entries, keeps recent data)
+	ticker := time.NewTicker(24 * time.Hour) // Daily cleanup checks
 	go func() {
 		for range ticker.C {
 			add.cleanupCaches()
@@ -2595,15 +2592,15 @@ func (add *Addon) startCacheCleanup() {
 }
 
 func (add *Addon) cleanupCaches() {
-	log.Info("Cache cleanup: Starting cache cleanup")
+	log.Info("Cache cleanup: Starting daily cleanup (removing 30+ day old entries)")
 	
-	// Clean expired files from persistent cache
+	// Clean expired files from persistent cache (only 30+ day old files)
 	err := add.primaryCache.CleanExpiredFiles()
 	if err != nil {
 		log.Errorf("Cache cleanup: Failed to clean primary cache: %v", err)
 	}
 	
-	log.Info("Cache cleanup: Cache cleanup completed")
+	log.Info("Cache cleanup: Daily cleanup completed (keeps last 30 days of data)")
 }
 
 // Cache statistics and monitoring
