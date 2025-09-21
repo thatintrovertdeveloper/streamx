@@ -45,7 +45,7 @@ type TraktResponse struct {
 	Show  *TraktShow  `json:"show,omitempty"`
 }
 
-func New(apiKey string) *Trakt {
+func New(clientID string) *Trakt {
 	client := resty.New().
 		SetBaseURL(traktBaseURL).
 		SetHeader("Content-Type", "application/json").
@@ -55,9 +55,9 @@ func New(apiKey string) *Trakt {
 		SetRetryCount(2).
 		SetRetryWaitTime(1 * time.Second)
 	
-	// Only set API key if provided
-	if apiKey != "" {
-		client.SetHeader("trakt-api-key", apiKey)
+	// Set Client ID in the correct header (required for all requests)
+	if clientID != "" {
+		client.SetHeader("trakt-api-key", clientID)
 	}
 
 	return &Trakt{
@@ -84,6 +84,10 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 	}
 
 	if resp.IsError() {
+		if resp.StatusCode() == 403 {
+			log.Warnf("Trakt: Trending movies require OAuth authentication (403), falling back to popular movies")
+			return t.GetPopularMovies(limit)
+		}
 		log.Errorf("Trakt: HTTP error %d fetching trending movies: %s", resp.StatusCode(), string(resp.Body()))
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
@@ -118,6 +122,10 @@ func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 	}
 
 	if resp.IsError() {
+		if resp.StatusCode() == 403 {
+			log.Warnf("Trakt: Trending shows require OAuth authentication (403), falling back to popular shows")
+			return t.GetPopularShows(limit)
+		}
 		log.Errorf("Trakt: HTTP error %d fetching trending shows: %s", resp.StatusCode(), string(resp.Body()))
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}

@@ -34,11 +34,11 @@ func WithVersion(version string) Option {
 	}
 }
 
-func WithTraktAPIKey(apiKey string) Option {
+func WithTraktAPIKey(clientID string) Option {
 	return func(a *Addon) {
-		// Recreate Trakt cache with API key
-		if apiKey != "" {
-			a.traktCache = trakt.NewCache(traktCacheSize, apiKey)
+		// Recreate Trakt cache with Client ID
+		if clientID != "" {
+			a.traktCache = trakt.NewCache(traktCacheSize, clientID)
 		}
 	}
 }
