@@ -624,7 +624,16 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		
 		log.Infof("Pipeline: Starting unfiltered pipeline execution with %ds timeout", timeoutSeconds)
 		unfilteredRecords = add.sinkResultsWithTimeout(pNoFilter, time.Duration(timeoutSeconds)*time.Second)
-		log.Infof("Pipeline: Unfiltered pipeline execution completed - collected %d records", len(unfilteredRecords))
+		
+		// Check if we got reasonable results or if timeout may have affected quality
+		if len(unfilteredRecords) == 0 {
+			log.Warnf("Pipeline: No results collected - timeout may be too short (%ds) or indexers may be slow", timeoutSeconds)
+		} else if len(unfilteredRecords) < 10 {
+			log.Warnf("Pipeline: Only %d results collected - consider increasing timeout from %ds or check indexer performance", 
+				len(unfilteredRecords), timeoutSeconds)
+		} else {
+			log.Infof("Pipeline: Unfiltered pipeline execution completed - collected %d records", len(unfilteredRecords))
+		}
 		
 		// Cache the unfiltered results
 		add.cacheUnfilteredResults(cacheKey, unfilteredRecords)
@@ -711,7 +720,15 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 	
-	log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
+	// Provide helpful feedback based on result count
+	if len(results) == 0 {
+		log.Warnf("Pipeline: No streams found - check indexer availability and timeout settings (%ds)", timeoutSeconds)
+	} else if len(results) < 3 {
+		log.Warnf("Pipeline: Only %d streams found - if timeout occurred, consider increasing timeout from %ds or removing slow indexers", 
+			len(results), timeoutSeconds)
+	} else {
+		log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
+	}
 
 	// Download the best (top) filtered torrent if downloads are enabled
 	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 {
@@ -1211,7 +1228,8 @@ func (add *Addon) sinkResultsWithTimeout(p *pipe.Pipe[streamRecord], timeout tim
 	}
 
 	if elapsed >= timeout {
-		log.Warnf("Pipeline: TIMEOUT REACHED (%.1fs) - some results may be incomplete", elapsed.Seconds())
+		log.Warnf("Pipeline: TIMEOUT REACHED (%.1fs) - using %d partial results. For better results: remove slow indexers or increase timeout", 
+			elapsed.Seconds(), len(records))
 	}
 
 	return records
