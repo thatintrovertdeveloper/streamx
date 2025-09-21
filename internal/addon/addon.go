@@ -358,32 +358,20 @@ func (add *Addon) HandleTraktTrending(c *fiber.Ctx) error {
 }
 
 func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {
-	// Get popular movies to show what's actually cached
-	movies, err := add.traktCache.GetPopularMovies(5)
-	if err != nil {
-		return c.Status(500).JSON(fiber.Map{
-			"error": fmt.Sprintf("Failed to fetch movies: %v", err),
-		})
-	}
+	// Get trending movies
+	trendingMovies, trendingMoviesErr := add.traktCache.GetTrendingMovies(5)
+	
+	// Get popular movies
+	popularMovies, popularMoviesErr := add.traktCache.GetPopularMovies(5)
+	
+	// Get trending shows
+	trendingShows, trendingShowsErr := add.traktCache.GetTrendingShows(5)
 	
 	// Get popular shows
-	shows, err := add.traktCache.GetPopularShows(5)
-	if err != nil {
-		return c.Status(500).JSON(fiber.Map{
-			"error": fmt.Sprintf("Failed to fetch shows: %v", err),
-		})
-	}
+	popularShows, popularShowsErr := add.traktCache.GetPopularShows(5)
 	
-	return c.JSON(fiber.Map{
+	debugInfo := fiber.Map{
 		"trakt_cache_debug": fiber.Map{
-			"popular_movies": fiber.Map{
-				"count": len(movies),
-				"sample": movies,
-			},
-			"popular_shows": fiber.Map{
-				"count": len(shows),
-				"sample": shows,
-			},
 			"cache_stats": add.traktCache.GetCacheStats(),
 			"cache_info": fiber.Map{
 				"ttl_hours":    6,
@@ -392,7 +380,65 @@ func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {
 			},
 		},
 		"timestamp": time.Now().Unix(),
-	})
+	}
+	
+	// Add trending movies (or error info)
+	if trendingMoviesErr != nil {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["trending_movies"] = fiber.Map{
+			"error": trendingMoviesErr.Error(),
+			"status": "failed",
+		}
+	} else {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["trending_movies"] = fiber.Map{
+			"count": len(trendingMovies),
+			"sample": trendingMovies,
+			"status": "success",
+		}
+	}
+	
+	// Add popular movies (or error info)
+	if popularMoviesErr != nil {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["popular_movies"] = fiber.Map{
+			"error": popularMoviesErr.Error(),
+			"status": "failed",
+		}
+	} else {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["popular_movies"] = fiber.Map{
+			"count": len(popularMovies),
+			"sample": popularMovies,
+			"status": "success",
+		}
+	}
+	
+	// Add trending shows (or error info)
+	if trendingShowsErr != nil {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["trending_shows"] = fiber.Map{
+			"error": trendingShowsErr.Error(),
+			"status": "failed",
+		}
+	} else {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["trending_shows"] = fiber.Map{
+			"count": len(trendingShows),
+			"sample": trendingShows,
+			"status": "success",
+		}
+	}
+	
+	// Add popular shows (or error info)
+	if popularShowsErr != nil {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["popular_shows"] = fiber.Map{
+			"error": popularShowsErr.Error(),
+			"status": "failed",
+		}
+	} else {
+		debugInfo["trakt_cache_debug"].(fiber.Map)["popular_shows"] = fiber.Map{
+			"count": len(popularShows),
+			"sample": popularShows,
+			"status": "success",
+		}
+	}
+	
+	return c.JSON(debugInfo)
 }
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {

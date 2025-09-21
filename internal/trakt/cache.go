@@ -58,6 +58,7 @@ func (tc *TraktCache) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 	// Deduplicate and cache
 	deduplicated := tc.deduplicateMovies(movies)
 	tc.cacheMovies(cacheKey, deduplicated, "trending")
+	log.Infof("Trakt Cache: Cached %d trending movies", len(deduplicated))
 	return deduplicated[:min(len(deduplicated), limit)], nil
 }
 
@@ -114,6 +115,7 @@ func (tc *TraktCache) GetTrendingShows(limit int) ([]*TraktShow, error) {
 	// Deduplicate and cache
 	deduplicated := tc.deduplicateShows(shows)
 	tc.cacheShows(cacheKey, deduplicated, "trending")
+	log.Infof("Trakt Cache: Cached %d trending shows", len(deduplicated))
 	return deduplicated[:min(len(deduplicated), limit)], nil
 }
 
