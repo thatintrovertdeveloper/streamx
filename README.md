@@ -209,10 +209,10 @@ StreamX now automatically syncs your environment variables to Transmission's con
 - **CSRF Protection**: Automatically handles Transmission's security requirements
 - **Retry Logic**: Continues trying until Transmission is available (up to 5 minutes)
 
-**Environment Variables (Applied to Transmission):**
+**Environment Variables (Used by both StreamX and Transmission):**
 ```env
-TRANSMISSION_USER=admin                  # Transmission username
-TRANSMISSION_PASS=admin                  # Transmission password
+TRANSMISSION_USER=admin                  # Transmission username (both containers)
+TRANSMISSION_PASS=admin                  # Transmission password (both containers)
 TRANSMISSION_URL=http://transmission:9091/transmission/rpc
 SEED_RATIO_LIMIT=2.0                    # Stop seeding at 200% ratio
 SEED_IDLE_LIMIT_MINUTES=30              # Stop seeding after 30 min idle

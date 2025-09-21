@@ -14,6 +14,8 @@ services:
       - CLEANUP_INTERVAL_MINUTES=${CLEANUP_INTERVAL_MINUTES:-10}
       - SSL_ENABLED=${SSL_ENABLED:-true}
       - HOST_IP=${HOST_IP}
+      - TRANSMISSION_USER=${TRANSMISSION_USER:-admin}
+      - TRANSMISSION_PASS=${TRANSMISSION_PASS:-admin}
     volumes:
       - streamx-cache:/cache                # Persistent cache storage (v3.0.0)
     ports:
@@ -47,8 +49,8 @@ services:
       - PUID=1000
       - PGID=1000
       - TZ=Etc/UTC
-      - USER=admin
-      - PASS=admin
+      - USER=${TRANSMISSION_USER:-admin}
+      - PASS=${TRANSMISSION_PASS:-admin}
     volumes:
       - transmission-config:/config
       - ./downloads:/downloads
