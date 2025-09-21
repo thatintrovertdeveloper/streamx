@@ -26,24 +26,26 @@ type IndexerCapabilities struct {
 }
 
 type Torrent struct {
-	GID       TorrentID
-	ID        int      `json:"id"`
-	Title     string   `json:"title"`
-	FileName  string   `json:"fileName"`
-	Guid      string   `json:"guid"`
-	Seeders   uint     `json:"seeders"`
-	Size      uint     `json:"size"`
-	Imdb      uint     `json:"imdbId"`
-	TMDb      uint     `json:"TMDb"`
-	TVDBId    uint     `json:"TVDBId"`
-	Link      string   `json:"downloadUrl"`
-	MagnetUri string   `json:"magnetUrl"`
-	InfoHash  string   `json:"infoHash"`
-	Year      uint     `json:"Year"`
-	Languages []string `json:"Languages"`
-	Subs      []string `json:"Subs"`
-	Peers     uint     `json:"Peers"`
-	Files     uint     `json:"files"`
+	GID        TorrentID
+	ID         int      `json:"id"`
+	Title      string   `json:"title"`
+	FileName   string   `json:"fileName"`
+	Guid       string   `json:"guid"`
+	Seeders    uint     `json:"seeders"`
+	Size       uint     `json:"size"`
+	Imdb       uint     `json:"imdbId"`
+	TMDb       uint     `json:"TMDb"`
+	TVDBId     uint     `json:"TVDBId"`
+	Link       string   `json:"downloadUrl"`
+	MagnetUri  string   `json:"magnetUrl"`
+	InfoHash   string   `json:"infoHash"`
+	Year       uint     `json:"Year"`
+	Languages  []string `json:"Languages"`
+	Subs       []string `json:"Subs"`
+	Peers      uint     `json:"Peers"`
+	Files      uint     `json:"files"`
+	IndexerId   int    `json:"indexerId"`  // Prowlarr includes indexer ID
+	IndexerName string `json:"indexer"`    // Prowlarr includes indexer name
 }
 
 type RSSItem struct {

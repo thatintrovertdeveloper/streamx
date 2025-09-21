@@ -204,6 +204,102 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 	return result, nil
 }
 
+// SearchMoviesByTags searches for movies across all indexers with specified tags
+func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting movie search for '%s' with tags %v", name, tags)
+	
+	result := []*Torrent{}
+	req := j.client.R().
+		SetQueryParam("query", name).
+		SetQueryParam("categories", moviesCategory).
+		SetQueryParam("type", "movie").
+		SetResult(&result)
+	
+	// Add tags if specified
+	if len(tags) > 0 {
+		var tagStrings []string
+		for _, tag := range tags {
+			tagStrings = append(tagStrings, strconv.Itoa(tag))
+		}
+		req.SetQueryParam("tags", strings.Join(tagStrings, ","))
+		log.Infof("Prowlarr: Using tags filter: %v", tags)
+	} else {
+		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
+	}
+	
+	resp, err := req.Get("/api/v1/search")
+	if err != nil {
+		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
+		return nil, err
+	}
+
+	log.Infof("Prowlarr: Search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
+
+	if resp.IsError() {
+		log.Errorf("Prowlarr: HTTP error %d searching for '%s': %s", resp.StatusCode(), name, string(resp.Body()))
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
+	
+	for _, torrent := range result {
+		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
+		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
+		torrent.GID = generateGID(torrent.Guid)
+	}
+
+	log.Infof("Prowlarr: Movie search completed for '%s' - returning %d torrents", name, len(result))
+	return result, nil
+}
+
+// SearchSeriesByTags searches for series across all indexers with specified tags  
+func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting series search for '%s' with tags %v", name, tags)
+	
+	result := []*Torrent{}
+	req := j.client.R().
+		SetQueryParam("query", name).
+		SetQueryParam("categories", tvCategory).
+		SetQueryParam("type", "tvsearch").
+		SetResult(&result)
+	
+	// Add tags if specified
+	if len(tags) > 0 {
+		var tagStrings []string
+		for _, tag := range tags {
+			tagStrings = append(tagStrings, strconv.Itoa(tag))
+		}
+		req.SetQueryParam("tags", strings.Join(tagStrings, ","))
+		log.Infof("Prowlarr: Using tags filter: %v", tags)
+	} else {
+		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
+	}
+	
+	resp, err := req.Get("/api/v1/search")
+	if err != nil {
+		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
+		return nil, err
+	}
+
+	log.Infof("Prowlarr: Search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
+
+	if resp.IsError() {
+		log.Errorf("Prowlarr: HTTP error %d searching for '%s': %s", resp.StatusCode(), name, string(resp.Body()))
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
+	
+	for _, torrent := range result {
+		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
+		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
+		torrent.GID = generateGID(torrent.Guid)
+	}
+
+	log.Infof("Prowlarr: Series search completed for '%s' - returning %d torrents", name, len(result))
+	return result, nil
+}
+
 func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 	if torrent.InfoHash != "" {
 		return torrent, nil

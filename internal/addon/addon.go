@@ -1,6 +1,7 @@
 package addon
 
 import (
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,24 +17,37 @@ import (
 	"time"
 
 	"github.com/adrg/strutil/metrics"
+	"github.com/dbytex91/streamx/internal/cache"
 	"github.com/dbytex91/streamx/internal/cinemeta"
 	"github.com/dbytex91/streamx/internal/model"
 	"github.com/dbytex91/streamx/internal/pipe"
 	"github.com/dbytex91/streamx/internal/prowlarr"
 	"github.com/dbytex91/streamx/internal/titleparser"
+	"github.com/dbytex91/streamx/internal/trakt"
 	"github.com/coocood/freecache"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/log"
 )
 
 const (
-	cacheSize           = 50 * 1024 * 1024 // 50MB
-	downloadURLExpiry   = 5 * 60
-	maxTitleDistance    = 5
-	maxStreamsResult    = 5
-	infoHashCacheExpiry = 24 * 60 * 60 // 1 day
-	maxSizeInBytes      = 30 * 1 << 30 // 30GB
-	minSizeInBytes      = 100 * 1 << 20 // 100MB
+	// Cache sizes - increased for better performance and larger entries
+	primaryCacheSize      = 500 * 1024 * 1024 // 500MB for main results cache (allows ~500KB entries)
+	metadataCacheSize     = 100 * 1024 * 1024 // 100MB for metadata cache
+	traktCacheSize        = 50 * 1024 * 1024  // 50MB for Trakt trending/popular data
+	
+	// Cache expiry times - optimized based on data volatility
+	downloadURLExpiry     = 5 * 60
+	maxTitleDistance      = 5
+	maxStreamsResult      = 5
+	infoHashCacheExpiry   = 24 * 60 * 60      // 24 hours - stable data
+	unfilteredCacheExpiry = 60 * 60           // 1 hour - search results
+	indexerCacheExpiry    = 5 * 60            // 5 minutes - indexers can change frequently
+	cinemetaCacheExpiry   = 6 * 60 * 60       // 6 hours - metadata is stable
+	torrentMetaCacheExpiry = 2 * 60 * 60      // 2 hours - processed torrent data
+	
+	// Size limits
+	maxSizeInBytes        = 30 * 1 << 30      // 30GB
+	minSizeInBytes        = 100 * 1 << 20     // 100MB
 )
 
 var (
@@ -73,6 +87,29 @@ func obscureAPIKey(key string) string {
 	return key[:4] + "..." + key[len(key)-4:]
 }
 
+// generateIndexerSignature creates a unique signature for indexer list
+func generateIndexerSignature(indexers []*prowlarr.Indexer) string {
+	if len(indexers) == 0 {
+		return "empty"
+	}
+	
+	// Create a signature based on indexer IDs, names, and enabled status
+	var parts []string
+	for _, indexer := range indexers {
+		part := fmt.Sprintf("%d:%s:%t", indexer.ID, indexer.Name, indexer.Enable)
+		parts = append(parts, part)
+	}
+	
+	// Sort to ensure consistent signature regardless of order
+	slices.Sort(parts)
+	combined := strings.Join(parts, "|")
+	
+	// Create SHA1 hash for compact signature
+	hasher := sha1.New()
+	hasher.Write([]byte(combined))
+	return fmt.Sprintf("%x", hasher.Sum(nil))[:16] // Use first 16 chars
+}
+
 // Addon implements a Stremio addon
 type Addon struct {
 	id          string
@@ -85,7 +122,16 @@ type Addon struct {
 	prowlarrURL    string
 	prowlarrAPIKey string
 	prowlarrTags   string
-	cache          *freecache.Cache
+	
+	// Multi-tier caching system
+	primaryCache   *cache.PersistentCache // Main results cache (unfiltered torrents, InfoHashes) - persistent
+	metadataCache  *freecache.Cache       // Metadata cache (CineMeta, indexers, processed data) - memory only
+	traktCache     *trakt.TraktCache      // Trakt trending/popular content cache
+	
+	// Transmission settings sync state
+	transmissionSyncMutex sync.RWMutex
+	lastTransmissionSync  time.Time
+	transmissionSynced    bool
 }
 
 type Option func(*Addon)
@@ -110,13 +156,26 @@ type streamRecord struct {
 	UserData       *UserData
 }
 
+type cachedResults struct {
+	Records   []*streamRecord `json:"records"`
+	Timestamp int64           `json:"timestamp"`
+}
+
+type cachedIndexers struct {
+	Indexers  []*prowlarr.Indexer `json:"indexers"`
+	Signature string              `json:"signature"`
+	Timestamp int64               `json:"timestamp"`
+}
+
 func New(opts ...Option) *Addon {
 	log.Infof("Addon: Initializing StreamX addon")
 	
 	addon := &Addon{
 		description:    "Advanced torrent streaming addon with Prowlarr integration",
 		cinemetaClient: cinemeta.New(),
-		cache:          freecache.NewCache(cacheSize),
+		primaryCache:   cache.NewPersistentCache(primaryCacheSize, "/cache/primary"),
+		metadataCache:  freecache.NewCache(metadataCacheSize),
+		traktCache:     trakt.NewCache(traktCacheSize, ""),
 	}
 
 	log.Infof("Addon: Applying %d configuration options", len(opts))
@@ -132,13 +191,23 @@ func New(opts ...Option) *Addon {
 		log.Infof("Addon: Prowlarr client initialized successfully")
 	}
 
-	// Start torrent cleanup service
+	// Start background services
 	log.Infof("Addon: Starting background services")
 	
 	// Start Transmission settings sync service (will retry until successful)
 	go addon.startTransmissionSettingsSync()
 	
+	// Start torrent cleanup service
 	addon.startTorrentCleanup()
+	
+	// Start cache warming
+	addon.warmCache()
+	
+	// Start nightly pre-caching scheduler (non-blocking)
+	go addon.startNightlyPreCaching()
+	
+	// Start cache cleanup service
+	go addon.startCacheCleanup()
 
 	log.Infof("Addon: StreamX addon initialization completed")
 	return addon
@@ -199,6 +268,133 @@ func (add *Addon) HandleDownload(c *fiber.Ctx) error {
 	})
 }
 
+func (add *Addon) HandleCacheStats(c *fiber.Ctx) error {
+	stats := add.getCacheStats()
+	return c.JSON(fiber.Map{
+		"cache_stats": stats,
+		"timestamp":   time.Now().Unix(),
+	})
+}
+
+func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
+	cacheType := c.Query("type", "all")
+	
+	refreshed := []string{}
+	
+	switch cacheType {
+	case "indexers":
+		add.clearIndexerCache()
+		refreshed = append(refreshed, "indexers")
+	case "tags":
+		add.clearTagsCache()
+		refreshed = append(refreshed, "tags")
+	case "metadata":
+		add.clearMetadataCache()
+		refreshed = append(refreshed, "metadata")
+	case "trakt":
+		add.traktCache.ClearCache()
+		refreshed = append(refreshed, "trakt")
+	case "all":
+		add.clearIndexerCache()
+		add.clearTagsCache() 
+		add.clearMetadataCache()
+		add.traktCache.ClearCache()
+		refreshed = []string{"indexers", "tags", "metadata", "trakt"}
+	default:
+		return c.Status(400).JSON(fiber.Map{
+			"error": "Invalid cache type. Use: indexers, tags, metadata, trakt, or all",
+		})
+	}
+	
+	log.Infof("Cache refresh: Cleared %v caches via API request", refreshed)
+	
+	return c.JSON(fiber.Map{
+		"message":   "Cache refreshed successfully",
+		"refreshed": refreshed,
+		"timestamp": time.Now().Unix(),
+	})
+}
+
+func (add *Addon) HandleTraktTrending(c *fiber.Ctx) error {
+	contentType := c.Query("type", "movies")
+	limit := c.QueryInt("limit", 20)
+	
+	if limit > 100 {
+		limit = 100 // Cap at 100 for performance
+	}
+	
+	switch contentType {
+	case "movies":
+		movies, err := add.traktCache.GetTrendingMovies(limit)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{
+				"error": fmt.Sprintf("Failed to fetch trending movies: %v", err),
+			})
+		}
+		return c.JSON(fiber.Map{
+			"type":    "trending_movies",
+			"count":   len(movies),
+			"movies":  movies,
+			"updated": time.Now().Unix(),
+		})
+	case "shows":
+		shows, err := add.traktCache.GetTrendingShows(limit)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{
+				"error": fmt.Sprintf("Failed to fetch trending shows: %v", err),
+			})
+		}
+		return c.JSON(fiber.Map{
+			"type":    "trending_shows",
+			"count":   len(shows),
+			"shows":   shows,
+			"updated": time.Now().Unix(),
+		})
+	default:
+		return c.Status(400).JSON(fiber.Map{
+			"error": "Invalid type. Use: movies or shows",
+		})
+	}
+}
+
+func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {
+	// Get popular movies to show what's actually cached
+	movies, err := add.traktCache.GetPopularMovies(5)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to fetch movies: %v", err),
+		})
+	}
+	
+	// Get popular shows
+	shows, err := add.traktCache.GetPopularShows(5)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to fetch shows: %v", err),
+		})
+	}
+	
+	return c.JSON(fiber.Map{
+		"trakt_cache_debug": fiber.Map{
+			"popular_movies": fiber.Map{
+				"count": len(movies),
+				"sample": movies,
+			},
+			"popular_shows": fiber.Map{
+				"count": len(shows),
+				"sample": shows,
+			},
+			"cache_stats": add.traktCache.GetCacheStats(),
+			"cache_info": fiber.Map{
+				"ttl_hours":    6,
+				"cache_size":   "50MB",
+				"refresh_type": "automatic_on_expiry_and_manual",
+			},
+		},
+		"timestamp": time.Now().Unix(),
+	})
+}
+
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
 	contentID := c.Params("id")
@@ -214,6 +410,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		if add.prowlarrClient != nil {
 			log.Infof("Config: Using environment configuration with optimized default settings")
 			userData = NewUserDataWithDefaults()
+			// Use environment tags if available
+			if add.prowlarrTags != "" {
+				userData.ProwlarrTags = add.prowlarrTags
+				log.Infof("Config: Using environment tags: %s", add.prowlarrTags)
+			}
 		} else {
 			log.Warnf("Config: No environment configuration available, requiring UI setup")
 			return c.Status(400).JSON(fiber.Map{
@@ -233,51 +434,74 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Config: User configuration loaded successfully")
 	}
 	
-	p := pipe.New(add.sourceFromContextWithUserData(c, userData))
-
-	p.Map(add.fetchMetaInfo)
-	p.FanOut(add.fanOutToAllIndexers, pipe.Concurrency[streamRecord](25))
-	p.Channel(add.searchForTorrents)
-	p.Map(add.parseTorrentTitle)
-	p.Map(func(r *streamRecord) (*streamRecord, error) {
-		log.Infof("Pipeline: Parsed torrent - %s [%s] Size: %s Seeders: %d", 
-			r.TitleInfo.Title, formatResolution(r.TitleInfo.Resolution), 
-			bytesConvert(uint64(r.Torrent.Size)), r.Torrent.Seeders)
-		return r, nil
-	})
-	p.Filter(add.createExcludeTorrentsFilter())
-	p.Map(func(r *streamRecord) (*streamRecord, error) {
-		log.Infof("Pipeline: Quality filter passed - %s", r.TitleInfo.Title)
-		return r, nil
-	})
-	// Sorting is now handled in groupByResolution
-	p.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](100))
-	p.Map(func(r *streamRecord) (*streamRecord, error) {
-		if r.Torrent.InfoHash != "" {
-			log.Infof("Pipeline: InfoHash enriched - %s [%s]", r.TitleInfo.Title, r.Torrent.InfoHash[:16]+"...")
-		}
-		return r, nil
-	})
-	p.Filter(deduplicateTorrent())
-	p.Map(func(r *streamRecord) (*streamRecord, error) {
-		log.Infof("Pipeline: Deduplication passed - %s", r.TitleInfo.Title)
-		return r, nil
-	})
-	p.FanOut(add.locateMediaFile, pipe.Concurrency[streamRecord](50))
-	p.Map(func(r *streamRecord) (*streamRecord, error) {
-		log.Infof("Pipeline: Final stage completed - %s ready for streaming", r.TitleInfo.Title)
-		return r, nil
-	})
-
 	// Get user-configured timeout
 	timeoutSeconds, err := strconv.Atoi(userData.SearchTimeout)
 	if err != nil || timeoutSeconds < 10 || timeoutSeconds > 120 {
 		timeoutSeconds = 60 // Increased default fallback for better results
 	}
 	
-	log.Infof("Pipeline: Starting pipeline execution with %ds timeout", timeoutSeconds)
-	records := add.sinkResultsWithTimeout(p, time.Duration(timeoutSeconds)*time.Second)
-	log.Infof("Pipeline: Pipeline execution completed - collected %d records", len(records))
+	// Create cache key for this request
+	cacheKey := add.getCacheKey(contentType, contentID, userData)
+	
+	// Check cache first for unfiltered results
+	log.Infof("Pipeline: Checking cache for unfiltered results with key: %s", cacheKey)
+	unfilteredRecords := add.getCachedUnfilteredResults(cacheKey)
+	
+	var records []*streamRecord
+	if len(unfilteredRecords) > 0 {
+		log.Infof("Pipeline: Found %d cached unfiltered results, using cached data", len(unfilteredRecords))
+		records = unfilteredRecords
+	} else {
+		log.Infof("Pipeline: No cached results found, running full pipeline")
+		
+		// Run simplified pipeline with direct Prowlarr search
+		pNoFilter := pipe.New(add.sourceFromContextWithUserData(c, userData))
+		pNoFilter.Map(add.fetchMetaInfo)
+		pNoFilter.FanOut(add.searchDirectlyWithTags, pipe.Concurrency[streamRecord](1))
+		pNoFilter.Map(add.parseTorrentTitle)
+		pNoFilter.FanOut(add.enrichInfoHash, pipe.Concurrency[streamRecord](100))
+		pNoFilter.Filter(deduplicateTorrent())
+		pNoFilter.FanOut(add.locateMediaFile, pipe.Concurrency[streamRecord](50))
+		
+		log.Infof("Pipeline: Starting unfiltered pipeline execution with %ds timeout", timeoutSeconds)
+		unfilteredRecords = add.sinkResultsWithTimeout(pNoFilter, time.Duration(timeoutSeconds)*time.Second)
+		log.Infof("Pipeline: Unfiltered pipeline execution completed - collected %d records", len(unfilteredRecords))
+		
+		// Cache the unfiltered results
+		add.cacheUnfilteredResults(cacheKey, unfilteredRecords)
+		
+		records = unfilteredRecords
+	}
+	
+	// Now apply filtering to the records
+	log.Infof("Pipeline: Applying filtering to %d unfiltered records", len(records))
+	filteredRecords := make([]*streamRecord, 0, len(records))
+	excludeFilter := add.createExcludeTorrentsFilter()
+	
+	for _, record := range records {
+		if excludeFilter(record) {
+			filteredRecords = append(filteredRecords, record)
+		}
+	}
+	
+	log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
+	
+	// If no filtered results, use top 5 from unfiltered results
+	if len(filteredRecords) == 0 && len(records) > 0 {
+		log.Infof("Pipeline: No results passed filters, returning top 5 from unfiltered results")
+		
+		// Sort unfiltered results by quality and take top 5
+		sortedUnfiltered := sortByQualityScore(records)
+		if len(sortedUnfiltered) > 5 {
+			filteredRecords = sortedUnfiltered[:5]
+		} else {
+			filteredRecords = sortedUnfiltered
+		}
+		
+		log.Infof("Pipeline: Returning %d fallback results from unfiltered cache", len(filteredRecords))
+	}
+	
+	records = filteredRecords
 	
 	// Apply user-selected sorting method
 	sortMethod := userData.SortMethod
@@ -299,9 +523,16 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		var streamItem StreamItem
 		
 		// Use native Stremio torrent streaming
+		indexerName := "Prowlarr"
+		if r.Torrent.IndexerName != "" {
+			indexerName = r.Torrent.IndexerName
+		} else if r.Indexer != nil {
+			indexerName = r.Indexer.Name
+		}
+		
 		streamItem = StreamItem{
 			Name:      formatStreamName(r.TitleInfo),
-			Title:     formatStreamTitle(r.TitleInfo, uint64(r.Torrent.Size), r.Torrent.Seeders, r.Indexer.Name),
+			Title:     formatStreamTitle(r.TitleInfo, uint64(r.Torrent.Size), r.Torrent.Seeders, indexerName),
 			InfoHash:  r.Torrent.InfoHash,
 			FileIndex: 0,
 			BehaviorHints: &StreamBehaviorHints{
@@ -405,6 +636,14 @@ func (add *Addon) sourceFromContextWithUserData(c *fiber.Ctx, userData *UserData
 func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 	log.Infof("Pipeline: Fetching metadata for %s ID: %s", r.ContentType, r.ID)
 	
+	// Check cache first
+	cachedMeta := add.getCachedCineMeta(string(r.ContentType), r.ID)
+	if cachedMeta != nil {
+		r.MetaInfo = cachedMeta
+		log.Infof("Pipeline: Using cached metadata - %s (%d-%d)", cachedMeta.Name, cachedMeta.FromYear, cachedMeta.ToYear)
+		return r, nil
+	}
+	
 	switch r.ContentType {
 	case ContentTypeMovie:
 		resp, err := add.cinemetaClient.GetMovieById(r.ID)
@@ -421,6 +660,7 @@ func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 		}
 
 		r.MetaInfo = resp
+		add.cacheCineMeta(string(r.ContentType), r.ID, resp)
 		log.Infof("Pipeline: Movie metadata loaded - %s (%d)", resp.Name, resp.FromYear)
 		return r, nil
 	case ContentTypeSeries:
@@ -438,6 +678,7 @@ func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 		}
 
 		r.MetaInfo = resp
+		add.cacheCineMeta(string(r.ContentType), r.ID, resp)
 		log.Infof("Pipeline: Series metadata loaded - %s (%d-%d)", resp.Name, resp.FromYear, resp.ToYear)
 		return r, nil
 	default:
@@ -445,13 +686,136 @@ func (add *Addon) fetchMetaInfo(r *streamRecord) (*streamRecord, error) {
 	}
 }
 
+func (add *Addon) searchDirectlyWithTags(r *streamRecord) ([]*streamRecord, error) {
+	log.Infof("Pipeline: Starting direct search for %s: %s", r.ContentType, r.MetaInfo.Name)
+	
+	// Parse user tags (support both names and IDs)
+	var requestedTags []int
+	if r.UserData.ProwlarrTags != "" {
+		// We still need to resolve tag names to IDs, but only fetch tags when needed
+		log.Infof("Pipeline: Resolving tags from user input: %s", r.UserData.ProwlarrTags)
+		
+		tagStrings := strings.Split(r.UserData.ProwlarrTags, ",")
+		for _, tagStr := range tagStrings {
+			tagStr = strings.TrimSpace(tagStr)
+			if tagStr == "" {
+				continue
+			}
+			
+			// Try to parse as number first
+			if tagID, err := strconv.Atoi(tagStr); err == nil {
+				requestedTags = append(requestedTags, tagID)
+				log.Debugf("Pipeline: Added tag ID %d from user input", tagID)
+			} else {
+				// Need to resolve name to ID - fetch tags only when needed
+				allTags, err := r.Prowlarr.GetAllTags()
+				if err != nil {
+					log.Warnf("Pipeline: Failed to load tags for name resolution: %v", err)
+					continue
+				}
+				
+				// Find tag by name
+				found := false
+				for _, tag := range allTags {
+					if strings.EqualFold(tag.Label, tagStr) {
+						requestedTags = append(requestedTags, tag.ID)
+						log.Debugf("Pipeline: Resolved tag name '%s' to ID %d", tagStr, tag.ID)
+						found = true
+						break
+					}
+				}
+				
+				if !found {
+					log.Warnf("Pipeline: Unknown tag name '%s'", tagStr)
+				}
+			}
+		}
+		
+		if len(requestedTags) == 0 {
+			log.Errorf("Pipeline: No valid tags found from user input '%s'", r.UserData.ProwlarrTags)
+			return nil, fmt.Errorf("no valid tags found: %s", r.UserData.ProwlarrTags)
+		}
+		
+		log.Infof("Pipeline: Using tag filter with IDs: %v", requestedTags)
+	} else {
+		log.Infof("Pipeline: No tags specified, using all enabled indexers")
+	}
+	
+	// Let Prowlarr handle the indexer selection and search
+	var torrents []*prowlarr.Torrent
+	var err error
+	
+	switch r.ContentType {
+	case ContentTypeMovie:
+		torrents, err = r.Prowlarr.SearchMoviesByTags(r.MetaInfo.Name, requestedTags)
+	case ContentTypeSeries:
+		torrents, err = r.Prowlarr.SearchSeriesByTags(r.MetaInfo.Name, requestedTags)
+	default:
+		return nil, fmt.Errorf("unsupported content type: %s", r.ContentType)
+	}
+	
+	if err != nil {
+		log.Errorf("Pipeline: Failed to search torrents: %v", err)
+		return nil, err
+	}
+	
+	log.Infof("Pipeline: Found %d torrents from Prowlarr", len(torrents))
+	
+	// Convert torrents to stream records
+	var records []*streamRecord
+	for _, torrent := range torrents {
+		record := &streamRecord{
+			ContentType:   r.ContentType,
+			ID:            r.ID,
+			Season:        r.Season,
+			Episode:       r.Episode,
+			BaseURL:       r.BaseURL,
+			RemoteAddress: r.RemoteAddress,
+			MetaInfo:      r.MetaInfo,
+			Torrent:       torrent,
+			Prowlarr:      r.Prowlarr,
+			UserData:      r.UserData,
+		}
+		records = append(records, record)
+	}
+	
+	return records, nil
+}
+
 func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) {
 	log.Infof("Pipeline: Loading indexers from Prowlarr for %s: %s", r.ContentType, r.MetaInfo.Name)
 	
-	allIndexers, err := r.Prowlarr.GetAllIndexers()
+	// Always check live indexers to detect changes
+	log.Infof("Pipeline: Fetching current indexers from Prowlarr to validate cache")
+	liveIndexers, err := r.Prowlarr.GetAllIndexers()
 	if err != nil {
-		log.Errorf("Pipeline: Failed to load indexers: %v", err)
+		log.Errorf("Pipeline: Failed to load live indexers: %v", err)
 		return nil, fmt.Errorf("couldn't load all indexers: %v", err)
+	}
+	
+	liveSignature := generateIndexerSignature(liveIndexers)
+	log.Infof("Pipeline: Live indexers signature: %s", liveSignature)
+	
+	// Try to get cached indexers
+	cachedIndexers := add.getCachedIndexers()
+	var allIndexers []*prowlarr.Indexer
+	
+	if cachedIndexers != nil {
+		cachedSignature := generateIndexerSignature(cachedIndexers)
+		log.Infof("Pipeline: Cached indexers signature: %s", cachedSignature)
+		
+		if liveSignature == cachedSignature {
+			log.Infof("Pipeline: Indexer signatures match, using %d cached indexers", len(cachedIndexers))
+			allIndexers = cachedIndexers
+		} else {
+			log.Infof("Pipeline: Indexer signatures differ, cache invalid - updating with %d live indexers", len(liveIndexers))
+			add.cacheIndexers(liveIndexers)
+			allIndexers = liveIndexers
+		}
+	} else {
+		log.Infof("Pipeline: No cached indexers found, using %d live indexers", len(liveIndexers))
+		add.cacheIndexers(liveIndexers)
+		allIndexers = liveIndexers
 	}
 
 	log.Infof("Pipeline: Found %d indexers, filtering by tags and status", len(allIndexers))
@@ -461,11 +825,17 @@ func (add *Addon) fanOutToAllIndexers(r *streamRecord) ([]*streamRecord, error) 
 	var hasTagFilter bool
 	if r.UserData.ProwlarrTags != "" {
 		hasTagFilter = true
-		// Get all tags from Prowlarr to resolve names to IDs
-		allTags, err := r.Prowlarr.GetAllTags()
-		if err != nil {
-			log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
-			allTags = []*prowlarr.Tag{}
+		// Get all tags from Prowlarr to resolve names to IDs (try cache first)
+		allTags := add.getCachedTags()
+		if allTags == nil {
+			var err error
+			allTags, err = r.Prowlarr.GetAllTags()
+			if err != nil {
+				log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
+				allTags = []*prowlarr.Tag{}
+			} else {
+				add.cacheTags(allTags)
+			}
 		}
 		
 		// Create name-to-ID mapping
@@ -631,7 +1001,7 @@ func (add *Addon) enrichInfoHash(r *streamRecord) ([]*streamRecord, error) {
 	var err error
 
 	if r.Torrent.InfoHash == "" {
-		infoHash, err := add.cache.Get(r.Torrent.GID)
+		infoHash, err := add.primaryCache.Get(r.Torrent.GID)
 		if err == nil {
 			r.Torrent.InfoHash = string(infoHash)
 		}
@@ -648,7 +1018,7 @@ func (add *Addon) enrichInfoHash(r *streamRecord) ([]*streamRecord, error) {
 		return nil, nil
 	}
 
-	err = add.cache.Set(r.Torrent.GID, []byte(r.Torrent.InfoHash), infoHashCacheExpiry)
+	err = add.primaryCache.Set(r.Torrent.GID, []byte(r.Torrent.InfoHash), infoHashCacheExpiry)
 	if err != nil {
 		log.Errorf("Failed to cache the InfoHash due to: %v", err)
 		return nil, nil
@@ -985,14 +1355,6 @@ func (add *Addon) downloadBestTorrent(infoHash, name string) {
 		err = add.sendToTransmission(magnetURL, name)
 		if err == nil {
 			log.Infof("Successfully sent torrent to Transmission: %s", name)
-			
-			// Ensure Transmission settings are still synced (in case they were reset)
-			go func() {
-				if syncErr := add.syncTransmissionSettings(); syncErr != nil {
-					log.Debugf("Failed to re-sync Transmission settings after torrent add: %v", syncErr)
-				}
-			}()
-			
 			return
 		}
 		
@@ -1098,6 +1460,15 @@ func (add *Addon) syncTransmissionSettings() error {
 		log.Debugf("Transmission sync skipped: ENABLE_DOWNLOADS not set to true")
 		return nil
 	}
+	
+	// Check if we've already synced recently (within last hour)
+	add.transmissionSyncMutex.RLock()
+	if add.transmissionSynced && time.Since(add.lastTransmissionSync) < time.Hour {
+		add.transmissionSyncMutex.RUnlock()
+		log.Debugf("Transmission sync skipped: Settings were synced %v ago", time.Since(add.lastTransmissionSync))
+		return nil
+	}
+	add.transmissionSyncMutex.RUnlock()
 
 	transmissionURL := os.Getenv("TRANSMISSION_URL")
 	if transmissionURL == "" {
@@ -1214,7 +1585,23 @@ func (add *Addon) syncTransmissionSettings() error {
 	}
 
 	log.Infof("Transmission sync: Successfully applied settings: %v", settings)
+	
+	// Mark as successfully synced
+	add.transmissionSyncMutex.Lock()
+	add.transmissionSynced = true
+	add.lastTransmissionSync = time.Now()
+	add.transmissionSyncMutex.Unlock()
+	
 	return nil
+}
+
+// forceSyncTransmissionSettings forces a sync regardless of last sync time
+func (add *Addon) forceSyncTransmissionSettings() error {
+	add.transmissionSyncMutex.Lock()
+	add.transmissionSynced = false // Reset sync state to force sync
+	add.transmissionSyncMutex.Unlock()
+	
+	return add.syncTransmissionSettings()
 }
 
 // startTransmissionSettingsSync continuously attempts to sync Transmission settings until successful
@@ -1649,5 +2036,544 @@ func formatStreamTitle(titleInfo *titleparser.MetaInfo, fileSize uint64, seeders
 	}
 	
 	return strings.Join(lines, "\n")
+}
+
+// getCacheKey generates a unique cache key for content
+func (add *Addon) getCacheKey(contentType, contentID string, userData *UserData) string {
+	// For unfiltered results, we want maximum cache reuse
+	// Only include settings that affect the search itself, not filtering
+	searchSettings := fmt.Sprintf("%s-%s", 
+		userData.ProwlarrTags,     // Affects which indexers are used
+		userData.SearchTimeout)   // Affects search duration
+	
+	// Create hash of search settings for shorter keys
+	hasher := sha1.New()
+	hasher.Write([]byte(searchSettings))
+	settingsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:8] // Use first 8 chars
+	
+	key := fmt.Sprintf("unfiltered_%s_%s_%s", contentType, contentID, settingsHash)
+	return key
+}
+
+// Enhanced cache key generation for different cache types
+func (add *Addon) getGlobalCacheKey(contentType, contentID string) string {
+	// Global cache key that all users can share (no user-specific data)
+	return fmt.Sprintf("global_%s_%s", contentType, contentID)
+}
+
+func (add *Addon) getUserSpecificCacheKey(contentType, contentID string, userData *UserData) string {
+	// User-specific cache including all filtering preferences
+	prefs := fmt.Sprintf("%s-%s-%s-%s-%s-%s-%s-%s", 
+		userData.MinResolution, userData.MaxResolution, 
+		userData.MinSize, userData.MaxSize, 
+		userData.MinSeeders, userData.ExcludedQualities,
+		userData.ProwlarrTags, userData.SearchTimeout)
+	
+	hasher := sha1.New()
+	hasher.Write([]byte(prefs))
+	prefsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:12] // Use first 12 chars
+	
+	return fmt.Sprintf("user_%s_%s_%s", contentType, contentID, prefsHash)
+}
+
+// cacheUnfilteredResults stores unfiltered results in cache
+func (add *Addon) cacheUnfilteredResults(key string, records []*streamRecord) {
+	if len(records) == 0 {
+		return
+	}
+	
+	cached := cachedResults{
+		Records:   records,
+		Timestamp: time.Now().Unix(),
+	}
+	
+	data, err := json.Marshal(cached)
+	if err != nil {
+		log.Errorf("Failed to marshal cached results: %v", err)
+		return
+	}
+	
+	err = add.primaryCache.Set([]byte(key), data, unfilteredCacheExpiry)
+	if err != nil {
+		log.Errorf("Failed to cache unfiltered results: %v", err)
+	} else {
+		log.Infof("Cached %d unfiltered results for key: %s", len(records), key)
+	}
+}
+
+// getCachedUnfilteredResults retrieves cached unfiltered results
+func (add *Addon) getCachedUnfilteredResults(key string) []*streamRecord {
+	data, err := add.primaryCache.Get([]byte(key))
+	if err != nil {
+		return nil
+	}
+	
+	var cached cachedResults
+	err = json.Unmarshal(data, &cached)
+	if err != nil {
+		log.Errorf("Failed to unmarshal cached results: %v", err)
+		return nil
+	}
+	
+	// Check if cache is still valid (within 1 hour)
+	if time.Now().Unix()-cached.Timestamp > unfilteredCacheExpiry {
+		log.Infof("Cached results expired for key: %s", key)
+		return nil
+	}
+	
+	log.Infof("Retrieved %d cached unfiltered results for key: %s", len(cached.Records), key)
+	return cached.Records
+}
+
+// CineMeta caching methods
+func (add *Addon) getCachedCineMeta(contentType, contentID string) *model.MetaInfo {
+	cacheKey := fmt.Sprintf("cinemeta_%s_%s", contentType, contentID)
+	data, err := add.metadataCache.Get([]byte(cacheKey))
+	if err != nil {
+		return nil
+	}
+	
+	var metaInfo model.MetaInfo
+	err = json.Unmarshal(data, &metaInfo)
+	if err != nil {
+		log.Errorf("Failed to unmarshal cached CineMeta data: %v", err)
+		return nil
+	}
+	
+	log.Debugf("Retrieved cached CineMeta data for %s:%s", contentType, contentID)
+	return &metaInfo
+}
+
+func (add *Addon) cacheCineMeta(contentType, contentID string, metaInfo *model.MetaInfo) {
+	if metaInfo == nil {
+		return
+	}
+	
+	cacheKey := fmt.Sprintf("cinemeta_%s_%s", contentType, contentID)
+	data, err := json.Marshal(metaInfo)
+	if err != nil {
+		log.Errorf("Failed to marshal CineMeta data: %v", err)
+		return
+	}
+	
+	err = add.metadataCache.Set([]byte(cacheKey), data, cinemetaCacheExpiry)
+	if err != nil {
+		log.Errorf("Failed to cache CineMeta data: %v", err)
+	} else {
+		log.Debugf("Cached CineMeta data for %s:%s", contentType, contentID)
+	}
+}
+
+// Prowlarr indexer caching methods
+func (add *Addon) getCachedIndexers() []*prowlarr.Indexer {
+	cacheKey := "prowlarr_indexers"
+	data, err := add.metadataCache.Get([]byte(cacheKey))
+	if err != nil {
+		return nil
+	}
+	
+	var cached cachedIndexers
+	err = json.Unmarshal(data, &cached)
+	if err != nil {
+		log.Errorf("Failed to unmarshal cached indexers: %v", err)
+		return nil
+	}
+	
+	// Check if cache is still valid (within 5 minutes)
+	if time.Now().Unix()-cached.Timestamp > indexerCacheExpiry {
+		log.Infof("Cached indexers expired")
+		return nil
+	}
+	
+	log.Infof("Retrieved %d cached indexers with signature %s", len(cached.Indexers), cached.Signature)
+	return cached.Indexers
+}
+
+func (add *Addon) cacheIndexers(indexers []*prowlarr.Indexer) {
+	if len(indexers) == 0 {
+		return
+	}
+	
+	signature := generateIndexerSignature(indexers)
+	cached := cachedIndexers{
+		Indexers:  indexers,
+		Signature: signature,
+		Timestamp: time.Now().Unix(),
+	}
+	
+	cacheKey := "prowlarr_indexers"
+	data, err := json.Marshal(cached)
+	if err != nil {
+		log.Errorf("Failed to marshal indexers: %v", err)
+		return
+	}
+	
+	err = add.metadataCache.Set([]byte(cacheKey), data, indexerCacheExpiry)
+	if err != nil {
+		log.Errorf("Failed to cache indexers: %v", err)
+	} else {
+		log.Infof("Cached %d indexers with signature %s", len(indexers), signature)
+	}
+}
+
+// Prowlarr tags caching methods
+func (add *Addon) getCachedTags() []*prowlarr.Tag {
+	cacheKey := "prowlarr_tags"
+	data, err := add.metadataCache.Get([]byte(cacheKey))
+	if err != nil {
+		return nil
+	}
+	
+	var tags []*prowlarr.Tag
+	err = json.Unmarshal(data, &tags)
+	if err != nil {
+		log.Errorf("Failed to unmarshal cached tags: %v", err)
+		return nil
+	}
+	
+	log.Infof("Retrieved %d cached tags", len(tags))
+	return tags
+}
+
+func (add *Addon) cacheTags(tags []*prowlarr.Tag) {
+	if len(tags) == 0 {
+		return
+	}
+	
+	cacheKey := "prowlarr_tags"
+	data, err := json.Marshal(tags)
+	if err != nil {
+		log.Errorf("Failed to marshal tags: %v", err)
+		return
+	}
+	
+	err = add.metadataCache.Set([]byte(cacheKey), data, indexerCacheExpiry)
+	if err != nil {
+		log.Errorf("Failed to cache tags: %v", err)
+	} else {
+		log.Infof("Cached %d tags", len(tags))
+	}
+}
+
+// Cache clearing methods
+func (add *Addon) clearIndexerCache() {
+	cacheKey := "prowlarr_indexers"
+	add.metadataCache.Del([]byte(cacheKey))
+	log.Infof("Cleared indexers cache")
+}
+
+func (add *Addon) clearTagsCache() {
+	cacheKey := "prowlarr_tags"
+	add.metadataCache.Del([]byte(cacheKey))
+	log.Infof("Cleared tags cache")
+}
+
+func (add *Addon) clearMetadataCache() {
+	// Clear all CineMeta entries (they start with "cinemeta_")
+	// Note: freecache doesn't have a way to iterate and clear by prefix
+	// So we'll just clear the entire metadata cache
+	add.metadataCache = freecache.NewCache(metadataCacheSize)
+	log.Infof("Cleared entire metadata cache")
+}
+
+// Cache warming methods
+func (add *Addon) warmCache() {
+	if add.prowlarrClient == nil {
+		log.Info("Cache warming: Prowlarr client not available, skipping cache warming")
+		return
+	}
+	
+	log.Info("Cache warming: Starting background cache warming process")
+	go add.warmProwlarrCache()
+	go add.warmTraktCache()
+}
+
+func (add *Addon) warmProwlarrCache() {
+	// Warm indexers cache
+	log.Info("Cache warming: Loading indexers...")
+	indexers, err := add.prowlarrClient.GetAllIndexers()
+	if err != nil {
+		log.Errorf("Cache warming: Failed to load indexers: %v", err)
+	} else {
+		add.cacheIndexers(indexers)
+		log.Infof("Cache warming: Successfully cached %d indexers", len(indexers))
+	}
+	
+	// Warm tags cache
+	log.Info("Cache warming: Loading tags...")
+	tags, err := add.prowlarrClient.GetAllTags()
+	if err != nil {
+		log.Errorf("Cache warming: Failed to load tags: %v", err)
+	} else {
+		add.cacheTags(tags)
+		log.Infof("Cache warming: Successfully cached %d tags", len(tags))
+	}
+	
+	log.Info("Cache warming: Background cache warming completed")
+}
+
+func (add *Addon) warmTraktCache() {
+	log.Info("Cache warming: Starting Trakt cache warming")
+	
+	// Warm trending movies cache
+	log.Info("Cache warming: Loading trending movies...")
+	_, err := add.traktCache.GetTrendingMovies(50)
+	if err != nil {
+		log.Errorf("Cache warming: Failed to load trending movies: %v", err)
+	}
+	
+	// Warm popular movies cache
+	log.Info("Cache warming: Loading popular movies...")
+	_, err = add.traktCache.GetPopularMovies(50)
+	if err != nil {
+		log.Errorf("Cache warming: Failed to load popular movies: %v", err)
+	}
+	
+	// Warm trending shows cache
+	log.Info("Cache warming: Loading trending shows...")
+	_, err = add.traktCache.GetTrendingShows(50)
+	if err != nil {
+		log.Errorf("Cache warming: Failed to load trending shows: %v", err)
+	}
+	
+	// Warm popular shows cache
+	log.Info("Cache warming: Loading popular shows...")
+	_, err = add.traktCache.GetPopularShows(50)
+	if err != nil {
+		log.Errorf("Cache warming: Failed to load popular shows: %v", err)
+	}
+	
+	log.Info("Cache warming: Trakt cache warming completed")
+}
+
+// startNightlyPreCaching starts nightly pre-caching of popular content
+func (add *Addon) startNightlyPreCaching() {
+	if add.prowlarrClient == nil {
+		log.Info("Trakt pre-caching: Prowlarr client not available, skipping pre-caching")
+		return
+	}
+	
+	log.Info("Trakt pre-caching: Starting nightly pre-caching scheduler")
+	
+	// Calculate time until next 2 AM
+	now := time.Now()
+	next2AM := time.Date(now.Year(), now.Month(), now.Day()+1, 2, 0, 0, 0, now.Location())
+	if now.Hour() < 2 {
+		// If it's before 2 AM today, schedule for today
+		next2AM = time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
+	}
+	
+	durationUntil2AM := time.Until(next2AM)
+	log.Infof("Trakt pre-caching: Next pre-caching scheduled for %v (in %v)", next2AM.Format("2006-01-02 15:04:05"), durationUntil2AM)
+	
+	// Wait until 2 AM, then run nightly
+	time.AfterFunc(durationUntil2AM, func() {
+		add.runNightlyPreCaching()
+		
+		// Set up daily ticker for 2 AM
+		ticker := time.NewTicker(24 * time.Hour)
+		go func() {
+			for range ticker.C {
+				add.runNightlyPreCaching()
+			}
+		}()
+	})
+}
+
+func (add *Addon) runNightlyPreCaching() {
+	log.Info("Trakt pre-caching: Starting nightly pre-caching run")
+	startTime := time.Now()
+	
+	// Pre-cache popular movies first (most stable content)
+	add.preCachePopularMovies()
+	
+	// Pre-cache trending movies (more dynamic)
+	add.preCacheTrendingMovies()
+	
+	duration := time.Since(startTime)
+	log.Infof("Trakt pre-caching: Nightly pre-caching completed in %v", duration)
+}
+
+func (add *Addon) preCachePopularMovies() {
+	log.Info("Trakt pre-caching: Pre-caching popular movies...")
+	
+	movies, err := add.traktCache.GetPopularMovies(20) // Top 20 popular movies
+	if err != nil {
+		log.Errorf("Trakt pre-caching: Failed to get popular movies: %v", err)
+		return
+	}
+	
+	count := 0
+	for _, movie := range movies {
+		if movie.IDs.IMDB != "" {
+			success := add.preCacheMovieContent(movie.IDs.IMDB, movie.Title)
+			if success {
+				count++
+			}
+			// Small delay to avoid overwhelming Prowlarr
+			time.Sleep(2 * time.Second)
+		}
+	}
+	
+	log.Infof("Trakt pre-caching: Successfully pre-cached %d popular movies", count)
+}
+
+func (add *Addon) preCacheTrendingMovies() {
+	log.Info("Trakt pre-caching: Pre-caching trending movies...")
+	
+	movies, err := add.traktCache.GetTrendingMovies(10) // Top 10 trending movies
+	if err != nil {
+		log.Errorf("Trakt pre-caching: Failed to get trending movies: %v", err)
+		return
+	}
+	
+	count := 0
+	for _, movie := range movies {
+		if movie.IDs.IMDB != "" {
+			success := add.preCacheMovieContent(movie.IDs.IMDB, movie.Title)
+			if success {
+				count++
+			}
+			// Small delay to avoid overwhelming Prowlarr
+			time.Sleep(2 * time.Second)
+		}
+	}
+	
+	log.Infof("Trakt pre-caching: Successfully pre-cached %d trending movies", count)
+}
+
+func (add *Addon) preCacheMovieContent(imdbID, title string) bool {
+	if add.prowlarrClient == nil {
+		return false
+	}
+	
+	log.Infof("Trakt pre-caching: Pre-caching torrents for %s (%s)", title, imdbID)
+	
+	// Create a dummy user data with default settings for pre-caching
+	userData := NewUserDataWithDefaults()
+	if add.prowlarrTags != "" {
+		userData.ProwlarrTags = add.prowlarrTags
+	}
+	
+	// Create cache key for this content
+	cacheKey := add.getCacheKey("movie", imdbID, userData)
+	
+	// Check if already cached
+	if cached := add.getCachedUnfilteredResults(cacheKey); cached != nil {
+		log.Debugf("Trakt pre-caching: %s already cached, skipping", title)
+		return true
+	}
+	
+	// Parse user tags for Prowlarr search
+	var requestedTags []int
+	if userData.ProwlarrTags != "" {
+		tagStrings := strings.Split(userData.ProwlarrTags, ",")
+		for _, tagStr := range tagStrings {
+			tagStr = strings.TrimSpace(tagStr)
+			if tagStr == "" {
+				continue
+			}
+			
+			// Try to parse as number first
+			if tagID, err := strconv.Atoi(tagStr); err == nil {
+				requestedTags = append(requestedTags, tagID)
+			} else {
+				// Resolve tag name to ID
+				allTags, err := add.prowlarrClient.GetAllTags()
+				if err == nil {
+					for _, tag := range allTags {
+						if strings.EqualFold(tag.Label, tagStr) {
+							requestedTags = append(requestedTags, tag.ID)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	
+	// Search for torrents using Prowlarr
+	torrents, err := add.prowlarrClient.SearchMoviesByTags(title, requestedTags)
+	if err != nil {
+		log.Warnf("Trakt pre-caching: Failed to search torrents for %s: %v", title, err)
+		return false
+	}
+	
+	if len(torrents) == 0 {
+		log.Debugf("Trakt pre-caching: No torrents found for %s", title)
+		return false
+	}
+	
+	// Convert to stream records for caching (properly structured)
+	var records []*streamRecord
+	for _, torrent := range torrents {
+		record := &streamRecord{
+			ContentType: ContentTypeMovie,
+			ID:          imdbID,
+			MetaInfo: &model.MetaInfo{
+				Name:     title,
+				FromYear: 2000, // Placeholder
+				ToYear:   2030, // Placeholder
+			},
+			Torrent:  torrent,
+			Prowlarr: add.prowlarrClient, // Important: add Prowlarr client
+			UserData: userData,
+		}
+		records = append(records, record)
+	}
+	
+	// Cache the results
+	add.cacheUnfilteredResults(cacheKey, records)
+	
+	log.Infof("Trakt pre-caching: Cached %d torrents for %s", len(torrents), title)
+	return true
+}
+
+// startCacheCleanup starts periodic cache cleanup service
+func (add *Addon) startCacheCleanup() {
+	log.Info("Cache cleanup: Starting periodic cache cleanup service")
+	
+	// Clean up immediately on startup
+	go func() {
+		time.Sleep(30 * time.Second) // Wait for startup to complete
+		add.cleanupCaches()
+	}()
+	
+	// Set up daily cleanup at 3 AM (after pre-caching)
+	ticker := time.NewTicker(24 * time.Hour)
+	go func() {
+		for range ticker.C {
+			add.cleanupCaches()
+		}
+	}()
+}
+
+func (add *Addon) cleanupCaches() {
+	log.Info("Cache cleanup: Starting cache cleanup")
+	
+	// Clean expired files from persistent cache
+	err := add.primaryCache.CleanExpiredFiles()
+	if err != nil {
+		log.Errorf("Cache cleanup: Failed to clean primary cache: %v", err)
+	}
+	
+	log.Info("Cache cleanup: Cache cleanup completed")
+}
+
+// Cache statistics and monitoring
+type CacheStats struct {
+	PrimaryCacheStats  map[string]interface{} `json:"primary_cache_stats"`
+	MetadataCacheSize  int64                  `json:"metadata_cache_size"`
+	MetadataCacheCount int64                  `json:"metadata_cache_count"`
+	TraktCacheStats    map[string]interface{} `json:"trakt_cache_stats"`
+}
+
+func (add *Addon) getCacheStats() *CacheStats {
+	return &CacheStats{
+		PrimaryCacheStats:  add.primaryCache.GetStats(),
+		MetadataCacheSize:  int64(add.metadataCache.EntryCount()),
+		MetadataCacheCount: int64(add.metadataCache.EntryCount()),
+		TraktCacheStats:    add.traktCache.GetCacheStats(),
+	}
 }
 

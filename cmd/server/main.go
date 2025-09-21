@@ -21,6 +21,7 @@ type config struct {
 	ProwlarrURL    string `env:"PROWLARR_URL"`
 	ProwlarrAPIKey string `env:"PROWLARR_API_KEY"`
 	ProwlarrTags   string `env:"PROWLARR_TAGS"`
+	TraktAPIKey    string `env:"TRAKT_API_KEY"`
 }
 
 var (
@@ -69,6 +70,11 @@ func main() {
 		opts = append(opts, addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, cfg.ProwlarrTags))
 	}
 	
+	// Add Trakt API key if provided
+	if cfg.TraktAPIKey != "" {
+		opts = append(opts, addon.WithTraktAPIKey(cfg.TraktAPIKey))
+	}
+	
 	
 	add := addon.New(opts...)
 
@@ -84,6 +90,10 @@ func main() {
 	app.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 	app.Get("/configure", static.HandleConfigure)
 	app.Get("/:userData/configure", static.HandleConfigure)
+	app.Get("/cache-stats", add.HandleCacheStats)
+	app.Post("/cache-refresh", add.HandleCacheRefresh)
+	app.Get("/trakt/trending", add.HandleTraktTrending)
+	app.Get("/trakt/debug", add.HandleTraktDebug)
 
 	// Check if SSL is enabled
 	sslEnabled := os.Getenv("SSL_ENABLED") == "true"

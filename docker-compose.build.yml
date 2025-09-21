@@ -5,6 +5,7 @@ services:
       - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
       - PROWLARR_TAGS=${PROWLARR_TAGS}
+      - TRAKT_API_KEY=${TRAKT_API_KEY:-7d7c2d36da08ff0e1a4e04aca8cc4c3b72bea00e3977ac3a2c0d29dc1e85746c}
       - PRODUCTION=true
       - ENABLE_DOWNLOADS=${ENABLE_DOWNLOADS:-true}
       - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-2.0}
@@ -20,6 +21,8 @@ services:
       - 443:7443    # HTTPS for Stremio (when SSL enabled)
     depends_on:
       - prowlarr
+    volumes:
+      - streamx-cache:/cache
     networks:
       - streamx
     restart: unless-stopped
@@ -44,3 +47,4 @@ networks:
 
 volumes:
   prowlarr-config:
+  streamx-cache:
