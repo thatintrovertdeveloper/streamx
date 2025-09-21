@@ -1,8 +1,8 @@
 FROM golang:1.22-alpine AS build
 WORKDIR /src
 
-# Install wget for downloading certificates
-RUN apk add --no-cache wget
+# Install build dependencies for SQLite (requires CGO)
+RUN apk add --no-cache wget gcc musl-dev
 
 COPY go.* .
 RUN go mod download
@@ -11,6 +11,10 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY VERSION.txt .
+
+# Update dependencies and build with CGO enabled for SQLite
+RUN go mod tidy
+ENV CGO_ENABLED=1
 RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" /src/cmd/server/main.go
 
 FROM alpine

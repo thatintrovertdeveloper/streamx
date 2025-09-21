@@ -94,6 +94,8 @@ func main() {
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
 	app.Get("/trakt/trending", add.HandleTraktTrending)
 	app.Get("/trakt/debug", add.HandleTraktDebug)
+	app.Get("/database/debug", add.HandleDatabaseDebug)
+	app.Post("/cache/cleanup", add.HandleManualCleanup)
 
 	// Check if SSL is enabled
 	sslEnabled := os.Getenv("SSL_ENABLED") == "true"

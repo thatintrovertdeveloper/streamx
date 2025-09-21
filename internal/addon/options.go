@@ -1,6 +1,7 @@
 package addon
 
 import (
+	"github.com/dbytex91/streamx/internal/database"
 	"github.com/dbytex91/streamx/internal/prowlarr"
 	"github.com/dbytex91/streamx/internal/trakt"
 )
@@ -36,9 +37,11 @@ func WithVersion(version string) Option {
 
 func WithTraktAPIKey(clientID string) Option {
 	return func(a *Addon) {
-		// Recreate Trakt cache with Client ID
+		// Set Trakt client with Client ID
 		if clientID != "" {
-			a.traktCache = trakt.NewCache(traktCacheSize, clientID)
+			a.traktClient = trakt.New(clientID)
+			// Update the SQLite-backed Trakt cache with the new client ID
+			a.traktCache = database.NewTraktCache(a.database, clientID)
 		}
 	}
 }

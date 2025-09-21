@@ -17,7 +17,7 @@ services:
       - TRANSMISSION_USER=${TRANSMISSION_USER:-admin}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-admin}
     volumes:
-      - streamx-cache:/cache                # Persistent cache storage (v3.0.0)
+      - ./streamx-cache:/cache                # Persistent cache storage (v3.0.0)
     ports:
       - 7000:7000   # HTTP for configuration
       - 443:7443    # HTTPS for Stremio (when SSL enabled)
