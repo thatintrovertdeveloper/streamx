@@ -98,6 +98,7 @@ func main() {
 	app.Get("/database/debug", add.HandleDatabaseDebug)
 	app.Post("/cache/cleanup", add.HandleManualCleanup)
 	app.Post("/cache/precache", add.HandleManualPreCache)
+	app.Post("/cache/optimize", add.HandleManualCacheOptimization)
 
 	// Check if SSL is enabled
 	sslEnabled := os.Getenv("SSL_ENABLED") == "true"
@@ -136,6 +137,7 @@ func main() {
 			httpsApp.Get("/database/debug", add.HandleDatabaseDebug)
 			httpsApp.Post("/cache/cleanup", add.HandleManualCleanup)
 			httpsApp.Post("/cache/precache", add.HandleManualPreCache)
+			httpsApp.Post("/cache/optimize", add.HandleManualCacheOptimization)
 			
 			// SSL certificate paths
 			certFile := "/etc/ssl/local-ip-co/server.pem"

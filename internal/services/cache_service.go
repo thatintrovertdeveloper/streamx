@@ -234,11 +234,15 @@ func (cs *CacheService) CacheIndexers(indexers []*prowlarr.Indexer) {
 		return
 	}
 	
-	err = cs.database.SetMetadata(cacheKey, "indexers", data)
-	if err != nil {
-		log.Errorf("Failed to cache indexers: %v", err)
+	if cs.database != nil {
+		err = cs.database.SetMetadata(cacheKey, "indexers", data)
+		if err != nil {
+			log.Errorf("Failed to cache indexers: %v", err)
+		} else {
+			log.Infof("Cached %d indexers with signature %s", len(indexers), signature)
+		}
 	} else {
-		log.Infof("Cached %d indexers with signature %s", len(indexers), signature)
+		log.Warn("Database not available, skipping indexer caching")
 	}
 }
 
@@ -277,11 +281,15 @@ func (cs *CacheService) CacheTags(tags []*prowlarr.Tag) {
 		return
 	}
 	
-	err = cs.database.SetMetadata(cacheKey, "tags", data)
-	if err != nil {
-		log.Errorf("Failed to cache tags: %v", err)
+	if cs.database != nil {
+		err = cs.database.SetMetadata(cacheKey, "tags", data)
+		if err != nil {
+			log.Errorf("Failed to cache tags: %v", err)
+		} else {
+			log.Infof("Cached %d tags", len(tags))
+		}
 	} else {
-		log.Infof("Cached %d tags", len(tags))
+		log.Warn("Database not available, skipping tags caching")
 	}
 }
 

@@ -22,7 +22,7 @@ services:
     depends_on:
       - prowlarr
     volumes:
-      - streamx-cache:/cache
+      - ./streamx-cache:/cache
     networks:
       - streamx
     restart: unless-stopped

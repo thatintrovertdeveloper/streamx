@@ -465,6 +465,11 @@ func (d *Database) GetMetadataStats() (map[string]interface{}, error) {
 	return stats, nil
 }
 
+// Query executes a query and returns the rows
+func (d *Database) Query(query string, args ...interface{}) (*sql.Rows, error) {
+	return d.db.Query(query, args...)
+}
+
 // Health check
 func (d *Database) HealthCheck() error {
 	return d.db.Ping()

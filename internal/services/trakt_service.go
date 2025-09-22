@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,19 +19,21 @@ import (
 
 // TraktService handles all Trakt-related functionality
 type TraktService struct {
-	traktClient    *trakt.Trakt
-	traktCache     *database.TraktCache
-	database       *database.Database
-	prowlarrClient *prowlarr.Prowlarr
+	traktClient             *trakt.Trakt
+	traktCache              *database.TraktCache
+	database                *database.Database
+	prowlarrClient          *prowlarr.Prowlarr
+	cacheOptimizationService *CacheOptimizationService
 }
 
 // NewTraktService creates a new Trakt service instance
-func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, database *database.Database, prowlarrClient *prowlarr.Prowlarr) *TraktService {
+func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, database *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheOptimizationService *CacheOptimizationService) *TraktService {
 	return &TraktService{
-		traktClient:    traktClient,
-		traktCache:     traktCache,
-		database:       database,
-		prowlarrClient: prowlarrClient,
+		traktClient:             traktClient,
+		traktCache:              traktCache,
+		database:                database,
+		prowlarrClient:          prowlarrClient,
+		cacheOptimizationService: cacheOptimizationService,
 	}
 }
 
@@ -423,8 +426,15 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 	// Cache the results using a cache key
 	cacheKey := fmt.Sprintf("precache_movie_%s", imdbID)
 	
+	// Serialize torrent records for caching
+	torrentData, err := json.Marshal(records)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to serialize torrents for %s: %v", title, err)
+		return false
+	}
+	
 	// Store in database for caching
-	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, "movie", []byte(fmt.Sprintf("%d torrents", len(torrents))))
+	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, "movie", torrentData)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to cache torrents for %s: %v", title, err)
 		return false
@@ -488,11 +498,38 @@ func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
 		return false
 	}
 	
+	// Convert to stream records for caching (properly structured)
+	var records []*StreamRecord
+	for _, torrent := range torrents {
+		// Parse torrent title to get metadata
+		titleInfo := titleparser.Parse(torrent.Title)
+		
+		record := &StreamRecord{
+			ContentType: "series",
+			ID:          imdbID,
+			MetaInfo: &model.MetaInfo{
+				Name:     title,
+				FromYear: 2000, // Placeholder
+				ToYear:   2030, // Placeholder
+			},
+			Torrent:  torrent,
+			TitleInfo: titleInfo,
+		}
+		records = append(records, record)
+	}
+	
 	// Cache the results using a cache key
 	cacheKey := fmt.Sprintf("precache_series_%s", imdbID)
 	
+	// Serialize torrent records for caching
+	torrentData, err := json.Marshal(records)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to serialize torrents for %s: %v", title, err)
+		return false
+	}
+	
 	// Store in database for caching
-	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", []byte(fmt.Sprintf("%d torrents", len(torrents))))
+	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", torrentData)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to cache torrents for %s: %v", title, err)
 		return false
@@ -683,11 +720,38 @@ func (ts *TraktService) preCacheShowSeason(imdbID, title string, season int) boo
 		return false
 	}
 	
+	// Convert to stream records for caching (properly structured)
+	var records []*StreamRecord
+	for _, torrent := range torrents {
+		// Parse torrent title to get metadata
+		titleInfo := titleparser.Parse(torrent.Title)
+		
+		record := &StreamRecord{
+			ContentType: "series",
+			ID:          imdbID,
+			MetaInfo: &model.MetaInfo{
+				Name:     seasonQuery,
+				FromYear: 2000, // Placeholder
+				ToYear:   2030, // Placeholder
+			},
+			Torrent:  torrent,
+			TitleInfo: titleInfo,
+		}
+		records = append(records, record)
+	}
+	
 	// Cache the results using a season-specific cache key
 	cacheKey := fmt.Sprintf("precache_series_%s_s%02d", imdbID, season)
 	
+	// Serialize torrent records for caching
+	torrentData, err := json.Marshal(records)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to serialize torrents for %s: %v", seasonQuery, err)
+		return false
+	}
+	
 	// Store in database for caching
-	err = ts.database.SetTorrentResults(cacheKey, imdbID, seasonQuery, "series", []byte(fmt.Sprintf("%d torrents", len(torrents))))
+	err = ts.database.SetTorrentResults(cacheKey, imdbID, seasonQuery, "series", torrentData)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to cache torrents for %s: %v", seasonQuery, err)
 		return false
@@ -725,6 +789,17 @@ func (ts *TraktService) RunNightlyPreCaching() {
 	
 	duration := time.Since(startTime)
 	log.Infof("Trakt Service: Nightly pre-caching completed in %v", duration)
+	
+	// Trigger cache optimization immediately after precache completes
+	if ts.cacheOptimizationService != nil {
+		log.Info("Trakt Service: Triggering cache optimization after nightly precache")
+		go func() {
+			ts.cacheOptimizationService.ManualOptimizeCache()
+			log.Info("Trakt Service: Cache optimization completed after nightly precache")
+		}()
+	} else {
+		log.Warn("Trakt Service: Cache optimization service not available")
+	}
 }
 
 // StartNightlyPreCaching starts the nightly pre-caching scheduler

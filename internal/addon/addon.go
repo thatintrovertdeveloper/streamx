@@ -54,11 +54,12 @@ type Addon struct {
 	database *database.Database // SQLite database for unified caching (metadata cache migrated ✅)
 	
 	// Services
-	transmissionService *services.TransmissionService // Transmission integration service
-	traktService        *services.TraktService        // Trakt integration service
-	metadataService     *services.MetadataService     // Metadata integration service
-	cacheService        *services.CacheService        // Cache management service
-	torrentService      *services.TorrentService      // Torrent search and processing service
+	transmissionService      *services.TransmissionService      // Transmission integration service
+	traktService             *services.TraktService             // Trakt integration service
+	metadataService          *services.MetadataService          // Metadata integration service
+	cacheService             *services.CacheService             // Cache management service
+	torrentService           *services.TorrentService           // Torrent search and processing service
+	cacheOptimizationService *services.CacheOptimizationService // Cache optimization service
 }
 
 // Getter methods for handlers
@@ -127,10 +128,10 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	
 	// Define the structure we expect from cache
 	type cachedStreamResults struct {
-		Records   []*streamRecord `json:"records"`
-		Timestamp int64           `json:"timestamp"`
-	}
-	
+	Records   []*streamRecord `json:"records"`
+	Timestamp int64           `json:"timestamp"`
+}
+
 	var cached cachedStreamResults
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
@@ -162,16 +163,8 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 		return
 	}
 	
-	// Create cache structure
-	cached := struct {
-		Records   []*streamRecord `json:"records"`
-		Timestamp int64           `json:"timestamp"`
-	}{
-		Records:   records,
-		Timestamp: time.Now().Unix(),
-	}
-	
-	data, err := json.Marshal(cached)
+	// Store raw records array (same format as precache system)
+	data, err := json.Marshal(records)
 	if err != nil {
 		log.Errorf("Failed to marshal stream records: %v", err)
 		return
@@ -220,9 +213,10 @@ func New(opts ...Option) *Addon {
 		traktCache:          database.NewTraktCache(db, ""), // SQLite-backed Trakt cache
 		database:            db,
 		traktClient:         trakt.New(""), // Will be set via options if API key provided
-		transmissionService: services.NewTransmissionService(), // Transmission integration service
-		metadataService:     services.NewMetadataService(db), // Metadata integration service
-		cacheService:        services.NewCacheService(primaryCache, db), // Cache management service
+		transmissionService:      services.NewTransmissionService(), // Transmission integration service
+		metadataService:          services.NewMetadataService(db), // Metadata integration service
+		cacheService:             services.NewCacheService(primaryCache, db), // Cache management service
+		cacheOptimizationService: services.NewCacheOptimizationService(db), // Cache optimization service
 	}
 
 	log.Infof("Addon: Applying %d configuration options", len(opts))
@@ -231,7 +225,7 @@ func New(opts ...Option) *Addon {
 	}
 
 	// Initialize services after configuration is applied
-	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient)
+	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService)
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService)
 	
 	// Set up circular dependency between cache and trakt services
@@ -516,6 +510,29 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 			"known_series": "Adjusts for known series lengths (GoT: 8, Breaking Bad: 5, etc.)",
 			"total_expected": "40-60 season-specific caches per night",
 			"scheduled": "background_execution",
+		},
+	})
+}
+
+// HandleManualCacheOptimization triggers manual cache optimization
+func (add *Addon) HandleManualCacheOptimization(c *fiber.Ctx) error {
+	log.Info("Manual cache optimization: Starting manual cache optimization via API")
+	
+	// Run optimization in background to avoid blocking the HTTP response
+	go func() {
+		add.cacheOptimizationService.ManualOptimizeCache()
+		log.Info("Manual cache optimization: Manual cache optimization completed")
+	}()
+	
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Manual cache optimization initiated",
+		"details": fiber.Map{
+			"optimization_strategy": "Keep top 5 highest quality torrents per entry",
+			"quality_scoring": "Uses existing filtering and quality scoring system",
+			"database_impact": "Reduces database size while maintaining best torrents",
+			"scheduled": "background_execution",
+			"daily_schedule": "3:00 PM daily automatic optimization",
 		},
 	})
 }
