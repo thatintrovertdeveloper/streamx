@@ -742,7 +742,12 @@ func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	// Use the Transmission service with tag filtering
 	err := ts.transmissionService.SendTorrentWithTags(magnetURL, record.Torrent.Title, indexerTags)
 	if err != nil {
-		log.Errorf("Failed to send torrent to Transmission: %v", err)
+		// Check if it's a tag filtering skip (not a real error)
+		if strings.Contains(err.Error(), "download skipped due to tag filtering") {
+			log.Infof("Skipping torrent download due to tag filtering: %s", record.Torrent.Title)
+		} else {
+			log.Errorf("Failed to send torrent to Transmission: %v", err)
+		}
 	} else {
 		log.Infof("Successfully sent torrent to Transmission: %s", record.Torrent.Title)
 	}
