@@ -103,6 +103,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
+		SetQueryParam("limit", "100").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -141,6 +142,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 		SetQueryParam("query", searchQuery).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
+		SetQueryParam("limit", "100").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -178,6 +180,7 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 		SetQueryParam("query", name).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
+		SetQueryParam("limit", "100").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -213,6 +216,7 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
+		SetQueryParam("limit", "100").  // Increase from default 50 to 100
 		SetResult(&result)
 	
 	// Add tags if specified
@@ -261,6 +265,7 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 		SetQueryParam("query", name).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
+		SetQueryParam("limit", "100").  // Increase from default 50 to 100
 		SetResult(&result)
 	
 	// Add tags if specified

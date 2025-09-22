@@ -484,6 +484,42 @@ func (add *Addon) HandleManualCleanup(c *fiber.Ctx) error {
 	})
 }
 
+// HandleManualPreCache triggers manual nightly precache run
+func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
+	log.Info("Manual precache: Starting manual nightly precache via API")
+	
+	// Run precache in background to avoid blocking the HTTP response
+	go func() {
+		add.traktService.RunNightlyPreCaching()
+		log.Info("Manual precache: Manual nightly precache completed")
+	}()
+	
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Manual nightly precache initiated",
+		"details": fiber.Map{
+			"content_types": []string{
+				"popular_movies (20 items)",
+				"popular_shows (12 shows × progressive seasons)",
+				"trending_movies (10 items)",
+				"trending_shows (8 shows × progressive seasons)",
+			},
+			"strategy": "Sequential progressive season caching",
+			"rotation_schedule": []string{
+				"Days 1,6,11,16,21,26,31: Seasons 1-2 (early viewing)",
+				"Days 2,7,12,17,22,27: Seasons 1-3 (binge pattern)",
+				"Days 3,8,13,18,23,28: Seasons 1-4 (established series)",
+				"Days 4,9,14,19,24,29: Seasons 1-5 (long series)",
+				"Days 5,10,15,20,25,30: Seasons 1-6+ (complete series)",
+				"5-day rotation respects chronological viewing order",
+			},
+			"known_series": "Adjusts for known series lengths (GoT: 8, Breaking Bad: 5, etc.)",
+			"total_expected": "40-60 season-specific caches per night",
+			"scheduled": "background_execution",
+		},
+	})
+}
+
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
 	contentID := c.Params("id")

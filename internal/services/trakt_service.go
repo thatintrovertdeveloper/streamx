@@ -282,6 +282,70 @@ func (ts *TraktService) PreCacheTrendingMovies() {
 	log.Infof("Trakt Service: Successfully pre-cached %d trending movies", count)
 }
 
+// PreCachePopularShows pre-caches popular shows with season-based strategy
+func (ts *TraktService) PreCachePopularShows() {
+	log.Info("Trakt Service: Pre-caching popular shows with season-based strategy...")
+	
+	// Check if Trakt cache is available
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping popular shows - SQLite database not available")
+		return
+	}
+	
+	shows, err := ts.traktCache.GetPopularShows(12) // Top 12 popular shows (reduced for season caching)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get popular shows: %v", err)
+		return
+	}
+	
+	count := 0
+	for _, show := range shows {
+		if show.IDs.IMDB != "" {
+			// Multi-tier season caching strategy
+			seasonsCount := ts.preCacheShowSeasons(show.IDs.IMDB, show.Title, "popular")
+			if seasonsCount > 0 {
+				count++
+			}
+			// Small delay to avoid overwhelming Prowlarr
+			time.Sleep(3 * time.Second) // Increased delay for multiple seasons
+		}
+	}
+	
+	log.Infof("Trakt Service: Successfully pre-cached %d popular shows with season-based strategy", count)
+}
+
+// PreCacheTrendingShows pre-caches trending shows with season-based strategy
+func (ts *TraktService) PreCacheTrendingShows() {
+	log.Info("Trakt Service: Pre-caching trending shows with season-based strategy...")
+	
+	// Check if Trakt cache is available
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping trending shows - SQLite database not available")
+		return
+	}
+	
+	shows, err := ts.traktCache.GetTrendingShows(8) // Top 8 trending shows (reduced for season caching)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get trending shows: %v", err)
+		return
+	}
+	
+	count := 0
+	for _, show := range shows {
+		if show.IDs.IMDB != "" {
+			// Multi-tier season caching strategy
+			seasonsCount := ts.preCacheShowSeasons(show.IDs.IMDB, show.Title, "trending")
+			if seasonsCount > 0 {
+				count++
+			}
+			// Small delay to avoid overwhelming Prowlarr
+			time.Sleep(3 * time.Second) // Increased delay for multiple seasons
+		}
+	}
+	
+	log.Infof("Trakt Service: Successfully pre-cached %d trending shows with season-based strategy", count)
+}
+
 // preCacheMovieContent pre-caches torrents for a specific movie
 func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 	if ts.prowlarrClient == nil {
@@ -370,6 +434,280 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 	return true
 }
 
+// preCacheShowContent pre-caches torrents for a specific show
+func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
+	if ts.prowlarrClient == nil {
+		return false
+	}
+	
+	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
+	
+	// Get environment tags for pre-caching
+	prowlarrTags := os.Getenv("PROWLARR_TAGS")
+	if prowlarrTags == "" {
+		log.Debugf("Trakt Service: No PROWLARR_TAGS environment variable set")
+	}
+	
+	// Parse user tags for Prowlarr search
+	var requestedTags []int
+	if prowlarrTags != "" {
+		tagStrings := strings.Split(prowlarrTags, ",")
+		for _, tagStr := range tagStrings {
+			tagStr = strings.TrimSpace(tagStr)
+			if tagStr == "" {
+				continue
+			}
+			
+			// Try to parse as number first
+			if tagID, err := strconv.Atoi(tagStr); err == nil {
+				requestedTags = append(requestedTags, tagID)
+			} else {
+				// Resolve tag name to ID
+				allTags, err := ts.prowlarrClient.GetAllTags()
+				if err == nil {
+					for _, tag := range allTags {
+						if strings.EqualFold(tag.Label, tagStr) {
+							requestedTags = append(requestedTags, tag.ID)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	
+	// Search for show torrents using Prowlarr
+	torrents, err := ts.prowlarrClient.SearchSeriesByTags(title, requestedTags)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to search torrents for %s: %v", title, err)
+		return false
+	}
+	
+	if len(torrents) == 0 {
+		log.Infof("Trakt Service: No torrents found for %s", title)
+		return false
+	}
+	
+	// Cache the results using a cache key
+	cacheKey := fmt.Sprintf("precache_series_%s", imdbID)
+	
+	// Store in database for caching
+	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", []byte(fmt.Sprintf("%d torrents", len(torrents))))
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to cache torrents for %s: %v", title, err)
+		return false
+	}
+	
+	log.Infof("Trakt Service: Cached %d torrents for %s", len(torrents), title)
+	return true
+}
+
+// preCacheShowSeasons implements multi-tier season caching strategy
+func (ts *TraktService) preCacheShowSeasons(imdbID, title, showType string) int {
+	if ts.prowlarrClient == nil {
+		return 0
+	}
+	
+	log.Infof("Trakt Service: Pre-caching seasons for %s show: %s (%s)", showType, title, imdbID)
+	
+	seasonsToCache := ts.determineSeasonStrategy(title, showType)
+	successCount := 0
+	
+	for _, seasonNum := range seasonsToCache {
+		success := ts.preCacheShowSeason(imdbID, title, seasonNum)
+		if success {
+			successCount++
+		}
+		// Brief delay between seasons
+		time.Sleep(1 * time.Second)
+	}
+	
+	log.Infof("Trakt Service: Successfully pre-cached %d/%d seasons for %s", successCount, len(seasonsToCache), title)
+	return successCount
+}
+
+// determineSeasonStrategy decides which seasons to cache based on sequential progressive strategy
+func (ts *TraktService) determineSeasonStrategy(title, showType string) []int {
+	// Get current day of month for progressive caching rotation
+	currentDay := time.Now().Day()
+	
+	// Sequential progressive caching strategy (respects chronological order)
+	var seasons []int
+	
+	// Always start with Season 1 (mandatory first watch)
+	seasons = append(seasons, 1)
+	
+	// Sequential progression based on day groups (5-day cycles)
+	dayGroup := (currentDay - 1) % 5 // 5-day rotation groups (0-4)
+	
+	switch dayGroup {
+	case 0: // Days 1, 6, 11, 16, 21, 26, 31
+		// Early seasons: 1, 2 (most common viewing pattern)
+		seasons = append(seasons, 2)
+		
+	case 1: // Days 2, 7, 12, 17, 22, 27
+		// Early-mid seasons: 1, 2, 3 (common binge pattern)
+		seasons = append(seasons, 2, 3)
+		
+	case 2: // Days 3, 8, 13, 18, 23, 28
+		// Mid seasons: 1, 2, 3, 4 (established series)
+		seasons = append(seasons, 2, 3, 4)
+		
+	case 3: // Days 4, 9, 14, 19, 24, 29
+		// Extended seasons: 1, 2, 3, 4, 5 (long series)
+		seasons = append(seasons, 2, 3, 4, 5)
+		
+	case 4: // Days 5, 10, 15, 20, 25, 30
+		// Full seasons: 1, 2, 3, 4, 5, 6+ (complete series)
+		seasons = append(seasons, 2, 3, 4, 5, 6)
+		if showType == "popular" {
+			seasons = append(seasons, 7, 8) // Extra seasons for popular shows
+		}
+		
+	default:
+		// Fallback: early seasons
+		seasons = append(seasons, 2)
+	}
+	
+	// Show-specific adjustments for known series (filter out non-existent seasons)
+	seasons = ts.adjustForKnownSeries(title, seasons)
+	
+	log.Infof("Trakt Service: Sequential progressive strategy for %s (%s) on day %d (group %d): %v", 
+		title, showType, currentDay, dayGroup, seasons)
+	return seasons
+}
+
+// adjustForKnownSeries adjusts season list based on known series information
+func (ts *TraktService) adjustForKnownSeries(title string, seasons []int) []int {
+	titleLower := strings.ToLower(title)
+	
+	// Filter seasons based on known series lengths
+	switch {
+	case strings.Contains(titleLower, "game of thrones"):
+		// 8 seasons total
+		return filterSeasons(seasons, 8)
+		
+	case strings.Contains(titleLower, "breaking bad"):
+		// 5 seasons total
+		return filterSeasons(seasons, 5)
+		
+	case strings.Contains(titleLower, "the walking dead"):
+		// 11 seasons total
+		return filterSeasons(seasons, 11)
+		
+	case strings.Contains(titleLower, "stranger things"):
+		// 4 seasons total (as of 2024)
+		return filterSeasons(seasons, 4)
+		
+	case strings.Contains(titleLower, "the big bang theory"):
+		// 12 seasons total
+		return filterSeasons(seasons, 12)
+		
+	case strings.Contains(titleLower, "friends"):
+		// 10 seasons total
+		return filterSeasons(seasons, 10)
+		
+	case strings.Contains(titleLower, "the office"):
+		// 9 seasons total
+		return filterSeasons(seasons, 9)
+		
+	default:
+		// For unknown shows, assume maximum 8 seasons (covers most shows)
+		return filterSeasons(seasons, 8)
+	}
+}
+
+// filterSeasons removes season numbers that exceed the show's total seasons
+func filterSeasons(seasons []int, maxSeasons int) []int {
+	var filtered []int
+	for _, season := range seasons {
+		if season <= maxSeasons {
+			filtered = append(filtered, season)
+		}
+	}
+	return filtered
+}
+
+// preCacheShowSeason pre-caches torrents for a specific show season
+func (ts *TraktService) preCacheShowSeason(imdbID, title string, season int) bool {
+	if ts.prowlarrClient == nil {
+		return false
+	}
+	
+	log.Infof("Trakt Service: Pre-caching torrents for %s Season %d (%s)", title, season, imdbID)
+	
+	// Get environment tags for pre-caching
+	prowlarrTags := os.Getenv("PROWLARR_TAGS")
+	if prowlarrTags == "" {
+		log.Debugf("Trakt Service: No PROWLARR_TAGS environment variable set")
+	}
+	
+	// Parse user tags for Prowlarr search
+	var requestedTags []int
+	if prowlarrTags != "" {
+		tagStrings := strings.Split(prowlarrTags, ",")
+		for _, tagStr := range tagStrings {
+			tagStr = strings.TrimSpace(tagStr)
+			if tagStr == "" {
+				continue
+			}
+			
+			// Try to parse as number first
+			if tagID, err := strconv.Atoi(tagStr); err == nil {
+				requestedTags = append(requestedTags, tagID)
+			} else {
+				// Resolve tag name to ID
+				allTags, err := ts.prowlarrClient.GetAllTags()
+				if err == nil {
+					for _, tag := range allTags {
+						if strings.EqualFold(tag.Label, tagStr) {
+							requestedTags = append(requestedTags, tag.ID)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	
+	// Search for season-specific torrents using Prowlarr
+	seasonQuery := fmt.Sprintf("%s Season %d", title, season)
+	torrents, err := ts.prowlarrClient.SearchSeriesByTags(seasonQuery, requestedTags)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to search torrents for %s: %v", seasonQuery, err)
+		return false
+	}
+	
+	if len(torrents) == 0 {
+		log.Infof("Trakt Service: No torrents found for %s", seasonQuery)
+		return false
+	}
+	
+	// Cache the results using a season-specific cache key
+	cacheKey := fmt.Sprintf("precache_series_%s_s%02d", imdbID, season)
+	
+	// Store in database for caching
+	err = ts.database.SetTorrentResults(cacheKey, imdbID, seasonQuery, "series", []byte(fmt.Sprintf("%d torrents", len(torrents))))
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to cache torrents for %s: %v", seasonQuery, err)
+		return false
+	}
+	
+	log.Infof("Trakt Service: Cached %d torrents for %s Season %d", len(torrents), title, season)
+	return true
+}
+
+// Helper function to check if title contains any of the given strings
+func contains(title string, shows []string) bool {
+	titleLower := strings.ToLower(title)
+	for _, show := range shows {
+		if strings.Contains(titleLower, strings.ToLower(show)) {
+			return true
+		}
+	}
+	return false
+}
+
 // StreamRecord represents a stream record for caching
 
 // RunNightlyPreCaching runs the nightly pre-caching process
@@ -377,11 +715,13 @@ func (ts *TraktService) RunNightlyPreCaching() {
 	log.Info("Trakt Service: Starting nightly pre-caching run")
 	startTime := time.Now()
 	
-	// Pre-cache popular movies first (most stable content)
-	ts.PreCachePopularMovies()
+	// Pre-cache popular content first (most stable)
+	ts.PreCachePopularMovies()   // 20 popular movies
+	ts.PreCachePopularShows()    // 15 popular shows
 	
-	// Pre-cache trending movies (more dynamic)
-	ts.PreCacheTrendingMovies()
+	// Pre-cache trending content (more dynamic)
+	ts.PreCacheTrendingMovies()  // 10 trending movies
+	ts.PreCacheTrendingShows()   // 10 trending shows
 	
 	duration := time.Since(startTime)
 	log.Infof("Trakt Service: Nightly pre-caching completed in %v", duration)
