@@ -95,7 +95,7 @@ func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, index
 	// Check if torrent should be downloaded based on tags
 	if !ts.downloadConfig.ShouldDownload(indexerTags) {
 		log.Infof("Skipping download of %s - doesn't match download tags (indexer tags: %v)", name, indexerTags)
-		return nil
+		return fmt.Errorf("download skipped due to tag filtering")
 	}
 	
 	// Proceed with download
