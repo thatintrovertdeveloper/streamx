@@ -86,8 +86,11 @@ func NewTorrentService(database *database.Database, metadataService *MetadataSer
 	}
 }
 
+// seriesSvc is a singleton-like instance used for series matching logic
+var seriesSvc = NewSeriesService()
+
 // SourceFromContextWithUserData creates a source function for the pipeline
-func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData interface{}, prowlarrClient *prowlarr.Prowlarr, prowlarrURL, prowlarrAPIKey, prowlarrTags string) func() ([]*StreamRecord, error) {
+func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData interface{}, prowlarrClient *prowlarr.Prowlarr, prowlarrURL, prowlarrAPIKey, prowlarrTags, decodedContentID string) func() ([]*StreamRecord, error) {
 	return func() ([]*StreamRecord, error) {
 		// Cast userData to the interface we need
 		userDataInterface, ok := userData.(interface {
@@ -130,12 +133,13 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		}
 		
 		contentType := c.Params("type")
-		contentID := c.Params("id")
+		contentID := decodedContentID
 		
 		// Parse content ID for series
 		season := 0
 		episode := 0
 		searchBySeason := false
+		baseContentID := contentID // Base content ID for metadata lookup
 		
 		if contentType == "series" {
 			parts := strings.Split(contentID, ":")
@@ -146,12 +150,12 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 			if len(parts) >= 3 {
 				episode, _ = strconv.Atoi(parts[2])
 			}
-			contentID = parts[0] // Use base IMDB ID
+			baseContentID = parts[0] // Use base IMDB ID for metadata lookup
 		}
 		
 		record := &StreamRecord{
 			ContentType:    contentType,
-			ID:             contentID,
+			ID:             baseContentID, // Use base content ID for metadata service
 			Season:         season,
 			Episode:        episode,
 			BaseURL:        c.BaseURL(),
@@ -579,6 +583,26 @@ func (ts *TorrentService) ParseTorrentTitle(r *StreamRecord) (*StreamRecord, err
 	return r, nil
 }
 
+// debugStreamRecordLogs logs detailed information about a stream record for series debugging
+func (ts *TorrentService) DebugStreamRecordLogs(r *StreamRecord, note string) {
+    if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
+        log.Infof("SeriesDebug: incomplete record - %s", note)
+        return
+    }
+    log.Infof("SeriesDebug: note=%s title=%s filename=%s parsed=%d:%d parsedTitle=%s meta=%s imdb_meta=%d imdb_torrent=%d gid=%x",
+        note,
+        r.Torrent.Title,
+        r.Torrent.FileName,
+        r.TitleInfo.FromSeason,
+        r.TitleInfo.Episode,
+        r.TitleInfo.Title,
+        r.MetaInfo.Name,
+        r.MetaInfo.IMDBID,
+        r.Torrent.Imdb,
+        r.Torrent.GID,
+    )
+}
+
 // LocateMediaFile validates media file size and type
 func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, error) {
 	// Use torrent data directly for native streaming
@@ -662,11 +686,26 @@ func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{})
 			yearOK = false
 		}
 	}
+
+	// Default series season/episode flags (may be validated by SeriesService earlier)
+	seasonOK := true
+	episodeOK := true
 	
-	// Season/Episode filtering for series
-	seasonOK := r.ContentType != "series" || r.TitleInfo.FromSeason == 0 || r.TitleInfo.FromSeason == r.Season
-	episodeOK := r.ContentType != "series" || r.TitleInfo.Episode == 0 || r.Episode == 0 || r.TitleInfo.Episode == r.Episode
-	
+    // Series-specific matching delegated to SeriesService
+    if r.ContentType == "series" {
+        match, reason := seriesSvc.MatchesRequest(r)
+        // Always log series decision for troubleshooting
+        log.Infof("SeriesDecision: title=%s requested=%d:%d parsed=%d:%d imdb_torrent=%d imdb_meta=%d match=%t reason=%s",
+            r.Torrent.Title,
+            r.Season, r.Episode,
+            r.TitleInfo.FromSeason, r.TitleInfo.Episode,
+            r.Torrent.Imdb, r.MetaInfo.IMDBID,
+            match, reason,
+        )
+        if !match {
+            return false
+        }
+    }
 	// IMDB ID matching (if available)
 	imdbOK := (r.Torrent.Imdb == 0 || r.Torrent.Imdb == r.MetaInfo.IMDBID)
 	
@@ -675,16 +714,41 @@ func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{})
 	
 	torrentOK := qualityOK && sizeOK && resolutionOK && imdbOK && yearOK && seasonOK && episodeOK && seedersOK
 	
-	// Title similarity check for torrents without IMDB ID
-	if torrentOK && r.Torrent.Imdb == 0 {
-		diff := metrics.NewLevenshtein().Distance(r.TitleInfo.Title, r.MetaInfo.Name)
-		torrentOK = torrentOK && diff < maxTitleDistance
-		if !torrentOK && (diff < maxTitleDistance+3) {
-			log.Infof("Excluded %s, title: %s, diff: %d", r.Torrent.Title, r.TitleInfo.Title, diff)
-		}
-	}
+    // Title similarity check for torrents without IMDB ID
+    if torrentOK && r.Torrent.Imdb == 0 {
+        // Compute Levenshtein distance and require a token overlap as a secondary check
+        diff := metrics.NewLevenshtein().Distance(r.TitleInfo.Title, r.MetaInfo.Name)
+
+        // Normalize and split into tokens
+        normalize := func(s string) []string {
+            s = strings.ToLower(s)
+            s = nonWordCharacter.ReplaceAllString(s, " ")
+            return strings.Fields(s)
+        }
+
+        metaTokens := normalize(r.MetaInfo.Name)
+        titleTokens := normalize(r.TitleInfo.Title)
+
+        tokenMatch := false
+        tokenSet := make(map[string]struct{}, len(metaTokens))
+        for _, t := range metaTokens {
+            tokenSet[t] = struct{}{}
+        }
+        for _, t := range titleTokens {
+            if _, ok := tokenSet[t]; ok {
+                tokenMatch = true
+                break
+            }
+        }
+
+        // Require both a small distance and a token match to be considered OK
+        torrentOK = torrentOK && (diff < 3 && tokenMatch)
+        if !torrentOK && (diff < maxTitleDistance+3) {
+            log.Infof("Excluded %s, title: %s, diff: %d, tokenMatch=%v", r.Torrent.Title, r.TitleInfo.Title, diff, tokenMatch)
+        }
+    }
 	
-	return torrentOK
+	return !torrentOK // Return true if torrent should be excluded
 }
 
 // containsAvoidedQuality checks if torrent title contains avoided quality terms

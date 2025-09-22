@@ -1,14 +1,15 @@
 package services
 
 import (
-	"encoding/json"
-	"fmt"
+    "encoding/json"
+    "fmt"
+    "net/url"
 
-	"gitlab.com/dx616b/streamx/internal/cinemeta"
-	"gitlab.com/dx616b/streamx/internal/database"
-	"gitlab.com/dx616b/streamx/internal/model"
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/log"
+    "gitlab.com/dx616b/streamx/internal/cinemeta"
+    "gitlab.com/dx616b/streamx/internal/database"
+    "gitlab.com/dx616b/streamx/internal/model"
+    "github.com/gofiber/fiber/v2"
+    "github.com/gofiber/fiber/v2/log"
 )
 
 // MetadataService handles CineMeta integration and metadata processing
@@ -27,27 +28,40 @@ func NewMetadataService(db *database.Database) *MetadataService {
 
 // FetchMetaInfo retrieves metadata for a content item, checking cache first
 func (ms *MetadataService) FetchMetaInfo(contentType, contentID string) (*model.MetaInfo, error) {
-	log.Infof("MetadataService: Fetching metadata for %s ID: %s", contentType, contentID)
-	
-	// Check cache first
-	cachedMeta := ms.getCachedCineMeta(contentType, contentID)
-	if cachedMeta != nil {
-		log.Infof("MetadataService: Using cached metadata - %s (%d-%d)", cachedMeta.Name, cachedMeta.FromYear, cachedMeta.ToYear)
-		return cachedMeta, nil
-	}
+    // Ensure we always attempt to use a decoded contentID when accessing CineMeta and cache
+    log.Infof("MetadataService: Fetching metadata for %s ID: %s", contentType, contentID)
+
+    // Attempt to URL-decode the provided contentID to be resilient against encoded IDs
+    decodedID := contentID
+    if u, err := url.QueryUnescape(contentID); err == nil {
+        decodedID = u
+        if decodedID != contentID {
+            log.Debugf("MetadataService: Decoded contentID from '%s' to '%s'", contentID, decodedID)
+        }
+    } else {
+        log.Debugf("MetadataService: Failed to decode contentID '%s': %v", contentID, err)
+    }
+
+    // Check cache first using the decoded ID
+    cachedMeta := ms.getCachedCineMeta(contentType, decodedID)
+    if cachedMeta != nil {
+        log.Infof("MetadataService: Using cached metadata - %s (%d-%d)", cachedMeta.Name, cachedMeta.FromYear, cachedMeta.ToYear)
+        return cachedMeta, nil
+    }
 	
 	var metaInfo *model.MetaInfo
 	var err error
 	
 	// Fetch from CineMeta based on content type
-	switch contentType {
-	case "movie":
-		metaInfo, err = ms.cinemetaClient.GetMovieById(contentID)
-	case "series":
-		metaInfo, err = ms.cinemetaClient.GetSeriesById(contentID)
-	default:
-		return nil, fmt.Errorf("unsupported content type: %s", contentType)
-	}
+    // Use decoded ID when fetching from CineMeta
+    switch contentType {
+    case "movie":
+        metaInfo, err = ms.cinemetaClient.GetMovieById(decodedID)
+    case "series":
+        metaInfo, err = ms.cinemetaClient.GetSeriesById(decodedID)
+    default:
+        return nil, fmt.Errorf("unsupported content type: %s", contentType)
+    }
 	
 	if err != nil {
 		log.Warnf("MetadataService: Failed to fetch %s metadata for %s: %v", contentType, contentID, err)
@@ -61,8 +75,8 @@ func (ms *MetadataService) FetchMetaInfo(contentType, contentID string) (*model.
 		return fallbackMeta, nil
 	}
 
-	// Cache the fetched metadata
-	ms.cacheCineMeta(contentType, contentID, metaInfo)
+    // Cache the fetched metadata using the decoded ID to avoid storing encoded keys
+    ms.cacheCineMeta(contentType, decodedID, metaInfo)
 	log.Infof("MetadataService: %s metadata loaded - %s (%d-%d)", contentType, metaInfo.Name, metaInfo.FromYear, metaInfo.ToYear)
 	
 	return metaInfo, nil

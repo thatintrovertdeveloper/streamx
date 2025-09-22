@@ -16,7 +16,8 @@ import (
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/trakt"
-	"gitlab.com/dx616b/streamx/internal/utils"
+    "gitlab.com/dx616b/streamx/internal/utils"
+    "strings"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/log"
 )
@@ -128,9 +129,9 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	
 	// Define the structure we expect from cache
 	type cachedStreamResults struct {
-	Records   []*streamRecord `json:"records"`
-	Timestamp int64           `json:"timestamp"`
-}
+		Records   []*streamRecord `json:"records"`
+		Timestamp int64           `json:"timestamp"`
+	}
 
 	var cached cachedStreamResults
 	err = json.Unmarshal(data, &cached)
@@ -148,6 +149,42 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	
 	log.Infof("Retrieved %d cached stream records for key: %s (cached %d hours ago)", len(cached.Records), cacheKey, cacheAge/3600)
 	return cached.Records
+}
+
+// getCachedStreamRecordsWithEpisodeFallback checks both standard cache and episode-specific cache for series
+func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, cacheKey string) []*streamRecord {
+	// First try the standard cache key
+	records := add.getCachedStreamRecords(cacheKey)
+	if len(records) > 0 {
+		log.Infof("Cache: Found %d records using standard cache key: %s", len(records), cacheKey)
+		return records
+	}
+	
+	// For series, also check for episode-specific cache keys
+	if contentType == "series" {
+		// Extract season and episode from contentID (format: tt123456:season:episode)
+		parts := strings.Split(contentID, ":")
+		if len(parts) >= 3 {
+			if season, err := strconv.Atoi(parts[1]); err == nil {
+				if episode, err := strconv.Atoi(parts[2]); err == nil {
+					// Try episode-specific cache key (format: precache_series_tt123456_s01e01)
+					imdbID := parts[0]
+					episodeCacheKey := fmt.Sprintf("precache_series_%s_s%02de%02d", imdbID, season, episode)
+					
+					episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
+					if len(episodeRecords) > 0 {
+						log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
+						return episodeRecords
+					}
+					
+					log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
+				}
+			}
+		}
+	}
+	
+	log.Debugf("Cache: No cached records found for key: %s", cacheKey)
+	return nil
 }
 
 func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
@@ -454,6 +491,7 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 	return c.JSON(debugInfo)
 }
 
+
 // HandleManualCleanup triggers manual cache cleanup
 func (add *Addon) HandleManualCleanup(c *fiber.Ctx) error {
 	log.Info("Manual cleanup: Starting manual cache cleanup via API")
@@ -648,9 +686,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Create cache key for this request
 	cacheKey := add.cacheService.GetCacheKey(contentType, contentID, userData)
 	
-	// Check cache first for unfiltered results
+	// Check cache first for unfiltered results (including episode-specific cache for series)
 	log.Infof("Pipeline: Checking cache for unfiltered results with key: %s", cacheKey)
-	unfilteredRecords := add.getCachedStreamRecords(cacheKey)
+	unfilteredRecords := add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, cacheKey)
 	
 	var records []*streamRecord
 	if len(unfilteredRecords) > 0 {
@@ -663,7 +701,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Starting torrent service pipeline execution with %ds timeout", timeoutSeconds)
 		
 		// Execute the pipeline using torrent service methods
-		sourceFunc := add.torrentService.SourceFromContextWithUserData(c, userData, add.prowlarrClient, add.prowlarrURL, add.prowlarrAPIKey, add.prowlarrTags)
+		sourceFunc := add.torrentService.SourceFromContextWithUserData(c, userData, add.prowlarrClient, add.prowlarrURL, add.prowlarrAPIKey, add.prowlarrTags, contentID)
 		
 		// Get initial stream records
 		sourceRecords, err := sourceFunc()
@@ -706,11 +744,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 					seenHashes := make(map[string]bool)
 					for _, result := range searchResults {
 						// Parse torrent title
-						parsedResult, err := add.torrentService.ParseTorrentTitle(result)
+				parsedResult, err := add.torrentService.ParseTorrentTitle(result)
 						if err != nil {
 							log.Warnf("Pipeline: Failed to parse torrent title: %v", err)
 							continue
 						}
+
+				// Debug: log parsed torrent record before further processing
+                add.torrentService.DebugStreamRecordLogs(parsedResult, "parsedResult")
 						
 						// Skip if no torrent or empty hash
 						if parsedResult.Torrent == nil {
@@ -769,6 +810,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	filteredRecords := make([]*streamRecord, 0, len(records))
 	excludeFilter := add.torrentService.CreateExcludeTorrentsFilter(userData)
 	
+	// SeriesService already handles episode matching intelligently, so we don't need additional exact episode filtering
+	// The SeriesService can handle season packs, episode variations, and other edge cases better than a rigid filter
+	
 	for _, record := range records {
 		// Skip records with missing essential data
 		if record == nil || record.Torrent == nil || record.TitleInfo == nil {
@@ -785,9 +829,10 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			MetaInfo:    record.MetaInfo,
 			TitleInfo:   record.TitleInfo,
 			Torrent:     record.Torrent,
-			UserData:    record.UserData,
+			UserData:    userData, // Use current userData from request, not cached data
 		}
 		
+		// Apply standard filtering (user preferences for resolution, size, seeders, etc.)
 		if !excludeFilter(torrentRecord) {
 			filteredRecords = append(filteredRecords, record)
 		}
@@ -795,7 +840,15 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	
 	log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
 	
-	// If no filtered results, use top 5 from unfiltered results
+	// For series, if no results found after filtering, return empty results
+	if len(filteredRecords) == 0 && contentType == "series" {
+		log.Infof("Pipeline: No results found for series after filtering - returning empty results")
+		return c.JSON(fiber.Map{
+			"streams": []StreamItem{},
+		})
+	}
+	
+	// For movies or if we have filtered results, continue with normal processing
 	if len(filteredRecords) == 0 && len(records) > 0 {
 		log.Infof("Pipeline: No results passed filters, returning top 5 from unfiltered results")
 		
@@ -819,8 +872,32 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 	
 	if sortMethod == "quality" {
-		records = utils.SortByQualityScore(records)
-		log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+		// For series, prioritize exact episode matches over quality
+		if contentType == "series" {
+			// Extract season and episode from contentID (format: tt123456:season:episode)
+			parts := strings.Split(contentID, ":")
+			if len(parts) >= 3 {
+				if season, err := strconv.Atoi(parts[1]); err == nil {
+					if episode, err := strconv.Atoi(parts[2]); err == nil {
+						// Use series-specific sorting that prioritizes exact episode matches
+						records = utils.SortBySeriesQualityScore(records, season, episode)
+						log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
+					} else {
+						records = utils.SortByQualityScore(records)
+						log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+					}
+				} else {
+					records = utils.SortByQualityScore(records)
+					log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+				}
+			} else {
+				records = utils.SortByQualityScore(records)
+				log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+			}
+		} else {
+			records = utils.SortByQualityScore(records)
+			log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+		}
 	} else {
 		records = utils.GroupByResolution(records, 3)
 		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
@@ -855,16 +932,96 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			indexerName = r.Indexer.Name
 		}
 		
-		streamItem = StreamItem{
-			Name:      utils.FormatStreamName(r.TitleInfo),
-			Title:     utils.FormatStreamTitle(r.TitleInfo, uint64(r.Torrent.Size), r.Torrent.Seeders, indexerName),
-			InfoHash:  r.Torrent.InfoHash,
-			FileIndex: 0,
-			BehaviorHints: &StreamBehaviorHints{
-				VideoSize: uint64(r.Torrent.Size),
-				FileName:  r.Torrent.FileName,
-			},
-		}
+        // Sanitize file name sent to Stremio: remove trailing .torrent if present
+        sanitizedFileName := r.Torrent.FileName
+        if strings.HasSuffix(strings.ToLower(sanitizedFileName), ".torrent") {
+            sanitizedFileName = strings.TrimSuffix(sanitizedFileName, ".torrent")
+        }
+
+        // Prefer authoritative metadata name when available to avoid parser-derived mislabels
+        var displayName string
+        if r.MetaInfo != nil && r.MetaInfo.Name != "" {
+            displayName = r.MetaInfo.Name
+        } else {
+            // Use enhanced stream name with quality indicators
+            displayName = utils.FormatEnhancedStreamName(r.TitleInfo, r.TitleInfo.Quality, r.TitleInfo.Resolution)
+        }
+
+        // Calculate quality score for this stream
+        var qualityScore float64
+        if contentType == "series" {
+            // Extract season and episode from contentID for series quality scoring
+            parts := strings.Split(contentID, ":")
+            if len(parts) >= 3 {
+                if season, err := strconv.Atoi(parts[1]); err == nil {
+                    if episode, err := strconv.Atoi(parts[2]); err == nil {
+                        qualityScore = utils.CalculateSeriesQualityScore(r, season, episode)
+                    }
+                }
+            }
+        } else {
+            qualityScore = utils.CalculateQualityScore(r)
+        }
+
+        // Create enhanced behavior hints with comprehensive metadata
+        behaviorHints := &StreamBehaviorHints{
+            VideoSize:    uint64(r.Torrent.Size),
+            FileName:     sanitizedFileName,
+            // StreamX branding
+            AddonName:    add.GetName(),
+            AddonVersion: add.GetVersion(),
+            // Enhanced metadata
+            Quality:      r.TitleInfo.Quality,
+            Resolution:   utils.FormatResolution(r.TitleInfo.Resolution),
+            Codec:        r.TitleInfo.Codec,
+            Audio:        r.TitleInfo.Audio,
+            Container:    r.TitleInfo.Container,
+            Languages:    r.Torrent.Languages,
+            Subtitles:    r.Torrent.Subs,
+            Seeders:      r.Torrent.Seeders,
+            Peers:        r.Torrent.Peers,
+            FileCount:    r.Torrent.Files,
+            IndexerName:  indexerName,
+            IndexerID:    r.Torrent.IndexerId,
+            Year:         r.Torrent.Year,
+            IMDBID:       r.Torrent.Imdb,
+            TMDBID:       r.Torrent.TMDb,
+            TVDBID:       r.Torrent.TVDBId,
+            Is3D:         r.TitleInfo.ThreeD,
+            QualityScore: qualityScore,
+        }
+
+        // Add series-specific information
+        if contentType == "series" {
+            behaviorHints.Season = r.TitleInfo.FromSeason
+            behaviorHints.Episode = r.TitleInfo.Episode
+            // Try to extract episode title from torrent title if available
+            if r.Torrent.Title != "" {
+                behaviorHints.EpisodeTitle = utils.ExtractEpisodeTitle(r.Torrent.Title, r.TitleInfo)
+            }
+        }
+
+        // Use enhanced title formatting with more detailed information
+        enhancedTitle := utils.FormatDetailedStreamTitle(
+            r.TitleInfo, 
+            uint64(r.Torrent.Size), 
+            r.Torrent.Seeders, 
+            r.Torrent.Peers, 
+            indexerName, 
+            r.Torrent.Languages, 
+            r.Torrent.Subs,
+        )
+
+        // Add StreamX branding to the stream title
+        brandedTitle := fmt.Sprintf("StreamX • %s", enhancedTitle)
+
+        streamItem = StreamItem{
+            Name:          displayName,
+            Title:         brandedTitle,
+            InfoHash:      r.Torrent.InfoHash,
+            FileIndex:     0,
+            BehaviorHints: behaviorHints,
+        }
 
 		log.Infof("Pipeline: Created stream %d - %s [%s] %s", 
 			i+1, r.TitleInfo.Title, utils.FormatResolution(r.TitleInfo.Resolution), utils.BytesConvert(uint64(r.Torrent.Size)))

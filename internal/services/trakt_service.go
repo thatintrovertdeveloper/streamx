@@ -24,6 +24,7 @@ type TraktService struct {
 	database                *database.Database
 	prowlarrClient          *prowlarr.Prowlarr
 	cacheOptimizationService *CacheOptimizationService
+	seriesService           *SeriesService
 }
 
 // NewTraktService creates a new Trakt service instance
@@ -34,6 +35,7 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		database:                database,
 		prowlarrClient:          prowlarrClient,
 		cacheOptimizationService: cacheOptimizationService,
+		seriesService:           NewSeriesService(),
 	}
 }
 
@@ -539,19 +541,19 @@ func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
 	return true
 }
 
-// preCacheShowSeasons implements multi-tier season caching strategy
+// preCacheShowSeasons implements multi-tier season caching strategy with episode-specific caching
 func (ts *TraktService) preCacheShowSeasons(imdbID, title, showType string) int {
 	if ts.prowlarrClient == nil {
 		return 0
 	}
 	
-	log.Infof("Trakt Service: Pre-caching seasons for %s show: %s (%s)", showType, title, imdbID)
+	log.Infof("Trakt Service: Pre-caching seasons with episode-specific strategy for %s show: %s (%s)", showType, title, imdbID)
 	
 	seasonsToCache := ts.determineSeasonStrategy(title, showType)
 	successCount := 0
 	
 	for _, seasonNum := range seasonsToCache {
-		success := ts.preCacheShowSeason(imdbID, title, seasonNum)
+		success := ts.preCacheShowSeasonEpisodes(imdbID, title, seasonNum)
 		if success {
 			successCount++
 		}
@@ -559,7 +561,7 @@ func (ts *TraktService) preCacheShowSeasons(imdbID, title, showType string) int 
 		time.Sleep(1 * time.Second)
 	}
 	
-	log.Infof("Trakt Service: Successfully pre-cached %d/%d seasons for %s", successCount, len(seasonsToCache), title)
+	log.Infof("Trakt Service: Successfully pre-cached %d/%d seasons with episode-specific strategy for %s", successCount, len(seasonsToCache), title)
 	return successCount
 }
 
@@ -665,13 +667,13 @@ func filterSeasons(seasons []int, maxSeasons int) []int {
 	return filtered
 }
 
-// preCacheShowSeason pre-caches torrents for a specific show season
-func (ts *TraktService) preCacheShowSeason(imdbID, title string, season int) bool {
+// preCacheShowSeasonEpisodes pre-caches torrents for specific episodes in a season using SeriesService filtering
+func (ts *TraktService) preCacheShowSeasonEpisodes(imdbID, title string, season int) bool {
 	if ts.prowlarrClient == nil {
 		return false
 	}
 	
-	log.Infof("Trakt Service: Pre-caching torrents for %s Season %d (%s)", title, season, imdbID)
+	log.Infof("Trakt Service: Pre-caching episode-specific torrents for %s Season %d (%s)", title, season, imdbID)
 	
 	// Get environment tags for pre-caching
 	prowlarrTags := os.Getenv("PROWLARR_TAGS")
@@ -720,45 +722,85 @@ func (ts *TraktService) preCacheShowSeason(imdbID, title string, season int) boo
 		return false
 	}
 	
-	// Convert to stream records for caching (properly structured)
-	var records []*StreamRecord
+	// Group torrents by episode and cache each episode separately
+	episodeGroups := make(map[int][]*prowlarr.Torrent)
+	
 	for _, torrent := range torrents {
 		// Parse torrent title to get metadata
 		titleInfo := titleparser.Parse(torrent.Title)
 		
-		record := &StreamRecord{
-			ContentType: "series",
-			ID:          imdbID,
-			MetaInfo: &model.MetaInfo{
-				Name:     seasonQuery,
-				FromYear: 2000, // Placeholder
-				ToYear:   2030, // Placeholder
-			},
-			Torrent:  torrent,
-			TitleInfo: titleInfo,
+		// Only cache torrents that have valid episode information
+		if titleInfo.Episode > 0 && titleInfo.FromSeason == season {
+			episodeGroups[titleInfo.Episode] = append(episodeGroups[titleInfo.Episode], torrent)
 		}
-		records = append(records, record)
 	}
 	
-	// Cache the results using a season-specific cache key
-	cacheKey := fmt.Sprintf("precache_series_%s_s%02d", imdbID, season)
-	
-	// Serialize torrent records for caching
-	torrentData, err := json.Marshal(records)
-	if err != nil {
-		log.Errorf("Trakt Service: Failed to serialize torrents for %s: %v", seasonQuery, err)
-		return false
+	// Cache each episode separately using SeriesService filtering
+	successCount := 0
+	for episode, episodeTorrents := range episodeGroups {
+		if len(episodeTorrents) == 0 {
+			continue
+		}
+		
+		// Create stream records for this episode
+		var records []*StreamRecord
+		for _, torrent := range episodeTorrents {
+			titleInfo := titleparser.Parse(torrent.Title)
+			
+			record := &StreamRecord{
+				ContentType: "series",
+				ID:          fmt.Sprintf("%s:%d:%d", imdbID, season, episode),
+				Season:      season,
+				Episode:     episode,
+				MetaInfo: &model.MetaInfo{
+					Name:     fmt.Sprintf("%s S%02dE%02d", title, season, episode),
+					FromYear: 2000, // Placeholder
+					ToYear:   2030, // Placeholder
+				},
+				Torrent:  torrent,
+				TitleInfo: titleInfo,
+			}
+			records = append(records, record)
+		}
+		
+		// Apply SeriesService filtering to ensure only valid episodes are cached
+		var filteredRecords []*StreamRecord
+		for _, record := range records {
+			// Use SeriesService to validate the torrent matches the episode request
+			match, reason := ts.seriesService.MatchesRequest(record)
+			if match {
+				filteredRecords = append(filteredRecords, record)
+				log.Debugf("Trakt Service: Episode S%02dE%02d - %s", season, episode, reason)
+			} else {
+				log.Debugf("Trakt Service: Episode S%02dE%02d - filtered out: %s", season, episode, reason)
+			}
+		}
+		
+		if len(filteredRecords) > 0 {
+			// Cache the results using an episode-specific cache key
+			cacheKey := fmt.Sprintf("precache_series_%s_s%02de%02d", imdbID, season, episode)
+			
+			// Serialize torrent records for caching
+			torrentData, err := json.Marshal(filteredRecords)
+			if err != nil {
+				log.Errorf("Trakt Service: Failed to serialize torrents for %s S%02dE%02d: %v", title, season, episode, err)
+				continue
+			}
+			
+			// Store in database for caching
+			err = ts.database.SetTorrentResults(cacheKey, imdbID, fmt.Sprintf("%s S%02dE%02d", title, season, episode), "series", torrentData)
+			if err != nil {
+				log.Errorf("Trakt Service: Failed to cache torrents for %s S%02dE%02d: %v", title, season, episode, err)
+				continue
+			}
+			
+			log.Infof("Trakt Service: Cached %d filtered torrents for %s S%02dE%02d", len(filteredRecords), title, season, episode)
+			successCount++
+		}
 	}
 	
-	// Store in database for caching
-	err = ts.database.SetTorrentResults(cacheKey, imdbID, seasonQuery, "series", torrentData)
-	if err != nil {
-		log.Errorf("Trakt Service: Failed to cache torrents for %s: %v", seasonQuery, err)
-		return false
-	}
-	
-	log.Infof("Trakt Service: Cached %d torrents for %s Season %d", len(torrents), title, season)
-	return true
+	log.Infof("Trakt Service: Successfully cached %d episodes for %s Season %d", successCount, title, season)
+	return successCount > 0
 }
 
 // Helper function to check if title contains any of the given strings

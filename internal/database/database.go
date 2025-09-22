@@ -474,3 +474,4 @@ func (d *Database) Query(query string, args ...interface{}) (*sql.Rows, error) {
 func (d *Database) HealthCheck() error {
 	return d.db.Ping()
 }
+
