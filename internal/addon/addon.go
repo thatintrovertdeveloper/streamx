@@ -596,13 +596,19 @@ func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
 
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
-	contentID := c.Params("id")
+	contentIDRaw := c.Params("id")
 	userDataRaw := c.Params("userData")
 	
-	log.Infof("Request: Stream request for %s ID: %s (userData: %t)", contentType, contentID, userDataRaw != "")
+	// URL decode the contentID (handles series IDs like tt29517360%3A1%3A1)
+	contentID, err := url.QueryUnescape(contentIDRaw)
+	if err != nil {
+		log.Errorf("Failed to URL decode contentID %s: %v", contentIDRaw, err)
+		contentID = contentIDRaw // Fallback to original if decode fails
+	}
+	
+	log.Infof("Request: Stream request for %s ID: %s (decoded from: %s) (userData: %t)", contentType, contentID, contentIDRaw, userDataRaw != "")
 	
 	var userData *UserData
-	var err error
 	
 	if userDataRaw == "" {
 		// Base route - use environment configuration if available
@@ -782,7 +788,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			UserData:    record.UserData,
 		}
 		
-		if excludeFilter(torrentRecord) {
+		if !excludeFilter(torrentRecord) {
 			filteredRecords = append(filteredRecords, record)
 		}
 	}
