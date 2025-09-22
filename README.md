@@ -101,6 +101,7 @@ An advanced torrent streaming addon with **built-in SSL support** for easy Strem
 - **Auto-Delete**: Completed torrents automatically removed after seeding
 - **Background Processing**: Downloads happen in parallel with streaming
 - **Settings Sync**: Environment variables automatically applied to Transmission
+- **Download Tag Filtering**: Configure which torrents to download based on indexer tags
 
 ### 🐳 **Deployment**
 - **Docker Support**: Easy deployment with Docker Compose
@@ -226,6 +227,7 @@ TRANSMISSION_PASS=admin                  # Transmission password (both container
 TRANSMISSION_URL=http://transmission:9091/transmission/rpc
 SEED_RATIO_LIMIT=2.0                    # Stop seeding at 200% ratio
 SEED_IDLE_LIMIT_MINUTES=30              # Stop seeding after 30 min idle
+DOWNLOAD_TAGS="private,internal"         # Only download torrents with these tags
 ```
 
 **What Gets Synced:**
@@ -235,6 +237,58 @@ SEED_IDLE_LIMIT_MINUTES=30              # Stop seeding after 30 min idle
 - ✅ **Re-sync on torrent add** → Ensures settings persist
 
 **No manual Transmission configuration needed!** Your environment variables now control Transmission's actual behavior.
+
+### 🏷️ **Download Tag Filtering** *(New in v3.1.0)*
+
+Control which torrents get downloaded based on indexer tags - perfect for private tracker users who want to selectively seed content.
+
+**Features:**
+- **Tag-Based Filtering**: Only download torrents from indexers with specific tags
+- **Whitelist/Blacklist Modes**: Include or exclude torrents based on tags
+- **Real-time Configuration**: Update download preferences via API without restart
+- **Environment Variable Support**: Configure via `DOWNLOAD_TAGS` environment variable
+- **Clear Logging**: See exactly why downloads are skipped
+
+**Use Cases:**
+- **Private Trackers**: Only download from private trackers with "private" tag
+- **Internal Releases**: Only download internal releases with "internal" tag
+- **Exclusive Content**: Only download exclusive content with "exclusive" tag
+- **Avoid Public**: Skip public trackers by blacklisting "public" tag
+
+**Configuration Options:**
+
+**Environment Variable:**
+```env
+# Only download torrents from indexers with these tags
+DOWNLOAD_TAGS="private,internal,exclusive"
+```
+
+**API Configuration:**
+```bash
+# Get current configuration
+curl "http://localhost:7000/config/download-tags"
+
+# Set whitelist mode (only download matching tags)
+curl -X POST "http://localhost:7000/config/download-tags" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "tags": ["private", "internal"], "mode": "whitelist"}'
+
+# Set blacklist mode (skip matching tags)
+curl -X POST "http://localhost:7000/config/download-tags" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "tags": ["public"], "mode": "blacklist"}'
+
+# Disable filtering (download all torrents)
+curl -X POST "http://localhost:7000/config/download-tags" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": false, "tags": [], "mode": "whitelist"}'
+```
+
+**How It Works:**
+1. User searches for content → System finds torrents from all indexers
+2. System checks indexer tags against configured download tags
+3. Only torrents from matching indexers are sent to Transmission
+4. Clear logs show which torrents were skipped and why
 
 ## 🔧 HTTP-Only Version (Advanced Users)
 
@@ -297,6 +351,9 @@ environment:
   # Auto-Delete Configuration
   - AUTO_DELETE_COMPLETED=true        # Enable/disable auto-deletion
   - CLEANUP_INTERVAL_MINUTES=10       # How often to check for completed torrents
+  
+  # Download Tag Filtering
+  - DOWNLOAD_TAGS="private,internal"  # Only download torrents with these tags
 ```
 
 ### How It Works
@@ -716,6 +773,7 @@ services:
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
       - PROWLARR_TAGS=${PROWLARR_TAGS}
       - TRAKT_API_KEY=${TRAKT_API_KEY}
+      - DOWNLOAD_TAGS=${DOWNLOAD_TAGS}
     volumes:
       - streamx-cache:/cache                # Persistent cache storage
     restart: unless-stopped
@@ -736,6 +794,7 @@ services:
       - PROWLARR_API_KEY=${PROWLARR_API_KEY}
       - PROWLARR_TAGS=${PROWLARR_TAGS}
       - TRAKT_API_KEY=${TRAKT_API_KEY}
+      - DOWNLOAD_TAGS=${DOWNLOAD_TAGS}
     volumes:
       - streamx-cache:/cache                # Persistent cache storage
     restart: unless-stopped

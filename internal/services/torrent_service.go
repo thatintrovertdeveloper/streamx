@@ -72,15 +72,17 @@ type TorrentService struct {
 	metadataService     *MetadataService
 	transmissionService *TransmissionService
 	cacheService        *CacheService
+	prowlarrClient      *prowlarr.Prowlarr
 }
 
 // NewTorrentService creates a new torrent service
-func NewTorrentService(database *database.Database, metadataService *MetadataService, transmissionService *TransmissionService, cacheService *CacheService) *TorrentService {
+func NewTorrentService(database *database.Database, metadataService *MetadataService, transmissionService *TransmissionService, cacheService *CacheService, prowlarrClient *prowlarr.Prowlarr) *TorrentService {
 	return &TorrentService{
 		database:            database,
 		metadataService:     metadataService,
 		transmissionService: transmissionService,
 		cacheService:        cacheService,
+		prowlarrClient:      prowlarrClient,
 	}
 }
 
@@ -722,6 +724,55 @@ func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
 	} else {
 		log.Infof("Successfully sent torrent to Transmission: %s", name)
 	}
+}
+
+// DownloadBestTorrentWithTags sends the best torrent to Transmission for downloading with tag filtering
+func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
+	if record.Torrent == nil || record.Torrent.InfoHash == "" {
+		log.Warnf("Cannot download torrent - missing torrent or infoHash")
+		return
+	}
+	
+	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", record.Torrent.InfoHash, record.Torrent.Title)
+	log.Infof("Downloading torrent: %s", record.Torrent.Title)
+	
+	// Get indexer tags as labels
+	indexerTags := ts.getIndexerTagLabels(record.Indexer)
+	
+	// Use the Transmission service with tag filtering
+	err := ts.transmissionService.SendTorrentWithTags(magnetURL, record.Torrent.Title, indexerTags)
+	if err != nil {
+		log.Errorf("Failed to send torrent to Transmission: %v", err)
+	} else {
+		log.Infof("Successfully sent torrent to Transmission: %s", record.Torrent.Title)
+	}
+}
+
+// getIndexerTagLabels converts indexer tag IDs to tag labels
+func (ts *TorrentService) getIndexerTagLabels(indexer *prowlarr.Indexer) []string {
+	if indexer == nil || len(indexer.Tags) == 0 {
+		return []string{}
+	}
+	
+	// Get all tags from Prowlarr
+	allTags, err := ts.prowlarrClient.GetAllTags()
+	if err != nil {
+		log.Warnf("Failed to get tags for filtering: %v", err)
+		return []string{}
+	}
+	
+	// Convert tag IDs to labels
+	var tagLabels []string
+	for _, tagID := range indexer.Tags {
+		for _, tag := range allTags {
+			if tag.ID == tagID {
+				tagLabels = append(tagLabels, tag.Label)
+				break
+			}
+		}
+	}
+	
+	return tagLabels
 }
 
 // StartTorrentCleanup starts a background service to clean up completed torrents

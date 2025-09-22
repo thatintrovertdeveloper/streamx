@@ -99,6 +99,8 @@ func main() {
 	app.Post("/cache/cleanup", add.HandleManualCleanup)
 	app.Post("/cache/precache", add.HandleManualPreCache)
 	app.Post("/cache/optimize", add.HandleManualCacheOptimization)
+	app.Get("/config/download-tags", add.HandleGetDownloadTags)
+	app.Post("/config/download-tags", add.HandleSetDownloadTags)
 
 	// Check if SSL is enabled
 	sslEnabled := os.Getenv("SSL_ENABLED") == "true"
@@ -138,6 +140,8 @@ func main() {
 			httpsApp.Post("/cache/cleanup", add.HandleManualCleanup)
 			httpsApp.Post("/cache/precache", add.HandleManualPreCache)
 			httpsApp.Post("/cache/optimize", add.HandleManualCacheOptimization)
+			httpsApp.Get("/config/download-tags", add.HandleGetDownloadTags)
+			httpsApp.Post("/config/download-tags", add.HandleSetDownloadTags)
 			
 			// SSL certificate paths
 			certFile := "/etc/ssl/local-ip-co/server.pem"

@@ -41,6 +41,13 @@ qbt-config/
 transmission-config/
 cookies.txt
 
+# Database files
+*.db
+*.db-wal
+*.db-shm
+streamx-cache/
+streamx-cache-new/
+
 # Temporary files
 internal/transmission/
 internal/static/downloads.html

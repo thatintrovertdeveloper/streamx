@@ -24,4 +24,9 @@ downloads/
 *.part
 *.torrent
 
+
+# DB files
+
+*.db
+
 # Build artifacts (keep VERSION.txt as it's needed for build)

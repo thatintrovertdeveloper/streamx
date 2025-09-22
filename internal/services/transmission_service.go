@@ -12,6 +12,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/log"
+	"gitlab.com/dx616b/streamx/internal/config"
 )
 
 // TransmissionService handles all Transmission RPC interactions
@@ -25,6 +26,9 @@ type TransmissionService struct {
 	password     string
 	ratioLimit   string
 	idleLimit    string
+	
+	// Download configuration
+	downloadConfig *config.DownloadConfig
 }
 
 // TransmissionConfig holds configuration for Transmission
@@ -59,7 +63,7 @@ type TransmissionResponse struct {
 
 // NewTransmissionService creates a new Transmission service instance
 func NewTransmissionService() *TransmissionService {
-	config := &TransmissionConfig{
+	transmissionConfig := &TransmissionConfig{
 		URL:          getEnvOrDefault("TRANSMISSION_URL", "http://transmission:9091/transmission/rpc"),
 		Username:     os.Getenv("TRANSMISSION_USER"),
 		Password:     os.Getenv("TRANSMISSION_PASS"),
@@ -69,11 +73,12 @@ func NewTransmissionService() *TransmissionService {
 	}
 
 	return &TransmissionService{
-		url:        config.URL,
-		username:   config.Username,
-		password:   config.Password,
-		ratioLimit: config.RatioLimit,
-		idleLimit:  config.IdleLimit,
+		url:            transmissionConfig.URL,
+		username:       transmissionConfig.Username,
+		password:       transmissionConfig.Password,
+		ratioLimit:     transmissionConfig.RatioLimit,
+		idleLimit:      transmissionConfig.IdleLimit,
+		downloadConfig: config.NewDownloadConfig(),
 	}
 }
 
@@ -83,6 +88,18 @@ func getEnvOrDefault(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+// SendTorrentWithTags sends a magnet URL to Transmission for downloading if it matches download tags
+func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, indexerTags []string) error {
+	// Check if torrent should be downloaded based on tags
+	if !ts.downloadConfig.ShouldDownload(indexerTags) {
+		log.Infof("Skipping download of %s - doesn't match download tags (indexer tags: %v)", name, indexerTags)
+		return nil
+	}
+	
+	// Proceed with download
+	return ts.SendTorrent(magnetURL, name)
 }
 
 // SendTorrent sends a magnet URL to Transmission for downloading
@@ -106,6 +123,22 @@ func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 
 	log.Errorf("Failed to send torrent to Transmission after 3 attempts")
 	return fmt.Errorf("failed to send torrent to transmission after 3 attempts")
+}
+
+// UpdateDownloadConfig updates the download tag configuration
+func (ts *TransmissionService) UpdateDownloadConfig(enabled bool, tags []string, mode string) {
+	ts.downloadConfig.UpdateConfig(enabled, tags, mode)
+	log.Infof("Updated download config: enabled=%v, tags=%v, mode=%s", enabled, tags, mode)
+}
+
+// GetDownloadConfig returns the current download configuration
+func (ts *TransmissionService) GetDownloadConfig() (bool, []string, string) {
+	return ts.downloadConfig.GetConfig()
+}
+
+// GetDownloadConfigJSON returns the download configuration as JSON
+func (ts *TransmissionService) GetDownloadConfigJSON() ([]byte, error) {
+	return ts.downloadConfig.ToJSON()
 }
 
 // sendToTransmission sends a magnet URL to Transmission via RPC

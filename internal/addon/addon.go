@@ -226,7 +226,7 @@ func New(opts ...Option) *Addon {
 
 	// Initialize services after configuration is applied
 	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService)
-	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService)
+	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
 	
 	// Set up circular dependency between cache and trakt services
 	addon.cacheService.SetTraktService(addon.traktService)
@@ -537,6 +537,63 @@ func (add *Addon) HandleManualCacheOptimization(c *fiber.Ctx) error {
 	})
 }
 
+// HandleGetDownloadTags returns the current download tag configuration
+func (add *Addon) HandleGetDownloadTags(c *fiber.Ctx) error {
+	enabled, tags, mode := add.transmissionService.GetDownloadConfig()
+	
+	return c.JSON(fiber.Map{
+		"status": "success",
+		"config": fiber.Map{
+			"enabled": enabled,
+			"tags":    tags,
+			"mode":    mode,
+		},
+		"description": fiber.Map{
+			"enabled": "Whether download tag filtering is enabled",
+			"tags":    "List of tags to filter downloads by",
+			"mode":    "Filtering mode: 'whitelist' (only download matching tags) or 'blacklist' (skip matching tags)",
+		},
+	})
+}
+
+// HandleSetDownloadTags updates the download tag configuration
+func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
+	var request struct {
+		Enabled bool     `json:"enabled"`
+		Tags    []string `json:"tags"`
+		Mode    string   `json:"mode"`
+	}
+	
+	if err := c.BodyParser(&request); err != nil {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Invalid request body",
+			"error":   err.Error(),
+		})
+	}
+	
+	// Validate mode
+	if request.Mode != "whitelist" && request.Mode != "blacklist" {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Mode must be 'whitelist' or 'blacklist'",
+		})
+	}
+	
+	// Update configuration
+	add.transmissionService.UpdateDownloadConfig(request.Enabled, request.Tags, request.Mode)
+	
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Download tag configuration updated",
+		"config": fiber.Map{
+			"enabled": request.Enabled,
+			"tags":    request.Tags,
+			"mode":    request.Mode,
+		},
+	})
+}
+
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
 	contentID := c.Params("id")
@@ -825,11 +882,28 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 
 	// Download the best (top) filtered torrent if downloads are enabled
-	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 {
+	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 && len(records) > 0 {
 		bestStream := results[0]
+		bestRecord := records[0] // Get the original streamRecord for tag information
 		if bestStream.InfoHash != "" {
 			log.Infof("Auto-downloading best stream: %s (InfoHash: %s)", bestStream.Name, bestStream.InfoHash)
-			go add.torrentService.DownloadBestTorrent(bestStream.InfoHash, bestStream.Name)
+			// Convert streamRecord to StreamRecord for the torrent service
+			streamRecord := &services.StreamRecord{
+				ContentType:    string(bestRecord.ContentType),
+				ID:             bestRecord.ID,
+				Season:         bestRecord.Season,
+				Episode:        bestRecord.Episode,
+				BaseURL:        bestRecord.BaseURL,
+				RemoteAddress:  bestRecord.RemoteAddress,
+				MetaInfo:       bestRecord.MetaInfo,
+				TitleInfo:      bestRecord.TitleInfo,
+				Indexer:        bestRecord.Indexer,
+				Torrent:        bestRecord.Torrent,
+				SearchBySeason: bestRecord.SearchBySeason,
+				Prowlarr:       bestRecord.Prowlarr,
+				UserData:       bestRecord.UserData,
+			}
+			go add.torrentService.DownloadBestTorrentWithTags(streamRecord)
 		}
 	}
 
