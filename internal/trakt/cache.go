@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/coocood/freecache"
-	"github.com/gofiber/fiber/v2/log"
+    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (

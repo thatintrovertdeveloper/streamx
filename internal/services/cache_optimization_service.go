@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/database"
-	"github.com/gofiber/fiber/v2/log"
+    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // CacheOptimizationService handles cache optimization and cleanup
@@ -26,7 +26,7 @@ func NewCacheOptimizationService(db *database.Database) *CacheOptimizationServic
 
 // StartOptimizationScheduler starts the daily cache optimization scheduler
 func (cos *CacheOptimizationService) StartOptimizationScheduler() {
-	log.Info("Cache Optimization: Starting daily cache optimization scheduler")
+	log.Debug("Cache Optimization: Starting daily cache optimization scheduler")
 	
 	// Run optimization at 3 PM daily
 	go func() {
@@ -40,7 +40,7 @@ func (cos *CacheOptimizationService) StartOptimizationScheduler() {
 			}
 			
 			waitDuration := nextRun.Sub(now)
-			log.Infof("Cache Optimization: Next optimization scheduled for %s (in %v)", 
+			log.Debugf("Cache Optimization: Next optimization scheduled for %s (in %v)", 
 				nextRun.Format("2006-01-02 15:04:05"), waitDuration)
 			
 			time.Sleep(waitDuration)
@@ -53,7 +53,7 @@ func (cos *CacheOptimizationService) StartOptimizationScheduler() {
 
 // OptimizeCache optimizes the cache by keeping only the best quality torrents
 func (cos *CacheOptimizationService) OptimizeCache() {
-	log.Info("Cache Optimization: Starting daily cache optimization")
+	log.Debug("Cache Optimization: Starting daily cache optimization")
 	startTime := time.Now()
 	
 	// Get all torrent cache entries
@@ -63,7 +63,7 @@ func (cos *CacheOptimizationService) OptimizeCache() {
 		return
 	}
 	
-	log.Infof("Cache Optimization: Found %d torrent cache entries to optimize", len(entries))
+	log.Debugf("Cache Optimization: Found %d torrent cache entries to optimize", len(entries))
 	
 	optimizedCount := 0
 	totalTorrentsBefore := 0
@@ -88,7 +88,7 @@ func (cos *CacheOptimizationService) OptimizeCache() {
 	}
 	
 	duration := time.Since(startTime)
-	log.Infof("Cache Optimization: Completed in %v - optimized %d entries, reduced torrents from %d to %d (%.1f%% reduction)", 
+	log.Debugf("Cache Optimization: Completed in %v - optimized %d entries, reduced torrents from %d to %d (%.1f%% reduction)", 
 		duration, optimizedCount, totalTorrentsBefore, totalTorrentsAfter, 
 		float64(totalTorrentsBefore-totalTorrentsAfter)/float64(totalTorrentsBefore)*100)
 }
@@ -105,9 +105,12 @@ type TorrentCacheEntry struct {
 
 // getAllTorrentCacheEntries retrieves all torrent cache entries from the database
 func (cos *CacheOptimizationService) getAllTorrentCacheEntries() ([]TorrentCacheEntry, error) {
-	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache ORDER BY created_at DESC`
+    query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE scope = 'global' ORDER BY created_at DESC`
 	
-	rows, err := cos.database.Query(query)
+    if cos.database == nil {
+        return nil, fmt.Errorf("database unavailable")
+    }
+    rows, err := cos.database.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query torrent cache: %v", err)
 	}
@@ -218,6 +221,6 @@ func (cos *CacheOptimizationService) getTorrentSize(record StreamRecord) int64 {
 
 // ManualOptimizeCache triggers manual cache optimization
 func (cos *CacheOptimizationService) ManualOptimizeCache() {
-	log.Info("Cache Optimization: Manual cache optimization triggered")
+	log.Debug("Cache Optimization: Manual cache optimization triggered")
 	cos.OptimizeCache()
 }

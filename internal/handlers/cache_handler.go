@@ -6,7 +6,7 @@ import (
 	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/database"
 	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/log"
+    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // CacheHandler handles cache management endpoints
@@ -75,7 +75,7 @@ func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 		})
 	}
 	
-	log.Infof("Cache refresh: Cleared %v caches via API request", refreshed)
+        log.Infof("Cache refresh: Cleared %v caches via API request", refreshed)
 	
 	return c.JSON(fiber.Map{
 		"message":   "Cache refreshed successfully",

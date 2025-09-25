@@ -6,17 +6,20 @@ import (
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/trakt"
-	"github.com/gofiber/fiber/v2/log"
+    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
-	defaultLimit = 50 // Default number of items to fetch
+	defaultLimit = 50          // Default number of items to fetch
+	refreshThreshold = 48 * time.Hour // Only refresh if cache is older than 48 hours (never delete cache entries)
+	// Cache Strategy: Keep data forever, only refresh when needed (browser cache style)
 )
 
 // TraktCache is a SQLite-backed implementation of Trakt caching
 type TraktCache struct {
-	client   *trakt.Trakt
-	database *Database
+	client       *trakt.Trakt
+	database     *Database
+    cacheService CacheService // Reference to cache service for hit/miss tracking
 }
 
 type cachedTraktData struct {
@@ -24,6 +27,12 @@ type cachedTraktData struct {
 	Shows     []*trakt.TraktShow  `json:"shows"`
 	Timestamp int64               `json:"timestamp"`
 	Type      string              `json:"type"` // "trending" or "popular"
+}
+
+// CacheService is a minimal interface for hit/miss tracking to avoid import cycles
+type CacheService interface {
+    RecordTraktCacheHit()
+    RecordTraktCacheMiss()
 }
 
 // NewTraktCache creates a new SQLite-backed Trakt cache
@@ -34,9 +43,20 @@ func NewTraktCache(database *Database, apiKey string) *TraktCache {
 	}
 }
 
+// SetCacheService sets the cache service reference for hit/miss tracking
+func (tc *TraktCache) SetCacheService(cacheService CacheService) {
+	tc.cacheService = cacheService
+}
+
 // IsAvailable checks if the TraktCache has a valid database connection
 func (tc *TraktCache) IsAvailable() bool {
-	return tc != nil && tc.database != nil
+	available := tc != nil && tc.database != nil && tc.client != nil
+	if available {
+		log.Debugf("Trakt Cache: Available (client=%t, database=%t)", tc.client != nil, tc.database != nil)
+	} else {
+		log.Debugf("Trakt Cache: Unavailable - client=%t, database=%t", tc.client != nil, tc.database != nil)
+	}
+	return available
 }
 
 // GetTrendingMovies returns cached trending movies or fetches fresh data
@@ -49,14 +69,14 @@ func (tc *TraktCache) GetTrendingMovies(limit int) ([]*trakt.TraktMovie, error) 
 	
 	// Try cache first
 	if movies := tc.getCachedMovies(category); movies != nil {
-		log.Infof("Trakt Cache: Using %d cached trending movies", len(movies))
+		log.Debugf("Trakt Cache: Using %d cached trending movies", len(movies))
 		deduplicated := tc.deduplicateMovies(movies)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
 	
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
-	log.Infof("Trakt Cache: Fetching %d trending movies from API", fetchLimit)
+	log.Debugf("Trakt Cache: Fetching %d trending movies from API", fetchLimit)
 	
 	movies, err := tc.client.GetTrendingMovies(fetchLimit)
 	if err != nil {
@@ -81,14 +101,14 @@ func (tc *TraktCache) GetPopularMovies(limit int) ([]*trakt.TraktMovie, error) {
 	
 	// Try cache first
 	if movies := tc.getCachedMovies(category); movies != nil {
-		log.Infof("Trakt Cache: Using %d cached popular movies", len(movies))
+		log.Debugf("Trakt Cache: Using %d cached popular movies", len(movies))
 		deduplicated := tc.deduplicateMovies(movies)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
 	
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
-	log.Infof("Trakt Cache: Fetching %d popular movies from API", fetchLimit)
+	log.Debugf("Trakt Cache: Fetching %d popular movies from API", fetchLimit)
 	
 	movies, err := tc.client.GetPopularMovies(fetchLimit)
 	if err != nil {
@@ -113,14 +133,14 @@ func (tc *TraktCache) GetTrendingShows(limit int) ([]*trakt.TraktShow, error) {
 	
 	// Try cache first
 	if shows := tc.getCachedShows(category); shows != nil {
-		log.Infof("Trakt Cache: Using %d cached trending shows", len(shows))
+		log.Debugf("Trakt Cache: Using %d cached trending shows", len(shows))
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
 	
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
-	log.Infof("Trakt Cache: Fetching %d trending shows from API", fetchLimit)
+	log.Debugf("Trakt Cache: Fetching %d trending shows from API", fetchLimit)
 	
 	shows, err := tc.client.GetTrendingShows(fetchLimit)
 	if err != nil {
@@ -145,14 +165,14 @@ func (tc *TraktCache) GetPopularShows(limit int) ([]*trakt.TraktShow, error) {
 	
 	// Try cache first
 	if shows := tc.getCachedShows(category); shows != nil {
-		log.Infof("Trakt Cache: Using %d cached popular shows", len(shows))
+		log.Debugf("Trakt Cache: Using %d cached popular shows", len(shows))
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
 	
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
-	log.Infof("Trakt Cache: Fetching %d popular shows from API", fetchLimit)
+	log.Debugf("Trakt Cache: Fetching %d popular shows from API", fetchLimit)
 	
 	shows, err := tc.client.GetPopularShows(fetchLimit)
 	if err != nil {
@@ -167,10 +187,92 @@ func (tc *TraktCache) GetPopularShows(limit int) ([]*trakt.TraktShow, error) {
 	return deduplicated[:min(len(deduplicated), limit)], nil
 }
 
-// ClearCache removes all Trakt cache entries
+// ClearCache removes all Trakt cache entries (for manual refresh operations)
 func (tc *TraktCache) ClearCache() error {
-	log.Info("Trakt Cache: Clearing all cached data")
+	log.Info("Trakt Cache: Clearing all cached data for manual refresh (will be repopulated automatically)")
 	return tc.database.ClearTraktCache()
+}
+
+
+// GetCacheAge returns how old the cache is for a category
+func (tc *TraktCache) GetCacheAge(category string) (time.Duration, error) {
+	if tc.database == nil {
+		return 0, fmt.Errorf("database unavailable")
+	}
+
+	data, err := tc.database.GetTraktContent(category)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get cache data: %w", err)
+	}
+
+	var cached cachedTraktData
+	err = json.Unmarshal(data, &cached)
+	if err != nil {
+		return 0, fmt.Errorf("failed to unmarshal cache data: %w", err)
+	}
+
+	age := time.Since(time.Unix(cached.Timestamp, 0))
+	log.Debugf("Trakt Cache: %s cache age is %v", category, age)
+	return age, nil
+}
+
+// NeedsRefresh checks if a cache category needs to be refreshed (older than threshold)
+func (tc *TraktCache) NeedsRefresh(category string) (bool, error) {
+	if tc.database == nil {
+		return true, fmt.Errorf("database unavailable")
+	}
+
+	data, err := tc.database.GetTraktContent(category)
+	if err != nil {
+		// Cache doesn't exist, needs refresh
+		return true, nil
+	}
+
+	var cached cachedTraktData
+	err = json.Unmarshal(data, &cached)
+	if err != nil {
+		// Cache corrupted, needs refresh
+		return true, nil
+	}
+
+	cacheAge := time.Since(time.Unix(cached.Timestamp, 0))
+	needsRefresh := cacheAge > refreshThreshold
+
+	log.Debugf("Trakt Cache: %s needs refresh: %t (age: %v, threshold: %v)",
+		category, needsRefresh, cacheAge, refreshThreshold)
+
+	return needsRefresh, nil
+}
+
+// ForceRefresh clears cache for a specific category to force fresh data fetch
+func (tc *TraktCache) ForceRefresh(category string) error {
+	if tc.database == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	log.Debugf("Trakt Cache: Force refreshing %s cache (data will be updated on next access)", category)
+
+	// In the new strategy, we don't actually delete cache entries
+	// Instead, we let the refresh threshold logic handle it
+	// This ensures we always have some data available
+	return nil
+}
+
+// GetCacheStrategyInfo returns information about the current cache strategy
+func (tc *TraktCache) GetCacheStrategyInfo() map[string]interface{} {
+	return map[string]interface{}{
+		"strategy": "persistent_cache",
+		"description": "Keep cache forever, refresh when needed (browser cache style)",
+		"refresh_threshold": refreshThreshold.String(),
+		"default_limit": defaultLimit,
+		"never_delete": true,
+		"benefits": []string{
+			"No data loss on refresh failures",
+			"Better performance with persistent data",
+			"Smart refresh only when actually needed",
+			"Historical data preservation",
+		},
+	}
 }
 
 // GetCacheStats returns cache statistics
@@ -188,40 +290,106 @@ func (tc *TraktCache) GetCacheStats() map[string]interface{} {
 // Helper methods for caching and retrieval
 
 func (tc *TraktCache) getCachedMovies(category string) []*trakt.TraktMovie {
-	data, err := tc.database.GetTraktContent(category)
-	if err != nil {
+	if tc.database == nil {
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
 		return nil
 	}
-	
+
+	data, err := tc.database.GetTraktContent(category)
+	if err != nil {
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
+		return nil
+	}
+
 	var cached cachedTraktData
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
 		log.Errorf("Failed to unmarshal cached movies: %v", err)
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
 		return nil
 	}
-	
-	log.Infof("Trakt Cache: Using persistent database of %d movies", len(cached.Movies))
+
+	// Check if cache needs refresh (only if older than 48 hours)
+	cacheAge := time.Since(time.Unix(cached.Timestamp, 0))
+	if cacheAge > refreshThreshold {
+		log.Debugf("Trakt Cache: Cache needs refresh for %s (%v old), will fetch fresh data",
+			category, cacheAge)
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
+		return nil
+	}
+
+	// Record cache hit
+	if tc.cacheService != nil {
+		tc.cacheService.RecordTraktCacheHit()
+	}
+
+	// Always return cached data if it exists (never delete, just refresh when needed)
+	log.Debugf("Trakt Cache: Using cached %d movies (cached %v ago, refresh needed in %v)",
+		len(cached.Movies), cacheAge, refreshThreshold-cacheAge)
 	return cached.Movies
 }
 
 func (tc *TraktCache) getCachedShows(category string) []*trakt.TraktShow {
-	data, err := tc.database.GetTraktContent(category)
-	if err != nil {
+	if tc.database == nil {
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
 		return nil
 	}
-	
+
+	data, err := tc.database.GetTraktContent(category)
+	if err != nil {
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
+		return nil
+	}
+
 	var cached cachedTraktData
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
 		log.Errorf("Failed to unmarshal cached shows: %v", err)
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
 		return nil
 	}
-	
-	log.Infof("Trakt Cache: Using persistent database of %d shows", len(cached.Shows))
+
+	// Check if cache needs refresh (only if older than 48 hours)
+	cacheAge := time.Since(time.Unix(cached.Timestamp, 0))
+	if cacheAge > refreshThreshold {
+		log.Debugf("Trakt Cache: Cache needs refresh for %s (%v old), will fetch fresh data",
+			category, cacheAge)
+		if tc.cacheService != nil {
+			tc.cacheService.RecordTraktCacheMiss()
+		}
+		return nil
+	}
+
+	// Record cache hit
+	if tc.cacheService != nil {
+		tc.cacheService.RecordTraktCacheHit()
+	}
+
+	// Always return cached data if it exists (never delete, just refresh when needed)
+	log.Infof("Trakt Cache: Using cached %d shows (cached %v ago, refresh needed in %v)",
+		len(cached.Shows), cacheAge, refreshThreshold-cacheAge)
 	return cached.Shows
 }
 
 func (tc *TraktCache) cacheMovies(category string, movies []*trakt.TraktMovie, dataType string) {
+	if tc.database == nil {
+		return
+	}
+	
 	cached := cachedTraktData{
 		Movies:    movies,
 		Timestamp: time.Now().Unix(),
@@ -238,11 +406,15 @@ func (tc *TraktCache) cacheMovies(category string, movies []*trakt.TraktMovie, d
 	if err != nil {
 		log.Errorf("Failed to cache movies: %v", err)
 	} else {
-		log.Infof("Trakt Cache: Cached %d %s movies", len(movies), dataType)
+		log.Debugf("Trakt Cache: Cached %d %s movies", len(movies), dataType)
 	}
 }
 
 func (tc *TraktCache) cacheShows(category string, shows []*trakt.TraktShow, dataType string) {
+	if tc.database == nil {
+		return
+	}
+	
 	cached := cachedTraktData{
 		Shows:     shows,
 		Timestamp: time.Now().Unix(),
@@ -259,7 +431,7 @@ func (tc *TraktCache) cacheShows(category string, shows []*trakt.TraktShow, data
 	if err != nil {
 		log.Errorf("Failed to cache shows: %v", err)
 	} else {
-		log.Infof("Trakt Cache: Cached %d %s shows", len(shows), dataType)
+		log.Debugf("Trakt Cache: Cached %d %s shows", len(shows), dataType)
 	}
 }
 

@@ -1,0 +1,1209 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+    "sort"
+	"regexp"
+	"strconv"
+	"time"
+
+	"gitlab.com/dx616b/streamx/internal/cinemeta"
+    appmodel "gitlab.com/dx616b/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/database"
+	"gitlab.com/dx616b/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
+    "gitlab.com/dx616b/streamx/internal/logging"
+)
+
+type EpisodeDiscoveryService struct {
+	database      *database.Database
+	prowlarrClient *prowlarr.Prowlarr
+	cacheService  *CacheService
+	cinemetaClient *cinemeta.CineMeta
+}
+
+type EpisodeDiscoveryResult struct {
+	SeriesID           string                 `json:"series_id"`
+	SeasonNumber       int                    `json:"season_number"`
+	DiscoveredEpisodes []int                  `json:"discovered_episodes"`
+	MissingEpisodes    []int                  `json:"missing_episodes"`
+	CoveragePercentage float64                `json:"coverage_percentage"`
+	EpisodeDetails     []EpisodeDiscoveryInfo `json:"episode_details"`
+	LastUpdated        time.Time              `json:"last_updated"`
+}
+
+type EpisodeDiscoveryInfo struct {
+	EpisodeNumber int      `json:"episode_number"`
+	TorrentTitles []string `json:"torrent_titles"`
+	Qualities     []string `json:"qualities"`
+	Indexers      []string `json:"indexers"`
+	BestQuality   string   `json:"best_quality"`
+}
+
+type SeriesEpisodeStats struct {
+	SeriesID           string                 `json:"series_id"`
+	TotalSeasons       int                    `json:"total_seasons"`
+	SeasonStats        []SeasonEpisodeStats   `json:"season_stats"`
+	OverallCoverage    float64                `json:"overall_coverage"`
+	TotalEpisodes      int                    `json:"total_episodes"`
+	TotalDiscovered    int                    `json:"total_discovered"`
+	LastUpdated        time.Time              `json:"last_updated"`
+}
+
+type SeasonEpisodeStats struct {
+	SeasonNumber       int     `json:"season_number"`
+	TotalEpisodes      int     `json:"total_episodes"`
+	DiscoveredEpisodes int     `json:"discovered_episodes"`
+	CoveragePercentage float64 `json:"coverage_percentage"`
+	MissingEpisodes    []int   `json:"missing_episodes"`
+}
+
+func NewEpisodeDiscoveryService(db *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheService *CacheService, cinemetaClient *cinemeta.CineMeta) *EpisodeDiscoveryService {
+	return &EpisodeDiscoveryService{
+		database:       db,
+		prowlarrClient: prowlarrClient,
+		cacheService:   cacheService,
+		cinemetaClient: cinemetaClient,
+	}
+}
+
+// DiscoverEpisodes searches for all available episodes in a series season
+func (s *EpisodeDiscoveryService) DiscoverEpisodes(seriesID string, season int) (*EpisodeDiscoveryResult, error) {
+    log.Debugf("EpisodeDiscovery: Starting episode discovery for series %s season %d", seriesID, season)
+    if s.database == nil {
+        return nil, fmt.Errorf("database unavailable")
+    }
+	
+	// Check if we have recent discovery data (within 24 hours)
+	if coverage, err := s.database.GetEpisodeCoverage(seriesID, season); err == nil {
+		if time.Since(coverage.LastUpdated) < 24*time.Hour {
+			log.Debugf("EpisodeDiscovery: Using cached coverage data for %s S%d (age: %v)", 
+				seriesID, season, time.Since(coverage.LastUpdated))
+			return s.buildDiscoveryResult(seriesID, season, coverage)
+		}
+	}
+	
+	// Perform fresh discovery
+	episodes, err := s.performEpisodeDiscovery(seriesID, season)
+	if err != nil {
+		return nil, fmt.Errorf("failed to perform episode discovery: %w", err)
+	}
+	
+	// Calculate coverage
+	coverage := s.calculateCoverage(seriesID, season, episodes)
+	
+    // Store coverage in database
+    if s.database != nil {
+        if err := s.database.SetEpisodeCoverage(
+		seriesID, season, coverage.TotalEpisodes, coverage.DiscoveredEpisodes,
+        coverage.MissingEpisodes, coverage.CoveragePercentage); err != nil {
+            log.Errorf("EpisodeDiscovery: Failed to store coverage: %v", err)
+        }
+    } else {
+        log.Warn("EpisodeDiscovery: database unavailable, skipping coverage store")
+    }
+	
+	// Convert discovered episodes to torrent cache entries
+	if err := s.convertEpisodesToTorrentCache(seriesID, season); err != nil {
+		log.Warnf("EpisodeDiscovery: Failed to convert episodes to torrent cache: %v", err)
+		// Don't fail the entire discovery process for this
+	}
+	
+	return s.buildDiscoveryResult(seriesID, season, coverage)
+}
+
+// DiscoverEpisodesForce performs discovery bypassing the cached coverage age check
+func (s *EpisodeDiscoveryService) DiscoverEpisodesForce(seriesID string, season int) (*EpisodeDiscoveryResult, error) {
+    log.Debugf("EpisodeDiscovery: Force discovery for series %s season %d", seriesID, season)
+    if s.database == nil {
+        return nil, fmt.Errorf("database unavailable")
+    }
+
+    episodes, err := s.performEpisodeDiscovery(seriesID, season)
+    if err != nil {
+        return nil, fmt.Errorf("failed to perform episode discovery: %w", err)
+    }
+
+    coverage := s.calculateCoverage(seriesID, season, episodes)
+    if s.database != nil {
+        if err := s.database.SetEpisodeCoverage(
+            seriesID, season, coverage.TotalEpisodes, coverage.DiscoveredEpisodes,
+            coverage.MissingEpisodes, coverage.CoveragePercentage); err != nil {
+            log.Errorf("EpisodeDiscovery: Failed to store coverage (force): %v", err)
+        }
+    }
+
+    if err := s.convertEpisodesToTorrentCache(seriesID, season); err != nil {
+        log.Warnf("EpisodeDiscovery: Failed to convert episodes to torrent cache (force): %v", err)
+    }
+
+    return s.buildDiscoveryResult(seriesID, season, coverage)
+}
+
+// performEpisodeDiscovery searches Prowlarr for all episodes in a season
+func (s *EpisodeDiscoveryService) performEpisodeDiscovery(seriesID string, season int) ([]database.EpisodeDiscovery, error) {
+	if s.prowlarrClient == nil {
+		return nil, fmt.Errorf("prowlarr client not configured")
+	}
+	
+	log.Debugf("EpisodeDiscovery: Starting efficient season search for %s S%d", seriesID, season)
+	
+	// Convert IMDB ID to series name if needed
+	seriesName := s.getSeriesNameFromID(seriesID)
+	if seriesName == "" {
+		seriesName = seriesID // Fallback to original ID
+	}
+	
+	// Get all enabled indexers once
+	indexers, err := s.prowlarrClient.GetAllIndexers()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get indexers: %w", err)
+	}
+	
+	var allEpisodes []database.EpisodeDiscovery
+	
+	// Search patterns to try (in order of preference)
+	searchPatterns := []string{
+		fmt.Sprintf("%s Season %d", seriesName, season),           // "Game of Thrones Season 1"
+		fmt.Sprintf("%s S%d", seriesName, season),                 // "Game of Thrones S1"
+		fmt.Sprintf("%s S%02d", seriesName, season),               // "Game of Thrones S01"
+	}
+	
+	// Try each search pattern
+	for _, searchQuery := range searchPatterns {
+		log.Debugf("EpisodeDiscovery: Trying search pattern: %s", searchQuery)
+		
+		var seasonResults []*prowlarr.Torrent
+		
+		// Search each enabled indexer
+		for _, indexer := range indexers {
+			if !indexer.Enable {
+				continue
+			}
+			
+			// Use the existing SearchSeriesTorrents method from prowlarr client
+			results, err := s.prowlarrClient.SearchSeriesTorrents(indexer, searchQuery)
+			if err != nil {
+				log.Debugf("EpisodeDiscovery: Failed to search indexer %s: %v", indexer.Name, err)
+				continue
+			}
+			
+			seasonResults = append(seasonResults, results...)
+		}
+		
+		// Extract episodes from season results
+		episodes := s.extractEpisodesFromResults(seriesID, season, seasonResults)
+		allEpisodes = append(allEpisodes, episodes...)
+		
+		// If we found episodes, we can stop trying other patterns
+		if len(episodes) > 0 {
+			log.Debugf("EpisodeDiscovery: Found %d episodes using pattern: %s", len(episodes), searchQuery)
+			break
+		}
+	}
+	
+	// If no episodes found with season search, try individual episode searches (limited)
+	if len(allEpisodes) == 0 {
+		log.Debugf("EpisodeDiscovery: No episodes found with season search, trying limited episode search")
+		allEpisodes = s.searchIndividualEpisodes(seriesID, season, indexers, 10) // Only search first 10 episodes
+	}
+	
+	log.Debugf("EpisodeDiscovery: Found %d total episode discoveries for %s S%d", len(allEpisodes), seriesID, season)
+	return allEpisodes, nil
+}
+
+// extractEpisodesFromResults extracts episode information from season search results
+func (s *EpisodeDiscoveryService) extractEpisodesFromResults(seriesID string, season int, results []*prowlarr.Torrent) []database.EpisodeDiscovery {
+	var episodes []database.EpisodeDiscovery
+	episodeMap := make(map[int]*database.EpisodeDiscovery) // episode number -> best episode discovery
+	
+	for _, result := range results {
+		// Parse the torrent title to extract episode information
+		metaInfo := titleparser.Parse(result.Title)
+		
+		// Check if this torrent is for the season we're looking for
+		if metaInfo.FromSeason == season || metaInfo.ToSeason == season {
+			episodeNum := metaInfo.Episode
+			if episodeNum == 0 {
+				// Try to extract episode number from title using regex
+				episodeNum = s.extractEpisodeNumberFromTitle(result.Title, season)
+			}
+			
+			if episodeNum > 0 {
+				quality := s.extractQuality(result.Title)
+				
+				episodeDiscovery := database.EpisodeDiscovery{
+					SeriesID:      seriesID,
+					SeasonNumber:  season,
+					EpisodeNumber: episodeNum,
+					TorrentTitle:  result.Title,
+					Quality:       quality,
+					IndexerName:   "unknown",
+					DiscoveredAt:  time.Now(),
+				}
+				
+				// Keep the best quality torrent for each episode
+				if existing, exists := episodeMap[episodeNum]; !exists || s.isBetterQuality(quality, existing.Quality) {
+					episodeMap[episodeNum] = &episodeDiscovery
+				}
+			}
+		}
+	}
+	
+	// Convert map to slice and store in database
+	for _, episode := range episodeMap {
+		if err := s.database.SetEpisodeDiscovery(
+			episode.SeriesID, episode.SeasonNumber, episode.EpisodeNumber, 
+			episode.TorrentTitle, episode.Quality, episode.IndexerName); err != nil {
+			log.Errorf("EpisodeDiscovery: Failed to store episode discovery: %v", err)
+		}
+		episodes = append(episodes, *episode)
+	}
+	
+	return episodes
+}
+
+// searchIndividualEpisodes searches for individual episodes (fallback method)
+func (s *EpisodeDiscoveryService) searchIndividualEpisodes(seriesID string, season int, indexers []*prowlarr.Indexer, maxEpisodes int) []database.EpisodeDiscovery {
+	var allEpisodes []database.EpisodeDiscovery
+	
+	for episode := 1; episode <= maxEpisodes; episode++ {
+		searchQuery := fmt.Sprintf("%s S%02dE%02d", seriesID, season, episode)
+		
+		var results []*prowlarr.Torrent
+		for _, indexer := range indexers {
+			if !indexer.Enable {
+				continue
+			}
+			
+			// Search for this specific episode
+			episodeResults, err := s.prowlarrClient.SearchSeriesTorrents(indexer, searchQuery)
+			if err != nil {
+				continue
+			}
+			
+			results = append(results, episodeResults...)
+		}
+		
+		// Process results for this episode
+		for _, result := range results {
+			if s.isEpisodeMatch(result.Title, season, episode) {
+				quality := s.extractQuality(result.Title)
+				
+				episodeDiscovery := database.EpisodeDiscovery{
+					SeriesID:      seriesID,
+					SeasonNumber:  season,
+					EpisodeNumber: episode,
+					TorrentTitle:  result.Title,
+					Quality:       quality,
+					IndexerName:   "unknown",
+					DiscoveredAt:  time.Now(),
+				}
+				
+				// Store in database
+				if err := s.database.SetEpisodeDiscovery(
+					seriesID, season, episode, result.Title, quality, "unknown"); err != nil {
+					log.Errorf("EpisodeDiscovery: Failed to store episode discovery: %v", err)
+				}
+				
+				allEpisodes = append(allEpisodes, episodeDiscovery)
+				break // Found an episode, move to next
+			}
+		}
+	}
+	
+	return allEpisodes
+}
+
+// extractEpisodeNumberFromTitle extracts episode number from torrent title using regex
+func (s *EpisodeDiscoveryService) extractEpisodeNumberFromTitle(title string, season int) int {
+	// Common episode patterns
+	patterns := []string{
+		fmt.Sprintf(`(?i)S%02dE(\d{1,2})`, season),           // S01E01, S01E1
+		fmt.Sprintf(`(?i)Season\s*%d.*Episode\s*(\d{1,2})`, season), // Season 1 Episode 1
+		fmt.Sprintf(`(?i)%d\.(\d{1,2})`, season),             // 1.1, 1.01
+	}
+	
+	for _, pattern := range patterns {
+		re := regexp.MustCompile(pattern)
+		matches := re.FindStringSubmatch(title)
+		if len(matches) >= 2 {
+			if episodeNum, err := strconv.Atoi(matches[1]); err == nil {
+				return episodeNum
+			}
+		}
+	}
+	
+	return 0
+}
+
+// searchAlternativePatterns tries different search patterns for episode discovery
+func (s *EpisodeDiscoveryService) searchAlternativePatterns(seriesID string, season, episode int) []database.EpisodeDiscovery {
+	var episodes []database.EpisodeDiscovery
+	
+	// Alternative patterns to try
+	patterns := []string{
+		fmt.Sprintf("%s %d.%d", seriesID, season, episode),           // S01E01 -> 1.1
+		fmt.Sprintf("%s Season %d Episode %d", seriesID, season, episode), // Full format
+		fmt.Sprintf("%s S%d E%d", seriesID, season, episode),         // Space separated
+	}
+	
+	for _, pattern := range patterns {
+		// Get all indexers and search each one
+		indexers, err := s.prowlarrClient.GetAllIndexers()
+		if err != nil {
+			continue
+		}
+		
+		var results []*prowlarr.Torrent
+		for _, indexer := range indexers {
+			if !indexer.Enable {
+				continue
+			}
+			
+			// Search for series torrents
+			torrents, err := s.prowlarrClient.SearchSeriesTorrents(indexer, pattern)
+			if err != nil {
+				continue
+			}
+			
+			results = append(results, torrents...)
+		}
+		
+		for _, result := range results {
+			if s.isEpisodeMatch(result.Title, season, episode) {
+				quality := s.extractQuality(result.Title)
+				episodeDiscovery := database.EpisodeDiscovery{
+					SeriesID:      seriesID,
+					SeasonNumber:  season,
+					EpisodeNumber: episode,
+					TorrentTitle:  result.Title,
+					Quality:       quality,
+					IndexerName:   "unknown", // Torrent struct doesn't have indexer info
+					DiscoveredAt:  time.Now(),
+				}
+				
+				// Store in database
+				s.database.SetEpisodeDiscovery(seriesID, season, episode, result.Title, quality, "unknown")
+				episodes = append(episodes, episodeDiscovery)
+			}
+		}
+	}
+	
+	return episodes
+}
+
+// isEpisodeMatch checks if a torrent title matches the expected season/episode
+func (s *EpisodeDiscoveryService) isEpisodeMatch(title string, season, episode int) bool {
+	// Parse title using existing title parser
+	metaInfo := titleparser.Parse(title)
+	
+	// Check if season and episode match
+	if metaInfo.FromSeason == season && metaInfo.Episode == episode {
+		return true
+	}
+	
+	// Additional regex patterns for episode matching
+	patterns := []string{
+		fmt.Sprintf(`(?i)S%02dE%02d`, season, episode),
+		fmt.Sprintf(`(?i)Season\s*%d.*Episode\s*%d`, season, episode),
+		fmt.Sprintf(`(?i)%d\.%d`, season, episode),
+	}
+	
+	for _, pattern := range patterns {
+		matched, _ := regexp.MatchString(pattern, title)
+		if matched {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// extractQuality extracts quality information from torrent title
+func (s *EpisodeDiscoveryService) extractQuality(title string) string {
+	metaInfo := titleparser.Parse(title)
+	
+	// Priority order for quality
+	if metaInfo.Resolution > 0 {
+		return fmt.Sprintf("%dp", metaInfo.Resolution)
+	}
+	
+	if metaInfo.Quality != "" {
+		return metaInfo.Quality
+	}
+	
+	// Fallback quality detection
+	qualityPatterns := map[string]string{
+		`(?i)4K|2160p`: "4K",
+		`(?i)1080p`:    "1080p",
+		`(?i)720p`:     "720p",
+		`(?i)480p`:     "480p",
+		`(?i)HD`:       "HD",
+		`(?i)SD`:       "SD",
+	}
+	
+	for pattern, quality := range qualityPatterns {
+		matched, _ := regexp.MatchString(pattern, title)
+		if matched {
+			return quality
+		}
+	}
+	
+	return "Unknown"
+}
+
+// getLastEpisodeNumber returns the highest episode number found
+func (s *EpisodeDiscoveryService) getLastEpisodeNumber(episodes []database.EpisodeDiscovery) int {
+	maxEpisode := 0
+	for _, ep := range episodes {
+		if ep.EpisodeNumber > maxEpisode {
+			maxEpisode = ep.EpisodeNumber
+		}
+	}
+	return maxEpisode
+}
+
+// calculateCoverage calculates episode coverage statistics
+func (s *EpisodeDiscoveryService) calculateCoverage(seriesID string, season int, episodes []database.EpisodeDiscovery) *database.EpisodeCoverage {
+	// Get unique episode numbers
+	episodeMap := make(map[int]bool)
+	for _, ep := range episodes {
+		episodeMap[ep.EpisodeNumber] = true
+	}
+	
+	var discoveredEpisodes []int
+	for episode := range episodeMap {
+		discoveredEpisodes = append(discoveredEpisodes, episode)
+	}
+	
+	// Estimate total episodes (assume up to highest discovered + 5)
+	totalEpisodes := s.estimateTotalEpisodes(seriesID, season, discoveredEpisodes)
+	
+	// Find missing episodes
+	var missingEpisodes []int
+	for episode := 1; episode <= totalEpisodes; episode++ {
+		if !episodeMap[episode] {
+			missingEpisodes = append(missingEpisodes, episode)
+		}
+	}
+	
+	coveragePercentage := float64(len(discoveredEpisodes)) / float64(totalEpisodes) * 100
+	
+	return &database.EpisodeCoverage{
+		SeriesID:           seriesID,
+		SeasonNumber:       season,
+		TotalEpisodes:      totalEpisodes,
+		DiscoveredEpisodes: len(discoveredEpisodes),
+		MissingEpisodes:    missingEpisodes,
+		CoveragePercentage: coveragePercentage,
+		LastUpdated:        time.Now(),
+	}
+}
+
+// estimateTotalEpisodes estimates the total number of episodes in a season
+func (s *EpisodeDiscoveryService) estimateTotalEpisodes(seriesID string, season int, discoveredEpisodes []int) int {
+	if len(discoveredEpisodes) == 0 {
+		return 10 // Default assumption
+	}
+	
+	// Find the highest episode number
+	maxEpisode := 0
+	for _, ep := range discoveredEpisodes {
+		if ep > maxEpisode {
+			maxEpisode = ep
+		}
+	}
+	
+	// Add some buffer (5 episodes) to account for episodes that might not have torrents yet
+	return maxEpisode + 5
+}
+
+// buildDiscoveryResult builds the discovery result from coverage data
+func (s *EpisodeDiscoveryService) buildDiscoveryResult(seriesID string, season int, coverage *database.EpisodeCoverage) (*EpisodeDiscoveryResult, error) {
+    if s.database == nil {
+        return nil, fmt.Errorf("database unavailable")
+    }
+    // Get detailed episode information
+    episodes, err := s.database.GetDiscoveredEpisodes(seriesID, season)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get discovered episodes: %w", err)
+	}
+	
+	// Group episodes by episode number
+	episodeMap := make(map[int][]database.EpisodeDiscovery)
+	for _, ep := range episodes {
+		episodeMap[ep.EpisodeNumber] = append(episodeMap[ep.EpisodeNumber], ep)
+	}
+	
+	// Build episode details
+	var episodeDetails []EpisodeDiscoveryInfo
+	for episodeNum, discoveries := range episodeMap {
+		var torrentTitles, qualities, indexers []string
+		bestQuality := ""
+		
+		for _, discovery := range discoveries {
+			torrentTitles = append(torrentTitles, discovery.TorrentTitle)
+			qualities = append(qualities, discovery.Quality)
+			indexers = append(indexers, discovery.IndexerName)
+			
+			// Determine best quality
+			if s.isBetterQuality(discovery.Quality, bestQuality) {
+				bestQuality = discovery.Quality
+			}
+		}
+		
+		episodeDetails = append(episodeDetails, EpisodeDiscoveryInfo{
+			EpisodeNumber: episodeNum,
+			TorrentTitles: torrentTitles,
+			Qualities:     qualities,
+			Indexers:      indexers,
+			BestQuality:   bestQuality,
+		})
+	}
+	
+    // Build discovered episode list from details map (keys of episodeMap)
+    var discovered []int
+    for episodeNum := range episodeMap {
+        discovered = append(discovered, episodeNum)
+    }
+    // Sort discovered for stable output
+    sort.Ints(discovered)
+
+    return &EpisodeDiscoveryResult{
+        SeriesID:           seriesID,
+        SeasonNumber:       season,
+        DiscoveredEpisodes: discovered,
+        MissingEpisodes:    coverage.MissingEpisodes,
+        CoveragePercentage: coverage.CoveragePercentage,
+        EpisodeDetails:     episodeDetails,
+        LastUpdated:        coverage.LastUpdated,
+    }, nil
+}
+
+// isBetterQuality compares two quality strings and returns true if first is better
+func (s *EpisodeDiscoveryService) isBetterQuality(quality1, quality2 string) bool {
+	qualityRank := map[string]int{
+		"4K":     5,
+		"2160p":  5,
+		"1080p":  4,
+		"720p":   3,
+		"480p":   2,
+		"HD":     2,
+		"SD":     1,
+		"Unknown": 0,
+	}
+	
+	rank1 := qualityRank[quality1]
+	rank2 := qualityRank[quality2]
+	
+	return rank1 > rank2
+}
+
+// GetSeriesEpisodeStats returns comprehensive episode statistics for a series
+func (s *EpisodeDiscoveryService) GetSeriesEpisodeStats(seriesID string) (*SeriesEpisodeStats, error) {
+	// Get coverage stats from database
+	stats, err := s.database.GetSeriesCoverageStats(seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get series coverage stats: %w", err)
+	}
+	
+	// Build season stats
+	var seasonStats []SeasonEpisodeStats
+	seasonsData := stats["seasons"].([]map[string]interface{})
+	
+	for _, seasonData := range seasonsData {
+		seasonStats = append(seasonStats, SeasonEpisodeStats{
+			SeasonNumber:       seasonData["season"].(int),
+			TotalEpisodes:      seasonData["total_episodes"].(int),
+			DiscoveredEpisodes: seasonData["discovered"].(int),
+			CoveragePercentage: seasonData["coverage_percent"].(float64),
+			MissingEpisodes:    []int{}, // Would need to be populated from database
+		})
+	}
+	
+	return &SeriesEpisodeStats{
+		SeriesID:        seriesID,
+		TotalSeasons:    len(seasonStats),
+		SeasonStats:     seasonStats,
+		OverallCoverage: stats["overall_coverage"].(float64),
+		TotalEpisodes:   stats["total_episodes"].(int),
+		TotalDiscovered: stats["total_discovered"].(int),
+		LastUpdated:     time.Now(),
+	}, nil
+}
+
+// ValidateEpisodeCoverage validates and updates episode coverage for a series
+func (s *EpisodeDiscoveryService) ValidateEpisodeCoverage(seriesID string, season int) (*EpisodeDiscoveryResult, error) {
+	log.Debugf("EpisodeDiscovery: Validating coverage for %s S%d", seriesID, season)
+	
+	// Get current coverage
+	coverage, err := s.database.GetEpisodeCoverage(seriesID, season)
+	if err != nil {
+		// No coverage data, perform fresh discovery
+		return s.DiscoverEpisodes(seriesID, season)
+	}
+	
+	// Check if coverage is recent (within 6 hours)
+	if time.Since(coverage.LastUpdated) > 6*time.Hour {
+		log.Debugf("EpisodeDiscovery: Coverage data is stale (%v), performing fresh discovery", 
+			time.Since(coverage.LastUpdated))
+		return s.DiscoverEpisodes(seriesID, season)
+	}
+	
+	// Return cached coverage
+	return s.buildDiscoveryResult(seriesID, season, coverage)
+}
+
+// CleanupOldDiscoveries performs episode discovery maintenance (keep forever strategy)
+func (s *EpisodeDiscoveryService) CleanupOldDiscoveries(retentionDays int) error {
+	log.Debugf("EpisodeDiscovery: Performing maintenance (keeping all discovery data forever)")
+	return s.database.CleanupEpisodeDiscovery(retentionDays)
+}
+
+// StartProactiveDiscovery starts a background service for proactive episode discovery
+func (s *EpisodeDiscoveryService) StartProactiveDiscovery(traktService *TraktService) {
+	log.Debug("EpisodeDiscovery: Starting proactive episode discovery service")
+    if s.database == nil {
+        log.Warn("EpisodeDiscovery: Database unavailable, skipping proactive discovery service")
+        return
+    }
+	
+	// Run every 6 hours
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	
+	// Run immediately on startup
+	go s.runProactiveDiscovery(traktService)
+	
+	// Then run on schedule
+	for range ticker.C {
+		go s.runProactiveDiscovery(traktService)
+	}
+}
+
+// runProactiveDiscovery performs proactive episode discovery for popular series
+func (s *EpisodeDiscoveryService) runProactiveDiscovery(traktService *TraktService) {
+	log.Debug("EpisodeDiscovery: Running proactive episode discovery")
+	
+    if traktService == nil || s.database == nil {
+		log.Warn("EpisodeDiscovery: Trakt service not available for proactive discovery")
+		return
+	}
+	
+	// Get trending and popular shows
+	trendingShows, err := s.getTrendingShows(traktService)
+	if err != nil {
+		log.Errorf("EpisodeDiscovery: Failed to get trending shows: %v", err)
+		return
+	}
+	
+	popularShows, err := s.getPopularShows(traktService)
+	if err != nil {
+		log.Errorf("EpisodeDiscovery: Failed to get popular shows: %v", err)
+		return
+	}
+	
+	// Combine and deduplicate shows
+	allShows := s.combineAndDeduplicateShows(trendingShows, popularShows)
+	
+	log.Debugf("EpisodeDiscovery: Proactively discovering episodes for %d shows", len(allShows))
+	
+	// Discover episodes for each show
+	for _, show := range allShows {
+		s.discoverEpisodesForShow(show)
+	}
+	
+	log.Debug("EpisodeDiscovery: Proactive episode discovery completed")
+}
+
+// getTrendingShows retrieves trending shows from Trakt
+func (s *EpisodeDiscoveryService) getTrendingShows(traktService *TraktService) ([]ProactiveShow, error) {
+	// Get trending shows from Trakt cache
+	trendingShows, err := traktService.traktCache.GetTrendingShows(10)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get trending shows: %w", err)
+	}
+	
+	var shows []ProactiveShow
+	for _, show := range trendingShows {
+		shows = append(shows, ProactiveShow{
+			IMDBID:      show.IDs.IMDB,
+			Title:       show.Title,
+			SeasonCount: 0, // TraktShow doesn't have SeasonCount field
+			Priority:    "trending",
+		})
+	}
+	
+	return shows, nil
+}
+
+// getPopularShows retrieves popular shows from Trakt
+func (s *EpisodeDiscoveryService) getPopularShows(traktService *TraktService) ([]ProactiveShow, error) {
+	// Get popular shows from Trakt cache
+	popularShows, err := traktService.traktCache.GetPopularShows(15)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get popular shows: %w", err)
+	}
+	
+	var shows []ProactiveShow
+	for _, show := range popularShows {
+		shows = append(shows, ProactiveShow{
+			IMDBID:      show.IDs.IMDB,
+			Title:       show.Title,
+			SeasonCount: 0, // TraktShow doesn't have SeasonCount field
+			Priority:    "popular",
+		})
+	}
+	
+	return shows, nil
+}
+
+// combineAndDeduplicateShows combines trending and popular shows, removing duplicates
+func (s *EpisodeDiscoveryService) combineAndDeduplicateShows(trending, popular []ProactiveShow) []ProactiveShow {
+	seen := make(map[string]bool)
+	var combined []ProactiveShow
+	
+	// Add trending shows first (higher priority)
+	for _, show := range trending {
+		if !seen[show.IMDBID] {
+			seen[show.IMDBID] = true
+			combined = append(combined, show)
+		}
+	}
+	
+	// Add popular shows (lower priority)
+	for _, show := range popular {
+		if !seen[show.IMDBID] {
+			seen[show.IMDBID] = true
+			combined = append(combined, show)
+		}
+	}
+	
+	return combined
+}
+
+// discoverEpisodesForShow discovers episodes for a specific show
+func (s *EpisodeDiscoveryService) discoverEpisodesForShow(show ProactiveShow) {
+	log.Debugf("EpisodeDiscovery: Discovering episodes for %s (%s)", show.IMDBID, show.Title)
+    if s.database == nil {
+        log.Warn("EpisodeDiscovery: Database unavailable, skipping discoverEpisodesForShow")
+        return
+    }
+	
+	// Determine how many seasons to discover based on priority and show length
+	seasonsToDiscover := s.getSeasonsToDiscover(show)
+	
+	for season := 1; season <= seasonsToDiscover; season++ {
+		// Check if we already have recent discovery data
+        coverage, err := s.database.GetEpisodeCoverage(show.IMDBID, season)
+		if err == nil && time.Since(coverage.LastUpdated) < 12*time.Hour {
+			log.Debugf("EpisodeDiscovery: Skipping %s S%d (recently discovered)", show.IMDBID, season)
+			continue
+		}
+		
+		// Discover episodes for this season
+		_, err = s.DiscoverEpisodes(show.IMDBID, season)
+		if err != nil {
+			log.Warnf("EpisodeDiscovery: Failed to discover episodes for %s S%d: %v", show.IMDBID, season, err)
+			continue
+		}
+		
+		log.Debugf("EpisodeDiscovery: Discovered episodes for %s S%d", show.IMDBID, season)
+		
+        // Removed delay for cached or sequential discoveries to avoid latency
+	}
+}
+
+// getSeasonsToDiscover determines how many seasons to discover based on show priority and length
+func (s *EpisodeDiscoveryService) getSeasonsToDiscover(show ProactiveShow) int {
+	// Base seasons to discover
+	baseSeasons := 2
+	
+	// Adjust based on priority
+	if show.Priority == "trending" {
+		baseSeasons = 1 // Trending shows get fewer seasons
+	} else if show.Priority == "popular" {
+		baseSeasons = 3 // Popular shows get more seasons
+	}
+	
+	// Adjust based on show length
+	if show.SeasonCount > 0 {
+		// Don't discover more than half the total seasons or 5 seasons, whichever is smaller
+		maxSeasons := min(show.SeasonCount/2, 5)
+		if baseSeasons > maxSeasons {
+			baseSeasons = maxSeasons
+		}
+	}
+	
+	return baseSeasons
+}
+
+// ProactiveShow represents a show for proactive episode discovery
+type ProactiveShow struct {
+	IMDBID      string `json:"imdb_id"`
+	Title       string `json:"title"`
+	SeasonCount int    `json:"season_count"`
+	Priority    string `json:"priority"` // "trending" or "popular"
+}
+
+// getSeriesNameFromID converts IMDB ID to series name using CineMeta
+func (s *EpisodeDiscoveryService) getSeriesNameFromID(seriesID string) string {
+	// Check if it's an IMDB ID (starts with tt)
+	if len(seriesID) > 2 && seriesID[:2] == "tt" {
+		// Try to get series name from CineMeta
+		if s.cinemetaClient != nil {
+			metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
+			if err == nil && metaInfo != nil && metaInfo.Name != "" {
+				log.Debugf("EpisodeDiscovery: Got series name from CineMeta: %s -> %s", seriesID, metaInfo.Name)
+				return metaInfo.Name
+			}
+			log.Debugf("EpisodeDiscovery: Failed to get series name from CineMeta for %s: %v", seriesID, err)
+		}
+		
+		// Fallback to hardcoded mapping for common series
+		// TODO: Implement better fallback mechanism
+		return s.getCommonSeriesName(seriesID)
+	}
+	
+	return seriesID // Return as-is if not an IMDB ID
+}
+
+// getCommonSeriesName returns series name for common IMDB IDs
+func (s *EpisodeDiscoveryService) getCommonSeriesName(imdbID string) string {
+	// Common series mapping (this could be expanded or moved to a database)
+	seriesMap := map[string]string{
+		"tt0944947": "Game of Thrones",
+		"tt0903747": "Breaking Bad",
+		"tt2861424": "Rick and Morty",
+		"tt4574334": "Stranger Things",
+		"tt4154756": "The Walking Dead",
+		"tt0898266": "The Big Bang Theory",
+		"tt1475582": "Sherlock",
+		"tt2442560": "Peaky Blinders",
+		"tt2306299": "Vikings",
+		"tt0904208": "Californication",
+	}
+	
+	if name, exists := seriesMap[imdbID]; exists {
+		return name
+	}
+	
+	return "" // Return empty if not found
+}
+
+// convertEpisodesToTorrentCache converts discovered episodes to torrent cache entries (only if Prowlarr has real results)
+func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string, season int) error {
+	log.Debugf("EpisodeDiscovery: Converting discovered episodes to real torrent cache for %s S%d", seriesID, season)
+	
+	// Get discovered episodes from database
+	episodes, err := s.database.GetDiscoveredEpisodes(seriesID, season)
+	if err != nil {
+		return fmt.Errorf("failed to get discovered episodes: %w", err)
+	}
+	
+	if len(episodes) == 0 {
+		log.Debugf("EpisodeDiscovery: No discovered episodes to convert for %s S%d", seriesID, season)
+		return nil
+	}
+	
+    // Prefer season-wide search: bucket torrents by episode and persist
+    seasonBuckets := s.buildSeasonRecordsFromProwlarr(seriesID, season)
+    persisted := 0
+    for ep, recs := range seasonBuckets {
+        if len(recs) == 0 { continue }
+        data, err := json.Marshal(recs)
+        if err != nil { continue }
+        title := s.getSeriesNameFromID(seriesID)
+        if title == "" { title = seriesID }
+        cacheKey := fmt.Sprintf("series:%s:s%02de%02d", seriesID, season, ep)
+        if err := s.database.SetTorrentResults(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", title, season, ep), "series", data); err == nil {
+            persisted++
+        }
+    }
+    log.Debugf("EpisodeDiscovery: Season-wide conversion created %d torrent cache entries for %s S%d", persisted, seriesID, season)
+    
+    log.Debugf("EpisodeDiscovery: Successfully created %d real torrent cache entries for %s S%d", persisted, seriesID, season)
+	return nil
+}
+
+// createTorrentCacheEntry creates a torrent cache entry for a specific episode
+func (s *EpisodeDiscoveryService) createTorrentCacheEntry(seriesID string, season, episode int, episodeData *database.EpisodeDiscovery) error {
+    // Create episode-specific cache key (normalized)
+    cacheKey := fmt.Sprintf("series:%s:s%02de%02d", seriesID, season, episode)
+	
+	// Check if cache entry already exists
+	if _, err := s.database.GetTorrentResults(cacheKey); err == nil {
+		log.Debugf("EpisodeDiscovery: Torrent cache already exists for %s S%dE%d", seriesID, season, episode)
+		return nil
+	}
+	
+    // Try to fetch rich torrents from Prowlarr for this episode
+    records := s.buildEpisodeRecordsFromProwlarr(seriesID, season, episode, episodeData)
+
+    // Only cache if we have real Prowlarr results
+    if len(records) == 0 {
+        log.Debugf("EpisodeDiscovery: No Prowlarr results for %s S%dE%d, skipping cache creation (this is normal if no torrents match this specific episode)", seriesID, season, episode)
+        return nil
+    }
+
+    log.Infof("EpisodeDiscovery: Found %d real Prowlarr torrents for %s S%dE%d", len(records), seriesID, season, episode)
+
+    // Serialize
+    torrentData, err := json.Marshal(records)
+    if err != nil {
+        return fmt.Errorf("failed to serialize stream record: %w", err)
+    }
+
+    // Store in torrent cache
+    seriesTitle := s.getSeriesNameFromID(seriesID)
+    if seriesTitle == "" {
+        seriesTitle = seriesID
+    }
+
+    err = s.database.SetTorrentResults(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", seriesTitle, season, episode), "series", torrentData)
+    if err != nil {
+        return fmt.Errorf("failed to store torrent cache: %w", err)
+    }
+
+    log.Debugf("EpisodeDiscovery: Created real torrent cache entry for %s S%dE%d (%d torrents)", seriesID, season, episode, len(records))
+    return nil
+}
+
+
+// buildEpisodeRecordsFromProwlarr builds rich records by querying Prowlarr
+func (s *EpisodeDiscoveryService) buildEpisodeRecordsFromProwlarr(seriesID string, season, episode int, episodeData *database.EpisodeDiscovery) []appmodel.CachedStreamRecord {
+    if s.prowlarrClient == nil {
+        log.Warnf("EpisodeDiscovery: Prowlarr client not available for %s S%dE%d", seriesID, season, episode)
+        return nil
+    }
+    title := s.getSeriesNameFromID(seriesID)
+    if title == "" {
+        title = seriesID
+    }
+    query := fmt.Sprintf("%s S%02dE%02d", title, season, episode)
+    log.Debugf("EpisodeDiscovery: Searching Prowlarr for %s S%dE%d with query: %s", seriesID, season, episode, query)
+
+    indexers, err := s.prowlarrClient.GetAllIndexers()
+    if err != nil {
+        log.Errorf("EpisodeDiscovery: Failed to get indexers for %s S%dE%d: %v", seriesID, season, episode, err)
+        return nil
+    }
+
+    var out []appmodel.CachedStreamRecord
+    var totalTorrents int
+
+    for _, idx := range indexers {
+        if !idx.Enable {
+            log.Debugf("EpisodeDiscovery: Indexer %s is disabled, skipping", idx.Name)
+            continue
+        }
+        log.Debugf("EpisodeDiscovery: Searching indexer %s for %s S%dE%d", idx.Name, seriesID, season, episode)
+
+        torrents, err := s.prowlarrClient.SearchSeriesTorrents(idx, query)
+        if err != nil {
+            log.Warnf("EpisodeDiscovery: Search failed on %s for %s S%dE%d: %v", idx.Name, seriesID, season, episode, err)
+            continue
+        }
+
+        if len(torrents) == 0 {
+            log.Debugf("EpisodeDiscovery: No results from %s for %s S%dE%d", idx.Name, seriesID, season, episode)
+            continue
+        }
+
+        log.Infof("EpisodeDiscovery: Found %d torrents on %s for %s S%dE%d", len(torrents), idx.Name, seriesID, season, episode)
+
+        for _, t := range torrents {
+            ti := titleparser.Parse(t.Title)
+            if ti.Episode == episode && (ti.FromSeason == season || ti.ToSeason == season) {
+                log.Debugf("EpisodeDiscovery: Matched torrent: %s (S%dE%d)", t.Title, ti.FromSeason, ti.Episode)
+                out = append(out, appmodel.CachedStreamRecord{
+                    ContentType: "series",
+                    ID:          seriesID,
+                    Season:      season,
+                    Episode:     episode,
+                    MetaInfo: &model.MetaInfo{
+                        Name: fmt.Sprintf("%s S%02dE%02d", title, season, episode),
+                    },
+                    TitleInfo: ti,
+                    Torrent:   t,
+                })
+            }
+        }
+        totalTorrents += len(torrents)
+    }
+
+    if totalTorrents > 0 {
+        log.Infof("EpisodeDiscovery: Total %d torrents found from %d indexers for %s S%dE%d, %d matched",
+            totalTorrents, len(indexers), seriesID, season, episode, len(out))
+        if len(out) == 0 {
+            log.Warnf("EpisodeDiscovery: Found %d torrents but none matched the specific episode S%dE%d for %s",
+                totalTorrents, season, episode, seriesID)
+        }
+    } else {
+        log.Warnf("EpisodeDiscovery: No torrents found from any indexer for %s S%dE%d", seriesID, season, episode)
+    }
+
+    return out
+}
+
+// buildSeasonRecordsFromProwlarr searches the whole season and returns records bucketed by episode
+func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string, season int) map[int][]appmodel.CachedStreamRecord {
+    results := make(map[int][]appmodel.CachedStreamRecord)
+    if s.prowlarrClient == nil {
+        return results
+    }
+    title := s.getSeriesNameFromID(seriesID)
+    if title == "" { title = seriesID }
+    indexers, err := s.prowlarrClient.GetAllIndexers()
+    if err != nil { return results }
+    for _, idx := range indexers {
+        if !idx.Enable { continue }
+        torrents, err := s.prowlarrClient.SearchSeasonTorrents(idx, title, season)
+        if err != nil || len(torrents) == 0 { continue }
+        for _, t := range torrents {
+            ti := titleparser.Parse(t.Title)
+            if (ti.FromSeason == season || ti.ToSeason == season) && ti.Episode > 0 {
+                ep := ti.Episode
+                results[ep] = append(results[ep], appmodel.CachedStreamRecord{
+                    ContentType: "series",
+                    ID:          seriesID,
+                    Season:      season,
+                    Episode:     ep,
+                    MetaInfo: &model.MetaInfo{ Name: fmt.Sprintf("%s S%02dE%02d", title, season, ep) },
+                    TitleInfo: ti,
+                    Torrent:   t,
+                })
+            }
+        }
+    }
+    return results
+}
+
+// Deprecated: episodeStreamRecord removed in favor of model.CachedStreamRecord
+
+// ConvertExistingDiscoveredEpisodes converts existing discovered episodes to real torrent cache (only if Prowlarr has results)
+func (s *EpisodeDiscoveryService) ConvertExistingDiscoveredEpisodes() error {
+	log.Info("EpisodeDiscovery: Converting existing discovered episodes to real torrent cache")
+
+	// Get all unique series/season combinations from episode discovery
+	query := `SELECT DISTINCT series_id, season_number FROM episode_discovery ORDER BY series_id, season_number`
+	rows, err := s.database.Query(query)
+	if err != nil {
+		return fmt.Errorf("failed to query existing episodes: %w", err)
+	}
+	defer rows.Close()
+
+	var seriesSeasons []struct {
+		SeriesID string
+		Season   int
+	}
+
+	for rows.Next() {
+		var seriesID string
+		var season int
+		if err := rows.Scan(&seriesID, &season); err != nil {
+			log.Errorf("Failed to scan series/season: %v", err)
+			continue
+		}
+		seriesSeasons = append(seriesSeasons, struct {
+			SeriesID string
+			Season   int
+		}{seriesID, season})
+	}
+
+	log.Infof("EpisodeDiscovery: Found %d series/season combinations to convert", len(seriesSeasons))
+
+	// Convert each series/season combination (only if Prowlarr has real results)
+	for _, ss := range seriesSeasons {
+		if err := s.convertEpisodesToTorrentCache(ss.SeriesID, ss.Season); err != nil {
+			log.Errorf("EpisodeDiscovery: Failed to convert %s S%d: %v", ss.SeriesID, ss.Season, err)
+			continue
+		}
+	}
+
+	log.Info("EpisodeDiscovery: Completed conversion of existing discovered episodes to real torrent cache")
+	return nil
+}
+
+// ForceRefreshTorrentCache refreshes torrent cache with real Prowlarr data for a specific series/season
+// Only creates cache entries if real Prowlarr results are found
+func (s *EpisodeDiscoveryService) ForceRefreshTorrentCache(seriesID string, season int) error {
+	log.Infof("EpisodeDiscovery: Force refreshing torrent cache for %s S%d with real Prowlarr data", seriesID, season)
+
+	// Get discovered episodes from database
+	episodes, err := s.database.GetDiscoveredEpisodes(seriesID, season)
+	if err != nil {
+		return fmt.Errorf("failed to get discovered episodes: %w", err)
+	}
+
+	if len(episodes) == 0 {
+		log.Debugf("EpisodeDiscovery: No discovered episodes to refresh for %s S%d", seriesID, season)
+		return nil
+	}
+
+	log.Infof("EpisodeDiscovery: Refreshing %d episodes for %s S%d", len(episodes), seriesID, season)
+
+	// Force refresh each episode with real Prowlarr data
+	for _, episode := range episodes {
+		if err := s.forceRefreshEpisodeCache(seriesID, season, episode.EpisodeNumber, &episode); err != nil {
+			log.Errorf("EpisodeDiscovery: Failed to refresh %s S%dE%d: %v", seriesID, season, episode.EpisodeNumber, err)
+			continue
+		}
+	}
+
+	log.Infof("EpisodeDiscovery: Successfully refreshed torrent cache for %s S%d", seriesID, season)
+	return nil
+}
+
+// forceRefreshEpisodeCache forces a fresh search on Prowlarr and updates cache
+func (s *EpisodeDiscoveryService) forceRefreshEpisodeCache(seriesID string, season, episode int, episodeData *database.EpisodeDiscovery) error {
+    cacheKey := fmt.Sprintf("series:%s:s%02de%02d", seriesID, season, episode)
+
+    // Clear existing cache entry to force refresh
+    if err := s.database.ClearTorrentCache(cacheKey); err != nil {
+        log.Warnf("EpisodeDiscovery: Failed to clear existing cache for %s S%dE%d: %v", seriesID, season, episode, err)
+    }
+
+    // Try to fetch rich torrents from Prowlarr for this episode
+    records := s.buildEpisodeRecordsFromProwlarr(seriesID, season, episode, episodeData)
+
+    // Only cache if we have real Prowlarr results
+    if len(records) == 0 {
+        log.Debugf("EpisodeDiscovery: No Prowlarr results for %s S%dE%d, skipping cache refresh (this is normal if no torrents match this specific episode)", seriesID, season, episode)
+        return nil
+    }
+
+    log.Infof("EpisodeDiscovery: Found %d real Prowlarr torrents for %s S%dE%d", len(records), seriesID, season, episode)
+
+    // Serialize
+    torrentData, err := json.Marshal(records)
+    if err != nil {
+        return fmt.Errorf("failed to serialize stream record: %w", err)
+    }
+
+    // Store in torrent cache
+    seriesTitle := s.getSeriesNameFromID(seriesID)
+    if seriesTitle == "" {
+        seriesTitle = seriesID
+    }
+
+    err = s.database.SetTorrentResults(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", seriesTitle, season, episode), "series", torrentData)
+    if err != nil {
+        return fmt.Errorf("failed to store torrent cache: %w", err)
+    }
+
+    log.Infof("EpisodeDiscovery: Refreshed real torrent cache for %s S%dE%d with %d torrents", seriesID, season, episode, len(records))
+    return nil
+}
+
+// min returns the minimum of two integers
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+

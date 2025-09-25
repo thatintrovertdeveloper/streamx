@@ -1,25 +1,38 @@
 package services
 
 import (
-    "log"
+    "fmt"
     "os"
     "regexp"
     "strconv"
     "strings"
+    "time"
 
     "github.com/adrg/strutil/metrics"
+    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // SeriesService centralizes season/episode and title matching logic for series
 type SeriesService struct {
     // thresholds can be extended/configured later
     diffThreshold int
+    episodeDiscovery *EpisodeDiscoveryService
+    coverageService  *EpisodeCoverageService
 }
 
 // NewSeriesService creates a new SeriesService with sane defaults
 func NewSeriesService() *SeriesService {
     return &SeriesService{
         diffThreshold: 3,
+    }
+}
+
+// NewSeriesServiceWithDiscovery creates a new SeriesService with episode discovery capabilities
+func NewSeriesServiceWithDiscovery(episodeDiscovery *EpisodeDiscoveryService, coverageService *EpisodeCoverageService) *SeriesService {
+    return &SeriesService{
+        diffThreshold: 3,
+        episodeDiscovery: episodeDiscovery,
+        coverageService:  coverageService,
     }
 }
 
@@ -223,8 +236,125 @@ func logDebug(r *StreamRecord, note string) {
         meta = r.MetaInfo.Name
     }
     // Use fiber/logging in calling context; here we simply use Printf to ensure output
-    log.Printf("SeriesDebug: req=%d:%d meta=%s parsed=%d:%d title=%s note=%s filename=%s imdb_torrent=%d imdb_meta=%d gid=%x",
+    log.Debugf("SeriesDebug: req=%d:%d meta=%s parsed=%d:%d title=%s note=%s filename=%s imdb_torrent=%d imdb_meta=%d gid=%x",
         r.Season, r.Episode, meta, r.TitleInfo.FromSeason, r.TitleInfo.Episode, title, note, r.Torrent.FileName, r.Torrent.Imdb, r.MetaInfo.IMDBID, r.Torrent.GID)
+}
+
+// GetSeriesWithEpisodeDiscovery returns series information with episode discovery data
+func (s *SeriesService) GetSeriesWithEpisodeDiscovery(seriesID string, season int) (*SeriesWithEpisodeDiscovery, error) {
+    if s.episodeDiscovery == nil {
+        return nil, fmt.Errorf("episode discovery service not configured")
+    }
+    
+    // Get episode discovery data
+    discovery, err := s.episodeDiscovery.DiscoverEpisodes(seriesID, season)
+    if err != nil {
+        return nil, fmt.Errorf("failed to discover episodes: %w", err)
+    }
+    
+    // Get coverage analysis if available
+    var coverageReport *CoverageReport
+    if s.coverageService != nil {
+        coverageReport, err = s.coverageService.AnalyzeCoverage(seriesID, season)
+        if err != nil {
+            log.Errorf("SeriesService: Failed to get coverage report: %v", err)
+        }
+    }
+    
+    return &SeriesWithEpisodeDiscovery{
+        SeriesID:           seriesID,
+        SeasonNumber:       season,
+        DiscoveredEpisodes: discovery.DiscoveredEpisodes,
+        MissingEpisodes:    discovery.MissingEpisodes,
+        CoveragePercentage: discovery.CoveragePercentage,
+        EpisodeDetails:     discovery.EpisodeDetails,
+        CoverageReport:     coverageReport,
+        LastUpdated:        discovery.LastUpdated,
+    }, nil
+}
+
+// ValidateEpisodeAvailability checks if a specific episode is available
+func (s *SeriesService) ValidateEpisodeAvailability(seriesID string, season, episode int) (*EpisodeAvailability, error) {
+    if s.episodeDiscovery == nil {
+        return nil, fmt.Errorf("episode discovery service not configured")
+    }
+    
+    // Get episode discovery data
+    discovery, err := s.episodeDiscovery.DiscoverEpisodes(seriesID, season)
+    if err != nil {
+        return nil, fmt.Errorf("failed to discover episodes: %w", err)
+    }
+    
+    // Check if episode is in discovered episodes
+    isAvailable := false
+    var episodeInfo *EpisodeDiscoveryInfo
+    
+    for _, ep := range discovery.EpisodeDetails {
+        if ep.EpisodeNumber == episode {
+            isAvailable = true
+            episodeInfo = &ep
+            break
+        }
+    }
+    
+    // Check if episode is in missing episodes
+    isMissing := false
+    for _, missingEp := range discovery.MissingEpisodes {
+        if missingEp == episode {
+            isMissing = true
+            break
+        }
+    }
+    
+    return &EpisodeAvailability{
+        SeriesID:      seriesID,
+        SeasonNumber:  season,
+        EpisodeNumber: episode,
+        IsAvailable:   isAvailable,
+        IsMissing:     isMissing,
+        EpisodeInfo:   episodeInfo,
+        LastChecked:   discovery.LastUpdated,
+    }, nil
+}
+
+// GetSeriesCoverageSummary returns comprehensive coverage information for a series
+func (s *SeriesService) GetSeriesCoverageSummary(seriesID string) (*SeriesCoverageSummary, error) {
+    if s.coverageService == nil {
+        return nil, fmt.Errorf("coverage service not configured")
+    }
+    
+    return s.coverageService.GetSeriesCoverageSummary(seriesID)
+}
+
+// GetCoverageRecommendations provides recommendations for improving series coverage
+func (s *SeriesService) GetCoverageRecommendations(seriesID string, season int) ([]string, error) {
+    if s.coverageService == nil {
+        return nil, fmt.Errorf("coverage service not configured")
+    }
+    
+    return s.coverageService.GetCoverageRecommendations(seriesID, season)
+}
+
+// Episode Discovery Types
+type SeriesWithEpisodeDiscovery struct {
+    SeriesID           string                 `json:"series_id"`
+    SeasonNumber       int                    `json:"season_number"`
+    DiscoveredEpisodes []int                  `json:"discovered_episodes"`
+    MissingEpisodes    []int                  `json:"missing_episodes"`
+    CoveragePercentage float64                `json:"coverage_percentage"`
+    EpisodeDetails     []EpisodeDiscoveryInfo `json:"episode_details"`
+    CoverageReport     *CoverageReport        `json:"coverage_report,omitempty"`
+    LastUpdated        time.Time              `json:"last_updated"`
+}
+
+type EpisodeAvailability struct {
+    SeriesID      string                 `json:"series_id"`
+    SeasonNumber  int                    `json:"season_number"`
+    EpisodeNumber int                    `json:"episode_number"`
+    IsAvailable   bool                   `json:"is_available"`
+    IsMissing     bool                   `json:"is_missing"`
+    EpisodeInfo   *EpisodeDiscoveryInfo  `json:"episode_info,omitempty"`
+    LastChecked   time.Time              `json:"last_checked"`
 }
 
 

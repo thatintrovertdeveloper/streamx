@@ -21,6 +21,32 @@ func ObscureAPIKey(key string) string {
 	return key[:4] + "..." + key[len(key)-4:]
 }
 
+// MaskURL obscures sensitive URLs for logging by showing protocol and domain only
+func MaskURL(url string) string {
+	if url == "" {
+		return ""
+	}
+
+	if strings.Contains(url, "://") {
+		parts := strings.SplitN(url, "://", 2)
+		protocol := parts[0]
+		rest := parts[1]
+
+		if strings.Contains(rest, "/") {
+			domain := strings.SplitN(rest, "/", 2)[0]
+			return fmt.Sprintf("%s://%s/***", protocol, domain)
+		} else if strings.Contains(rest, "@") {
+			// Handle URLs with credentials (e.g., http://user:pass@domain.com)
+			domain := strings.SplitN(rest, "@", 2)[1]
+			return fmt.Sprintf("%s://***@%s", protocol, domain)
+		} else {
+			return fmt.Sprintf("%s://%s", protocol, rest)
+		}
+	}
+
+	return "***"
+}
+
 // GenerateIndexerSignature creates a unique signature for indexer list
 func GenerateIndexerSignature(indexers []*prowlarr.Indexer) string {
 	if len(indexers) == 0 {

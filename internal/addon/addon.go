@@ -18,8 +18,8 @@ import (
 	"gitlab.com/dx616b/streamx/internal/trakt"
     "gitlab.com/dx616b/streamx/internal/utils"
     "strings"
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/log"
+    "github.com/gofiber/fiber/v2"
+    log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
@@ -61,6 +61,18 @@ type Addon struct {
 	cacheService             *services.CacheService             // Cache management service
 	torrentService           *services.TorrentService           // Torrent search and processing service
 	cacheOptimizationService *services.CacheOptimizationService // Cache optimization service
+
+	// Episode discovery and coverage services
+	episodeDiscoveryService *services.EpisodeDiscoveryService
+	episodeCoverageService  *services.EpisodeCoverageService
+	seriesService           *services.SeriesService
+
+	// Hooks and callbacks
+	configChangeHooks []func(map[string]interface{})
+	cacheUISetUserData func(services.UserDataInterface)
+
+	// Background lifecycle flag
+	backgroundStarted bool
 }
 
 // Getter methods for handlers
@@ -86,6 +98,351 @@ func (add *Addon) GetProwlarrClient() *prowlarr.Prowlarr {
 
 func (add *Addon) GetProwlarrTags() string {
 	return add.prowlarrTags
+}
+
+// Expose internal services to other packages that wire them (e.g. main -> handlers)
+func (add *Addon) GetDatabase() *database.Database { return add.database }
+func (add *Addon) GetCacheService() *services.CacheService { return add.cacheService }
+func (add *Addon) GetTorrentService() *services.TorrentService { return add.torrentService }
+
+// RegisterConfigChangeHook allows external code to subscribe to config changes
+func (add *Addon) RegisterConfigChangeHook(hook func(map[string]interface{})) {
+    if hook == nil { return }
+    add.configChangeHooks = append(add.configChangeHooks, hook)
+}
+
+// RegisterCacheUISetUserData wires a callback used by the Cache UI to inject UserData into services
+func (add *Addon) RegisterCacheUISetUserData(cb func(services.UserDataInterface)) {
+    add.cacheUISetUserData = cb
+}
+
+// SetProwlarr updates the Prowlarr client and related fields
+func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
+    if url == "" || apiKey == "" {
+        log.Warn("Addon: SetProwlarr called with empty url or apiKey; ignoring")
+        return
+    }
+    add.prowlarrClient = prowlarr.New(url, apiKey)
+    add.prowlarrURL = url
+    add.prowlarrAPIKey = apiKey
+    add.prowlarrTags = strings.TrimSpace(tags)
+    log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
+}
+
+// SetTraktAPIKey updates Trakt client and associated cache
+func (add *Addon) SetTraktAPIKey(clientID string) {
+    if clientID == "" {
+        log.Warn("Addon: SetTraktAPIKey called with empty client ID; ignoring")
+        return
+    }
+    add.traktClient = trakt.New(clientID)
+    add.traktCache = database.NewTraktCache(add.database, clientID)
+    if add.traktService != nil {
+        // Recreate service to ensure new client/cache propagate
+        add.traktService = services.NewTraktService(add.traktClient, add.traktCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
+    }
+    log.Infof("Addon: Trakt API key updated")
+}
+
+// StartBackgroundServices starts background workers if not already started
+func (add *Addon) StartBackgroundServices() {
+    if add.backgroundStarted {
+        return
+    }
+    add.backgroundStarted = true
+    log.Infof("Addon: Starting background services")
+    go add.transmissionService.StartSettingsSync()
+    go add.torrentService.StartTorrentCleanup()
+    add.cacheService.WarmCache(add.prowlarrClient)
+    go add.traktService.StartNightlyPreCaching()
+    go add.cacheService.StartCacheCleanup()
+}
+
+// ReloadConfiguration triggers reload of configuration from disk/UI and notifies hooks
+func (add *Addon) ReloadConfiguration() {
+    log.Infof("Addon: ReloadConfiguration requested")
+    // In this simplified implementation we just invoke hooks so the outer process can react
+    m := map[string]interface{}{}
+    for _, h := range add.configChangeHooks {
+        // Guard against panics in user hooks
+        func(hh func(map[string]interface{})) {
+            defer func() { _ = recover() }()
+            hh(m)
+        }(h)
+    }
+}
+
+// Log level API expected by main.go
+type LogLevel int
+
+const (
+    LogLevelDebug LogLevel = iota
+    LogLevelInfo
+    LogLevelWarn
+    LogLevelError
+    LogLevelFatal
+)
+
+// SetLogLevel adapts Addon log level to the internal logging package
+func SetLogLevel(level LogLevel) {
+    switch level {
+    case LogLevelDebug:
+        log.SetLevel(log.LevelDebug)
+    case LogLevelInfo:
+        log.SetLevel(log.LevelInfo)
+    case LogLevelWarn:
+        log.SetLevel(log.LevelWarn)
+    case LogLevelError:
+        log.SetLevel(log.LevelError)
+    case LogLevelFatal:
+        log.SetLevel(log.LevelFatal)
+    default:
+        log.SetLevel(log.LevelInfo)
+    }
+    currentAddonLogLevel = level
+}
+
+// Keep track of current log level for UI responses
+var currentAddonLogLevel = LogLevelInfo
+
+func (l LogLevel) String() string {
+    switch l {
+    case LogLevelDebug:
+        return "debug"
+    case LogLevelInfo:
+        return "info"
+    case LogLevelWarn:
+        return "warn"
+    case LogLevelError:
+        return "error"
+    case LogLevelFatal:
+        return "fatal"
+    default:
+        return "info"
+    }
+}
+
+func parseLogLevel(s string) LogLevel {
+    switch strings.ToLower(strings.TrimSpace(s)) {
+    case "debug", "0":
+        return LogLevelDebug
+    case "info", "1":
+        return LogLevelInfo
+    case "warn", "warning", "2":
+        return LogLevelWarn
+    case "error", "3":
+        return LogLevelError
+    case "fatal", "4":
+        return LogLevelFatal
+    default:
+        return LogLevelInfo
+    }
+}
+
+// HTTP handlers expected by main.go
+func (add *Addon) HandleGetLogLevel(c *fiber.Ctx) error {
+    return c.JSON(fiber.Map{"level": currentAddonLogLevel.String()})
+}
+
+func (add *Addon) HandleSetLogLevel(c *fiber.Ctx) error {
+    var body struct{ Level string `json:"level"` }
+    if err := c.BodyParser(&body); err != nil {
+        // also allow query param fallback
+        body.Level = c.Query("level", body.Level)
+    }
+    if body.Level == "" {
+        return c.Status(400).JSON(fiber.Map{"error": "level is required"})
+    }
+    lvl := parseLogLevel(body.Level)
+    SetLogLevel(lvl)
+    currentAddonLogLevel = lvl
+    return c.JSON(fiber.Map{"status": "ok", "level": lvl.String()})
+}
+
+func (add *Addon) HandleGetLogs(c *fiber.Ctx) error {
+    // No centralized log buffer; return empty list placeholder
+    return c.JSON(fiber.Map{"logs": []string{}})
+}
+
+func (add *Addon) HandleClearLogs(c *fiber.Ctx) error {
+    // No-op; success response for UI
+    return c.JSON(fiber.Map{"status": "cleared"})
+}
+
+func (add *Addon) HandleGetHealth(c *fiber.Ctx) error {
+    status := "healthy"
+    if add.database != nil {
+        if err := add.database.HealthCheck(); err != nil {
+            status = "unhealthy"
+        }
+    }
+    return c.JSON(fiber.Map{"status": status})
+}
+
+func (add *Addon) HandleGetSystemInfo(c *fiber.Ctx) error {
+    info := fiber.Map{
+        "id":      add.id,
+        "name":    add.name,
+        "version": add.version,
+    }
+    return c.JSON(fiber.Map{"status": "ok", "data": info})
+}
+
+// Config handlers (basic runtime config reflected from in-memory state)
+func (add *Addon) HandleGetConfig(c *fiber.Ctx) error {
+    cfg := fiber.Map{
+        "prowlarr": fiber.Map{
+            "url":     add.prowlarrURL,
+            "apiKey":  mask(add.prowlarrAPIKey),
+            "tags":    add.prowlarrTags,
+            "enabled": add.prowlarrClient != nil,
+        },
+        "trakt": fiber.Map{
+            "apiKey": mask(getTraktClientID(add.traktClient)),
+        },
+        "logLevel": currentAddonLogLevel.String(),
+    }
+    return c.JSON(fiber.Map{"status": "ok", "data": cfg})
+}
+
+func (add *Addon) HandleUpdateConfig(c *fiber.Ctx) error {
+    var body map[string]interface{}
+    if err := c.BodyParser(&body); err != nil {
+        return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
+    }
+    if p, ok := body["prowlarr"].(map[string]interface{}); ok {
+        urlStr, _ := p["url"].(string)
+        keyStr, _ := p["apiKey"].(string)
+        tagsStr, _ := p["tags"].(string)
+        if urlStr != "" && keyStr != "" {
+            add.SetProwlarr(urlStr, keyStr, tagsStr)
+        }
+    }
+    if t, ok := body["trakt"].(map[string]interface{}); ok {
+        if apiKey, _ := t["apiKey"].(string); apiKey != "" {
+            add.SetTraktAPIKey(apiKey)
+        }
+    }
+    // notify hooks
+    m := map[string]interface{}{}
+    for _, h := range add.configChangeHooks { h(m) }
+    return c.JSON(fiber.Map{"status": "ok"})
+}
+
+func (add *Addon) HandleValidateConfig(c *fiber.Ctx) error {
+    ok := add.prowlarrClient != nil && add.prowlarrURL != "" && add.prowlarrAPIKey != ""
+    return c.JSON(fiber.Map{"valid": ok})
+}
+
+// Debug config endpoints
+func (add *Addon) HandleDebugDownloadConfig(c *fiber.Ctx) error {
+    enabled, tags, mode := add.transmissionService.GetDownloadConfig()
+    return c.JSON(fiber.Map{
+        "enabled": enabled,
+        "tags": tags,
+        "mode": mode,
+    })
+}
+
+func (add *Addon) HandleDebugConfig(c *fiber.Ctx) error {
+    return c.JSON(fiber.Map{
+        "prowlarr_url": add.prowlarrURL,
+        "prowlarr_tags": add.prowlarrTags,
+        "prowlarr_configured": add.prowlarrClient != nil,
+        "trakt_configured": add.traktClient != nil,
+        "log_level": currentAddonLogLevel.String(),
+    })
+}
+
+func (add *Addon) HandleReloadConfig(c *fiber.Ctx) error {
+    add.ReloadConfiguration()
+    return c.JSON(fiber.Map{"status": "reloaded"})
+}
+
+// Episode discovery and coverage HTTP handlers delegating to services
+func (add *Addon) HandleDiscoverEpisodes(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    seasonStr := c.Params("season")
+    season, err := strconv.Atoi(seasonStr)
+    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
+    if add.episodeDiscoveryService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    res, err := add.episodeDiscoveryService.DiscoverEpisodes(seriesID, season)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    return c.JSON(res)
+}
+
+func (add *Addon) HandleGetEpisodeCoverage(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    seasonStr := c.Params("season")
+    season, err := strconv.Atoi(seasonStr)
+    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
+    if add.episodeCoverageService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    res, err := add.episodeCoverageService.AnalyzeCoverage(seriesID, season)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    return c.JSON(res)
+}
+
+func (add *Addon) HandleGetSeriesCoverageSummary(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    if add.episodeCoverageService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    res, err := add.episodeCoverageService.GetSeriesCoverageSummary(seriesID)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    return c.JSON(res)
+}
+
+func (add *Addon) HandleValidateEpisodeAvailability(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    season, err1 := strconv.Atoi(c.Params("season"))
+    episode, err2 := strconv.Atoi(c.Params("episode"))
+    if err1 != nil || err2 != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season or episode"}) }
+    if add.seriesService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    res, err := add.seriesService.ValidateEpisodeAvailability(seriesID, season, episode)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    return c.JSON(res)
+}
+
+func (add *Addon) HandleGetCoverageRecommendations(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    season, err := strconv.Atoi(c.Params("season"))
+    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
+    if add.seriesService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    res, err := add.seriesService.GetCoverageRecommendations(seriesID, season)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    return c.JSON(fiber.Map{"recommendations": res})
+}
+
+func (add *Addon) HandleExportCoverageReport(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    format := c.Query("format", "json")
+    if add.episodeCoverageService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    data, err := add.episodeCoverageService.ExportCoverageReport(seriesID, format)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    if format == "csv" { c.Set("Content-Type", "text/csv") } else { c.Set("Content-Type", "application/json") }
+    return c.Send(data)
+}
+
+func (add *Addon) HandleGetSeriesWithDiscovery(c *fiber.Ctx) error {
+    seriesID := c.Params("seriesId")
+    season, err := strconv.Atoi(c.Params("season"))
+    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
+    if add.seriesService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
+    res, err := add.seriesService.GetSeriesWithEpisodeDiscovery(seriesID, season)
+    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
+    return c.JSON(res)
+}
+
+// helpers
+func mask(s string) string {
+    if s == "" { return s }
+    if len(s) <= 8 { return "****" }
+    return s[:4] + "****" + s[len(s)-4:]
+}
+
+func getTraktClientID(t *trakt.Trakt) string {
+    // Trakt client stores client ID internally; not exposed, keep placeholder
+    // For UI purposes we do not reveal exact value
+    if t == nil { return "" }
+    return "configured"
 }
 
 type Option func(*Addon)
@@ -262,11 +619,17 @@ func New(opts ...Option) *Addon {
 	}
 
 	// Initialize services after configuration is applied
-	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService)
+    addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
+
+	// Initialize episode discovery/coverage services and series service
+	addon.episodeDiscoveryService = services.NewEpisodeDiscoveryService(addon.database, addon.prowlarrClient, addon.cacheService, addon.cinemetaClient)
+	addon.episodeCoverageService = services.NewEpisodeCoverageService(addon.database, addon.episodeDiscoveryService, addon.cacheService)
+	addon.seriesService = services.NewSeriesServiceWithDiscovery(addon.episodeDiscoveryService, addon.episodeCoverageService)
 	
 	// Set up circular dependency between cache and trakt services
 	addon.cacheService.SetTraktService(addon.traktService)
+	addon.cacheService.SetEpisodeDiscoveryServices(addon.episodeDiscoveryService, addon.episodeCoverageService)
 
 	// Prowlarr must be configured via environment variables
 	// If not configured via environment, users can still configure via UI

@@ -1,21 +1,22 @@
 services:
   streamx:
     build: .
-    environment:
-      - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
-      - PROWLARR_API_KEY=${PROWLARR_API_KEY}
-      - PROWLARR_TAGS=${PROWLARR_TAGS}
-      - TRAKT_API_KEY=${TRAKT_API_KEY:-7d7c2d36da08ff0e1a4e04aca8cc4c3b72bea00e3977ac3a2c0d29dc1e85746c}
-      - PRODUCTION=true
-      - ENABLE_DOWNLOADS=${ENABLE_DOWNLOADS:-true}
-      - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-2.0}
-      - SEED_IDLE_LIMIT_MINUTES=${SEED_IDLE_LIMIT_MINUTES:-30}
-      - AUTO_DELETE_COMPLETED=${AUTO_DELETE_COMPLETED:-true}
-      - CLEANUP_INTERVAL_MINUTES=${CLEANUP_INTERVAL_MINUTES:-10}
-      - TRANSMISSION_USER=${TRANSMISSION_USER:-admin}
-      - TRANSMISSION_PASS=${TRANSMISSION_PASS:-admin}
-      - SSL_ENABLED=${SSL_ENABLED:-true}
-      - HOST_IP=${HOST_IP}
+    # environment:
+    #   - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
+    #   - PROWLARR_API_KEY=6e407275cb874407a8b3f3c9fe81792e
+    #   - PROWLARR_TAGS=${PROWLARR_TAGS}
+    #   - TRAKT_API_KEY=${TRAKT_API_KEY:-7d7c2d36da08ff0e1a4e04aca8cc4c3b72bea00e3977ac3a2c0d29dc1e85746c}
+    #   - PRODUCTION=true
+    #   - ENABLE_DOWNLOADS=${ENABLE_DOWNLOADS:-true}
+    #   - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-2.0}
+    #   - SEED_IDLE_LIMIT_MINUTES=${SEED_IDLE_LIMIT_MINUTES:-30}
+    #   - AUTO_DELETE_COMPLETED=${AUTO_DELETE_COMPLETED:-true}
+    #   - CLEANUP_INTERVAL_MINUTES=${CLEANUP_INTERVAL_MINUTES:-10}
+    #   - TRANSMISSION_USER=${TRANSMISSION_USER:-admin}
+    #   - TRANSMISSION_PASS=${TRANSMISSION_PASS:-admin}
+    #   - SSL_ENABLED=${SSL_ENABLED:-true}
+    #   - HOST_IP=${HOST_IP}
+    #   - WEB_UI_DIR=/bin/web-ui
     ports:
       - 7000:7000   # HTTP for configuration
       - 443:7443    # HTTPS for Stremio (when SSL enabled)
@@ -23,6 +24,8 @@ services:
       - prowlarr
     volumes:
       - ./streamx-cache:/cache
+      # Mount YAML config for persistence in development
+      - ./config.example.yaml:/etc/streamx/config.yaml
     networks:
       - streamx
     restart: unless-stopped
@@ -35,7 +38,7 @@ services:
       - PGID=1000
       - TZ=Etc/UTC
     volumes:
-      - prowlarr-config:/config
+      - ./prowlarr-config:/config
     networks:
       - streamx
     ports:

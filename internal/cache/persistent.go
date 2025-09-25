@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/coocood/freecache"
-	"github.com/gofiber/fiber/v2/log"
+    "github.com/coocood/freecache"
+    log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (

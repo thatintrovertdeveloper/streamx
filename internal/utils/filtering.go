@@ -8,7 +8,6 @@ import (
 	"github.com/adrg/strutil/metrics"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
-	"github.com/gofiber/fiber/v2/log"
 )
 
 const (
@@ -39,12 +38,12 @@ func DeduplicateTorrent() func(r StreamRecord) bool {
 	return func(r StreamRecord) bool {
 		torrent := r.GetTorrent()
 		if torrent.InfoHash == "" {
-			log.Infof("Skipped %s due to empty hash", torrent.Title)
+			// Debug: Skipped due to empty hash
 			return false
 		}
 
 		if _, loaded := found.LoadOrStore(torrent.InfoHash, struct{}{}); loaded {
-			log.Infof("Skipped %s due to duplication of %s", torrent.Title, torrent.InfoHash)
+			// Debug: Skipped due to duplication
 			return false
 		}
 

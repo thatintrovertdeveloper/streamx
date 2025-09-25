@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/log"
+    "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/config"
 )
 
@@ -26,7 +26,10 @@ type TransmissionService struct {
 	password     string
 	ratioLimit   string
 	idleLimit    string
-	
+
+	// HTTP client for requests (reused to prevent resource leaks)
+	httpClient   *http.Client
+
 	// Download configuration
 	downloadConfig *config.DownloadConfig
 }
@@ -78,8 +81,23 @@ func NewTransmissionService() *TransmissionService {
 		password:       transmissionConfig.Password,
 		ratioLimit:     transmissionConfig.RatioLimit,
 		idleLimit:      transmissionConfig.IdleLimit,
+		httpClient:     &http.Client{Timeout: 30 * time.Second}, // Reuse HTTP client to prevent resource leaks
 		downloadConfig: config.NewDownloadConfig(),
 	}
+}
+
+// UpdateConnection updates the Transmission RPC connection parameters at runtime
+func (ts *TransmissionService) UpdateConnection(url, username, password string) {
+    if url != "" {
+        ts.url = url
+    }
+    if username != "" {
+        ts.username = username
+    }
+    if password != "" {
+        ts.password = password
+    }
+    log.Infof("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
 }
 
 // getEnvOrDefault returns environment variable value or default
@@ -93,11 +111,15 @@ func getEnvOrDefault(key, defaultValue string) string {
 // SendTorrentWithTags sends a magnet URL to Transmission for downloading if it matches download tags
 func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, indexerTags []string) error {
 	// Check if torrent should be downloaded based on tags
+	log.Debugf("TransmissionService: Checking download eligibility for %s with indexer tags: %v", name, indexerTags)
+
 	if !ts.downloadConfig.ShouldDownload(indexerTags) {
-		log.Infof("Skipping download of %s - doesn't match download tags (indexer tags: %v)", name, indexerTags)
+		log.Debugf("Skipping download of %s - doesn't match download tags (indexer tags: %v)", name, indexerTags)
+		log.Infof("TransmissionService: Download SKIPPED for %s - tag filtering rejected it", name)
 		return fmt.Errorf("download skipped due to tag filtering")
 	}
-	
+
+	log.Infof("TransmissionService: Download APPROVED for %s - proceeding with download", name)
 	// Proceed with download
 	return ts.SendTorrent(magnetURL, name)
 }
@@ -113,7 +135,7 @@ func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 	for i := 0; i < 3; i++ {
 		err := ts.sendToTransmission(magnetURL, name)
 		if err == nil {
-			log.Infof("Successfully sent torrent to Transmission: %s", name)
+			log.Debugf("Successfully sent torrent to Transmission: %s", name)
 			return nil
 		}
 
@@ -128,7 +150,7 @@ func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 // UpdateDownloadConfig updates the download tag configuration
 func (ts *TransmissionService) UpdateDownloadConfig(enabled bool, tags []string, mode string) {
 	ts.downloadConfig.UpdateConfig(enabled, tags, mode)
-	log.Infof("Updated download config: enabled=%v, tags=%v, mode=%s", enabled, tags, mode)
+	log.Debugf("Updated download config: enabled=%v, tags=%v, mode=%s", enabled, tags, mode)
 }
 
 // GetDownloadConfig returns the current download configuration
@@ -139,6 +161,18 @@ func (ts *TransmissionService) GetDownloadConfig() (bool, []string, string) {
 // GetDownloadConfigJSON returns the download configuration as JSON
 func (ts *TransmissionService) GetDownloadConfigJSON() ([]byte, error) {
 	return ts.downloadConfig.ToJSON()
+}
+
+// IsTagFilteringEnabled checks if tag filtering is currently enabled
+func (ts *TransmissionService) IsTagFilteringEnabled() bool {
+	enabled, _, _ := ts.downloadConfig.GetConfig()
+	return enabled
+}
+
+// GetDownloadTags returns the current download tags
+func (ts *TransmissionService) GetDownloadTags() []string {
+	_, tags, _ := ts.downloadConfig.GetConfig()
+	return tags
 }
 
 // sendToTransmission sends a magnet URL to Transmission via RPC
@@ -165,14 +199,13 @@ func (ts *TransmissionService) sendToTransmission(magnetURL, name string) error 
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	
+
 	// Add authentication if configured
 	if ts.username != "" {
 		req.SetBasicAuth(ts.username, ts.password)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := ts.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request to transmission: %w", err)
 	}
@@ -194,7 +227,7 @@ func (ts *TransmissionService) sendToTransmission(magnetURL, name string) error 
 				req.SetBasicAuth(ts.username, ts.password)
 			}
 
-			resp, err = client.Do(req)
+			resp, err = ts.httpClient.Do(req)
 			if err != nil {
 				return fmt.Errorf("failed to send retry request: %w", err)
 			}
@@ -225,7 +258,7 @@ func (ts *TransmissionService) SyncSettings() error {
 	}
 	ts.syncMutex.RUnlock()
 
-	log.Infof("Transmission sync: Connecting to %s", ts.url)
+	log.Debugf("Transmission sync: Connecting to %s", ts.url)
 
 	// Build settings map from environment variables
 	settings := make(map[string]interface{})
@@ -288,8 +321,7 @@ func (ts *TransmissionService) SyncSettings() error {
 
 	log.Infof("Transmission sync: Sending session-set request...")
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := ts.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("network error connecting to Transmission: %w", err)
 	}
@@ -311,7 +343,7 @@ func (ts *TransmissionService) SyncSettings() error {
 				req.SetBasicAuth(ts.username, password)
 			}
 
-			resp, err = client.Do(req)
+			resp, err = ts.httpClient.Do(req)
 			if err != nil {
 				return fmt.Errorf("failed to retry transmission settings request: %w", err)
 			}
@@ -433,8 +465,7 @@ func (ts *TransmissionService) GetTorrents() ([]TransmissionTorrent, error) {
 		req.SetBasicAuth(ts.username, ts.password)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := ts.httpClient.Do(req)
 	if err != nil {
 		log.Errorf("Failed to get torrents from Transmission: %v", err)
 		return nil, fmt.Errorf("failed to get torrents from transmission: %w", err)
@@ -453,7 +484,7 @@ func (ts *TransmissionService) GetTorrents() ([]TransmissionTorrent, error) {
 				req.SetBasicAuth(ts.username, ts.password)
 			}
 
-			resp, err = client.Do(req)
+			resp, err = ts.httpClient.Do(req)
 			if err != nil {
 				return nil, fmt.Errorf("failed to retry transmission request: %w", err)
 			}
@@ -547,8 +578,7 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 		req.SetBasicAuth(ts.username, ts.password)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := ts.httpClient.Do(req)
 	if err != nil {
 		log.Errorf("Failed to delete torrents from Transmission: %v", err)
 		return fmt.Errorf("failed to delete torrents from transmission: %w", err)
@@ -567,7 +597,7 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 				req.SetBasicAuth(ts.username, ts.password)
 			}
 
-			resp, err = client.Do(req)
+			resp, err = ts.httpClient.Do(req)
 			if err != nil {
 				return fmt.Errorf("failed to retry transmission request: %w", err)
 			}
@@ -587,7 +617,12 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 
 // isEnabled checks if Transmission is enabled
 func (ts *TransmissionService) isEnabled() bool {
-	return os.Getenv("ENABLE_DOWNLOADS") == "true"
+    // Prefer runtime persisted download config (from YAML/UI). Fallback to env var for startup.
+    enabled, _, _ := ts.downloadConfig.GetConfig()
+    if enabled {
+        return true
+    }
+    return os.Getenv("ENABLE_DOWNLOADS") == "true"
 }
 
 // HandleTransmissionDebug provides debug information about Transmission

@@ -2,10 +2,10 @@ services:
   streamx:
     build: .
     environment:
-      - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
-      - PROWLARR_API_KEY=${PROWLARR_API_KEY}
-      - PROWLARR_TAGS=${PROWLARR_TAGS}
-      - TRAKT_API_KEY=${TRAKT_API_KEY:-7d7c2d36da08ff0e1a4e04aca8cc4c3b72bea00e3977ac3a2c0d29dc1e85746c}
+      - PROWLARR_URL=${PROWLARR_URL:-}
+      - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
+      - PROWLARR_TAGS=${PROWLARR_TAGS:-}
+      - TRAKT_API_KEY=${TRAKT_API_KEY:-}
       - PRODUCTION=false  # Development mode
       - ENABLE_DOWNLOADS=${ENABLE_DOWNLOADS:-true}
       - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-2.0}
@@ -17,7 +17,7 @@ services:
       - TRANSMISSION_USER=${TRANSMISSION_USER:-admin}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-admin}
       - SSL_ENABLED=${SSL_ENABLED:-false}  # Disable SSL for development
-      - HOST_IP=${HOST_IP}
+      - HOST_IP=${HOST_IP:-}
     ports:
       - 7000:7000   # HTTP for configuration
       - 7443:7443   # HTTPS port (disabled in dev)
@@ -30,6 +30,8 @@ services:
       - ./internal:/app/internal
       # Mount the main.go file for hot reloading
       - ./cmd:/app/cmd
+      # Mount YAML config for persistence in development
+      - ./config.example.yaml:/etc/streamx/config.yaml
     networks:
       - streamx
     restart: unless-stopped
