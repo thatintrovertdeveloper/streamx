@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/caarlos0/env/v11"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
@@ -28,17 +27,29 @@ import (
 	"gitlab.com/dx616b/streamx/internal/static"
 )
 
-type config struct {
-	ProwlarrURL    string `env:"PROWLARR_URL" envDefault:""`
-	ProwlarrAPIKey string `env:"PROWLARR_API_KEY" envDefault:""`
-	ProwlarrTags   string `env:"PROWLARR_TAGS" envDefault:""`
-	TraktAPIKey    string `env:"TRAKT_API_KEY" envDefault:""`
-	LogLevel       string `env:"LOG_LEVEL" envDefault:"info"`
+// Simple config - just use YAML directly
+
+// getMapKeys returns the keys of a map for debugging
+func getMapKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 var (
 	maskedPathPattern = regexp.MustCompile(`^/([\w%]+)/(?:configure|stream|download|manifest)`)
 	version           = "2.2.3-dev"
+	// current in-memory YAML configuration; updated when UI saves new config
+	yamlCfg map[string]interface{}
+
+	// runtime HTTP/S server state for dynamic SSL handling
+	httpsApp     *fiber.App
+	httpsErrChan chan error
+	sslEnabled   bool
+	hostIP       string
+	sslDomain    string
 )
 
 // LogLevel represents different logging levels
@@ -158,223 +169,66 @@ func maskAPIKey(key string) string {
 }
 
 func main() {
-	// Load configuration
-	cfg := config{}
-	if err := env.Parse(&cfg); err != nil {
-		log.Fatalf("Failed to parse configuration: %v", err)
-	}
-
-	// Load YAML config (highest precedence) before initializing addon/services
+	// Load YAML config
 	cfgPath := cfgfile.GetConfigFilePath()
 	yamlCfg, err := cfgfile.LoadConfig(cfgPath)
 	if err != nil {
-		log.Warnf("Failed to load YAML config %s: %v", cfgPath, err)
-	} else if yamlCfg != nil {
-		log.Infof("Loaded YAML config from %s", cfgPath)
+		log.Warnf("Failed to load YAML config: %v", err)
+		yamlCfg = make(map[string]interface{})
+	}
+
+	// Configure logging
+	if logLevel, ok := yamlCfg["logLevel"].(string); ok && logLevel != "" {
+		configureLogging(logLevel)
 	} else {
-		log.Infof("No YAML config found at %s; falling back to DB/env", cfgPath)
+		configureLogging("info")
 	}
 
-	// If YAML config exists, merge key fields into env-parsed cfg so services start with YAML values
-	if yamlCfg != nil {
-		// Normalize flat -> nested keys so both shapes are supported
-		if pUrl, ok := yamlCfg["pUrl"].(string); ok && pUrl != "" {
-			// create nested prowlarr if needed
-			if _, exists := yamlCfg["prowlarr"]; !exists {
-				yamlCfg["prowlarr"] = map[string]interface{}{}
-			}
-			if pm, ok := yamlCfg["prowlarr"].(map[string]interface{}); ok {
-				pm["url"] = pUrl
-			}
-		}
-		if pKey, ok := yamlCfg["pKey"].(string); ok && pKey != "" {
-			if _, exists := yamlCfg["prowlarr"]; !exists {
-				yamlCfg["prowlarr"] = map[string]interface{}{}
-			}
-			if pm, ok := yamlCfg["prowlarr"].(map[string]interface{}); ok {
-				pm["apiKey"] = pKey
-			}
-		}
-		if traktKey, ok := yamlCfg["traktApiKey"].(string); ok && traktKey != "" {
-			yamlCfg["trakt"] = map[string]interface{}{"apiKey": traktKey}
-		}
+	// Initialize addon
+	add := initializeAddon()
 
-		// Now merge nested fields into cfg
-		if prowlarrSection, ok := yamlCfg["prowlarr"].(map[string]interface{}); ok {
-			if url, ok := prowlarrSection["url"].(string); ok && url != "" {
-				cfg.ProwlarrURL = url
-			}
-			if key, ok := prowlarrSection["apiKey"].(string); ok && key != "" {
-				cfg.ProwlarrAPIKey = key
-			}
-			if tags, ok := prowlarrSection["tags"].(string); ok {
-				cfg.ProwlarrTags = tags
-			}
-		}
-		if traktSection, ok := yamlCfg["trakt"].(map[string]interface{}); ok {
-			if apiKey, ok := traktSection["apiKey"].(string); ok && apiKey != "" {
-				cfg.TraktAPIKey = apiKey
-			}
-		}
-		if lvl, ok := yamlCfg["logLevel"].(string); ok && lvl != "" {
-			cfg.LogLevel = lvl
-		}
-	}
-
-	// Configure logging level from YAML config or environment BEFORE initializing addon/services
-	if yamlCfg != nil {
-		if logLevel, ok := yamlCfg["logLevel"].(string); ok && logLevel != "" {
-			if err := configureLogging(logLevel); err != nil {
-				log.Warnf("Invalid log level '%s', using default 'info': %v", logLevel, err)
-			}
-		} else {
-			// Fallback to environment variable
-			if err := configureLogging(cfg.LogLevel); err != nil {
-				log.Warnf("Invalid log level '%s', using default 'info': %v", cfg.LogLevel, err)
-			}
-		}
-	} else {
-		// Fallback to environment variable
-		if err := configureLogging(cfg.LogLevel); err != nil {
-			log.Warnf("Invalid log level '%s', using default 'info': %v", cfg.LogLevel, err)
-		}
-	}
-
-	// Initialize addon and handlers after logging is configured
-	add := initializeAddon(cfg)
+	// Initialize cache UI handler
 	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService())
 
-	// Register addon hook so UI-config updates can notify main process state
-	add.RegisterConfigChangeHook(func(m map[string]interface{}) {
-		// If logLevel changed, apply immediately
-		if lvl, ok := m["logLevel"].(string); ok && lvl != "" {
-			if err := configureLogging(lvl); err != nil {
-				log.Warnf("Invalid log level from UI hook: %v", err)
-			}
-		}
-		// Optionally update other main-level derived state here (e.g., sslEnabled) if needed
-		// Refresh status log
-		logConfigurationStatus(cfg, yamlCfg)
-	})
-
-	// Use YAML config directly (no database persistence)
-	log.Infof("Using YAML configuration as active config source")
-
-	// Apply configuration precedence: YAML > DB > Env
-	// First apply YAML config if present
-	if yamlCfg != nil {
-		// Prowlarr
-		if prowlarrSection, ok := yamlCfg["prowlarr"].(map[string]interface{}); ok {
-			if url, ok := prowlarrSection["url"].(string); ok {
-				if key, ok2 := prowlarrSection["apiKey"].(string); ok2 {
-					tags := ""
-					if t, ok3 := prowlarrSection["tags"].(string); ok3 {
-						tags = t
-					}
-					add.SetProwlarr(url, key, tags)
-				}
-			}
-		}
-		// Trakt
-		if traktSection, ok := yamlCfg["trakt"].(map[string]interface{}); ok {
-			if apiKey, ok := traktSection["apiKey"].(string); ok && apiKey != "" {
-				add.SetTraktAPIKey(apiKey)
-			}
-		}
-	}
-
-	// Validate configuration (non-fatal - allows app to start without config)
-	if err := validateConfiguration(cfg, yamlCfg); err != nil {
-		log.Errorf("Configuration validation failed: %v", err)
-		log.Warnf("Application will start but Prowlarr functionality will be limited")
-		log.Infof("Configure via web UI at /configure or set PROWLARR_URL and PROWLARR_API_KEY environment variables")
-	}
-
-	// Log current configuration status using YAML configuration so startup logs reflect effective config
-	logConfigurationStatus(cfg, yamlCfg)
-
-	// Startup banner (after configuration merged)
-	log.Infof("StreamX v%s starting - configuration is optional", version)
+	// Startup banner
+	log.Infof("StreamX v%s starting", version)
 	log.Infof("  - Log Level: %s", GetLogLevelString())
-	log.Infof("  - Configuration: Use web UI at /configure or environment variables")
-	log.Infof("  - All features configurable via web interface")
-
-	// Note: Using context for graceful shutdown is handled in the shutdown handler
+	log.Infof("  - Configuration: Use web UI at /configure")
 
 	// Set up signal handling for graceful shutdown
 	signalChan := make(chan os.Signal, 1)
 	signal.Notify(signalChan, os.Interrupt, syscall.SIGTERM)
 
-	// Start background services after DB config applied
+	// Apply YAML configuration to addon
+	applyYAMLConfiguration(yamlCfg, add, "startup")
+
+	// Log configuration status
+	logConfigurationStatus(yamlCfg)
+
+	// Start background services
 	add.StartBackgroundServices()
 
 	// HTTP server setup
-	app := setupHTTPServer(cfg, add, cacheUIHandler)
+	app := setupHTTPServer(add, cacheUIHandler)
 
-	// HTTPS server setup if SSL is enabled (check YAML config first, then environment)
+	// HTTPS server setup if SSL is enabled
 	var httpsApp *fiber.App
 	var httpsErrChan chan error
 	sslEnabled := false
-	// Read SSL config from YAML first
-	sslEnabled = false
 	hostIP := ""
 	sslDomain := ""
-	if yamlCfg != nil {
-		if sslSection, ok := yamlCfg["ssl"].(map[string]interface{}); ok {
-			// enabled: accept bool or string and support snake_case
-			if en, ok2 := sslSection["enabled"].(bool); ok2 {
-				sslEnabled = en
-			} else if enStr, ok2 := sslSection["enabled"].(string); ok2 {
-				sslEnabled = strings.EqualFold(enStr, "true")
-			} else if en2, ok3 := sslSection["enabled"].(interface{}); ok3 {
-				// fallthrough - try string conversion
-				if s := fmt.Sprintf("%v", en2); s != "" {
-					sslEnabled = strings.EqualFold(s, "true")
-				}
-			}
 
-			// host IP: accept camelCase or snake_case
-			if hip, ok := sslSection["hostIP"].(string); ok && hip != "" {
-				hostIP = hip
-			} else if hip2, ok := sslSection["host_ip"].(string); ok && hip2 != "" {
-				hostIP = hip2
-			}
-
-			// domain
-			if dom, ok := sslSection["domain"].(string); ok {
-				sslDomain = dom
-			}
-			if dom2, ok := sslSection["domain_name"].(string); ok && sslDomain == "" {
-				sslDomain = dom2
-			}
+	// Get SSL config from YAML
+	if ssl, ok := yamlCfg["ssl"].(map[string]interface{}); ok {
+		if enabled, _ := ssl["enabled"].(bool); enabled {
+			sslEnabled = true
 		}
-		// also accept top-level HOST_IP/SSL_ENABLED keys (flat format)
-		if hostIP == "" {
-			if hip, ok := yamlCfg["HOST_IP"].(string); ok && hip != "" {
-				hostIP = hip
-			}
-			if hip2, ok := yamlCfg["host_ip"].(string); ok && hip2 != "" {
-				hostIP = hip2
-			}
+		if hip, _ := ssl["host_ip"].(string); hip != "" {
+			hostIP = hip
 		}
-		if !sslEnabled {
-			if se, ok := yamlCfg["SSL_ENABLED"].(bool); ok {
-				sslEnabled = se
-			}
-			if se2, ok := yamlCfg["SSL_ENABLED"].(string); ok {
-				sslEnabled = strings.EqualFold(se2, "true")
-			}
+		if dom, _ := ssl["domain"].(string); dom != "" {
+			sslDomain = dom
 		}
-	}
-	// Fallback to environment
-	if !sslEnabled {
-		sslEnabled = strings.EqualFold(os.Getenv("SSL_ENABLED"), "true")
-	}
-	if hostIP == "" {
-		hostIP = os.Getenv("HOST_IP")
-	}
-	if sslDomain == "" {
-		sslDomain = os.Getenv("SSL_DOMAIN")
 	}
 
 	// Ensure SSL_DOMAIN is derived if not explicitly set (matches start-streamx.sh behavior)
@@ -519,7 +373,7 @@ func main() {
 	}
 }
 
-func validateConfiguration(cfg config, yamlCfg map[string]interface{}) error {
+func validateConfiguration(yamlCfg map[string]interface{}) error {
 	// NOTE: ALL configuration is now optional - app can start with NO config
 	// Users can configure EVERYTHING via web UI at /configure endpoint
 	// No validation errors - app should always start successfully
@@ -528,7 +382,7 @@ func validateConfiguration(cfg config, yamlCfg map[string]interface{}) error {
 	return nil
 }
 
-func logConfigurationStatus(cfg config, yamlCfg map[string]interface{}) {
+func logConfigurationStatus(yamlCfg map[string]interface{}) {
 	// Log all configuration status for user awareness
 	if yamlCfg != nil {
 		// Check Prowlarr configuration
@@ -542,28 +396,22 @@ func logConfigurationStatus(cfg config, yamlCfg map[string]interface{}) {
 					log.Infof("Prowlarr: CONFIGURED (YAML) - URL: %s, Tags: %s", maskURL(url), tags)
 				}
 			}
-		} else if cfg.ProwlarrURL == "" || cfg.ProwlarrAPIKey == "" {
-			log.Warnf("Prowlarr: NOT CONFIGURED - configure via web UI at /configure")
 		} else {
-			log.Infof("Prowlarr: CONFIGURED (env) - URL: %s, Tags: %s", maskURL(cfg.ProwlarrURL), cfg.ProwlarrTags)
+			log.Warnf("Prowlarr: NOT CONFIGURED - configure via web UI at /configure")
 		}
 
 		// Check Trakt configuration
 		if traktSection, ok := yamlCfg["trakt"].(map[string]interface{}); ok {
 			if apiKey, ok := traktSection["apiKey"].(string); ok && apiKey != "" {
-				log.Infof("Trakt: CONFIGURED (YAML)")
+				log.Infof("Trakt: CONFIGURED")
 			}
-		} else if cfg.TraktAPIKey == "" {
-			log.Infof("Trakt: NOT CONFIGURED - optional feature")
 		} else {
-			log.Infof("Trakt: CONFIGURED (env)")
+			log.Infof("Trakt: NOT CONFIGURED - optional feature")
 		}
 
 		// Check log level
 		if logLevel, ok := yamlCfg["logLevel"].(string); ok && logLevel != "" {
-			log.Infof("Log Level: CONFIGURED (YAML) - %s", logLevel)
-		} else if cfg.LogLevel != "" {
-			log.Infof("Log Level: CONFIGURED (env) - %s", cfg.LogLevel)
+			log.Infof("Log Level: CONFIGURED - %s", logLevel)
 		} else {
 			log.Infof("Log Level: DEFAULT - info")
 		}
@@ -619,7 +467,6 @@ func logConfigurationStatus(cfg config, yamlCfg map[string]interface{}) {
 		}
 
 		// Check downloads configuration
-		// Derive effective downloads state from YAML first, then env fallback
 		downloadsEnabled := false
 		downloadTags := ""
 		downloadMode := "whitelist"
@@ -660,30 +507,105 @@ func logConfigurationStatus(cfg config, yamlCfg map[string]interface{}) {
 
 // Configuration is now loaded directly from YAML file at startup
 
-func initializeAddon(cfg config) *addon.Addon {
+func initializeAddon() *addon.Addon {
 	opts := []addon.Option{
 		addon.WithID("com.streamx.addon"),
 		addon.WithName("StreamX"),
 		addon.WithVersion(version),
 	}
 
-	// Prowlarr configuration is now optional - can be configured via web UI
-	if cfg.ProwlarrURL != "" && cfg.ProwlarrAPIKey != "" {
-		opts = append(opts, addon.WithProwlarr(cfg.ProwlarrURL, cfg.ProwlarrAPIKey, cfg.ProwlarrTags))
-		log.Infof("Addon: Prowlarr initialized via environment variables")
-	} else {
-		log.Warnf("Addon: Prowlarr not configured - users must configure via web UI at /configure")
-	}
-
-	if cfg.TraktAPIKey != "" {
-		opts = append(opts, addon.WithTraktAPIKey(cfg.TraktAPIKey))
-		log.Infof("Addon: Trakt API key configured")
-	}
-
 	return addon.New(opts...)
 }
 
-func setupHTTPServer(cfg config, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) *fiber.App {
+func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, origin string) {
+	if yamlCfg == nil {
+		log.Debugf("YAML config is nil, skipping application (source=%s)", origin)
+		return
+	}
+
+	log.Debugf("Applying YAML configuration (source=%s), keys: %v", origin, getMapKeys(yamlCfg))
+
+	// Apply Prowlarr configuration
+	if prowlarrValue, exists := yamlCfg["prowlarr"]; exists {
+		log.Debugf("Prowlarr section exists, type: %T, value: %+v", prowlarrValue, prowlarrValue)
+		if prowlarr, ok := prowlarrValue.(map[string]interface{}); ok {
+			log.Debugf("Found Prowlarr section: %+v", prowlarr)
+			if url, _ := prowlarr["url"].(string); url != "" {
+				if apiKey, _ := prowlarr["apiKey"].(string); apiKey != "" {
+					tags := ""
+					if t, _ := prowlarr["tags"].(string); t != "" {
+						tags = t
+					}
+					add.SetProwlarr(url, apiKey, tags)
+					log.Infof("Applied Prowlarr configuration from YAML")
+				}
+			}
+		} else {
+			log.Debugf("Prowlarr section is not map[string]interface{}, it's %T", prowlarrValue)
+		}
+	} else {
+		log.Debugf("No Prowlarr section found in YAML")
+	}
+
+	// Apply Trakt configuration
+	if trakt, ok := yamlCfg["trakt"].(map[string]interface{}); ok {
+		if apiKey, _ := trakt["apiKey"].(string); apiKey != "" {
+			add.SetTraktAPIKey(apiKey)
+			log.Infof("Applied Trakt configuration from YAML")
+		}
+	}
+
+	// Apply Transmission configuration
+	if transmission, ok := yamlCfg["transmission"].(map[string]interface{}); ok {
+		transmissionService := add.GetTransmissionService()
+		if url, _ := transmission["url"].(string); url != "" {
+			user, _ := transmission["username"].(string)
+			pass, _ := transmission["password"].(string)
+			transmissionService.UpdateConnection(url, user, pass)
+		}
+		// Seeding limits
+		if rl, _ := transmission["seedRatioLimit"].(string); rl != "" {
+			transmissionService.SetSeedingLimits(rl, "")
+		}
+		if il, _ := transmission["idleSeedingLimitMinutes"].(string); il != "" {
+			transmissionService.SetSeedingLimits("", il)
+		}
+		log.Infof("Applied Transmission configuration from YAML")
+	}
+
+	// Apply Downloads configuration
+	if downloads, ok := yamlCfg["downloads"].(map[string]interface{}); ok {
+		transmissionService := add.GetTransmissionService()
+		enabled := false
+		if v, _ := downloads["enabled"].(bool); v {
+			enabled = v
+		}
+		tags := []string{}
+		if v, _ := downloads["tags"].(string); v != "" {
+			parts := strings.Split(v, ",")
+			for i := range parts {
+				parts[i] = strings.TrimSpace(parts[i])
+			}
+			tags = parts
+		}
+		mode := "whitelist"
+		if v, _ := downloads["mode"].(string); v != "" {
+			mode = v
+		}
+		transmissionService.UpdateDownloadConfig(enabled, tags, mode)
+		log.Infof("Applied Downloads configuration from YAML")
+	}
+
+	// Apply Search configuration
+	if search, ok := yamlCfg["search"].(map[string]interface{}); ok {
+		add.SetDefaultSearchSettings(search)
+		log.Infof("Applied Search configuration from YAML")
+	}
+
+	log.Debugf("Finished applying YAML configuration (source=%s)", origin)
+}
+
+func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) *fiber.App {
 	app := fiber.New(fiber.Config{
 		AppName:      "StreamX",
 		ReadTimeout:  30 * time.Second,
@@ -969,32 +891,136 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 			}
 		}
 
+		// Save to YAML file
 		path := cfgfile.GetConfigFilePath()
 		if err := cfgfile.SaveConfig(path, body); err != nil {
 			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 		}
 
-		// Re-load addon configuration and apply changes to addon internals
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			add.ReloadConfiguration()
-		}()
+		// Reload the config from disk to ensure canonical structure and apply immediately
+		// Also log the persisted YAML for debugging external overwrites
+		newCfg, err := cfgfile.LoadConfig(path)
+		if err != nil {
+			// Saved but failed to reload - surface error to client
+			return c.Status(500).JSON(fiber.Map{"error": fmt.Sprintf("saved but failed to reload config: %v", err)})
+		}
+		if newCfg == nil {
+			newCfg = make(map[string]interface{})
+		}
+		// Update in-memory reference used at startup
+		yamlCfg = newCfg
+		// Dump the canonical persisted config to logs (debug) to help diagnose reverts
+		log.Debugf("Persisted YAML (canonical): %+v", yamlCfg)
+		// Apply new configuration to running addon and log status
+		applyYAMLConfiguration(yamlCfg, add, "ui-save")
+		logConfigurationStatus(yamlCfg)
+		// Ensure background services are started (idempotent)
+		add.StartBackgroundServices()
+		// Trigger immediate reloads for services that can pick up new config
+		// Transmission: force apply session settings (safe, non-blocking)
+		if ts := add.GetTransmissionService(); ts != nil {
+			_ = ts.ForceSyncSettings()
+		}
 
-		// If logLevel changed via UI, apply it immediately to process-wide logging
-		if lvl, ok := body["logLevel"].(string); ok && lvl != "" {
-			if err := configureLogging(lvl); err != nil {
-				log.Warnf("Invalid log level '%s' from UI, ignoring: %v", lvl, err)
+		// Apply dynamic logging level if provided in YAML
+		if ll, ok := yamlCfg["logLevel"].(string); ok && ll != "" {
+			_ = configureLogging(ll)
+		}
+
+		// Apply Prowlarr changes: clear indexer cache so new client is used on next access
+		if _, ok := yamlCfg["prowlarr"]; ok {
+			if cs := add.GetCacheService(); cs != nil {
+				// clear indexer cache; do not warm automatically
+				go cs.ClearIndexerCache()
 			}
 		}
 
-		// Update current status logs immediately using the saved YAML we just wrote
-		if savedCfg, err := cfgfile.LoadConfig(path); err == nil {
-			logConfigurationStatus(config{}, savedCfg)
-			return c.JSON(fiber.Map{"status": "ok", "data": savedCfg})
+		// Apply SSL changes: derive SSL_DOMAIN and start/stop HTTPS server as needed
+		if sslSection, ok := yamlCfg["ssl"].(map[string]interface{}); ok {
+			prevSslEnabled := sslEnabled
+			// Determine new SSL enabled flag
+			newSslEnabled := false
+			if v, ok := sslSection["enabled"].(bool); ok && v {
+				newSslEnabled = true
+			}
+			// Determine hostIP and domain
+			newHostIP := ""
+			if hip, _ := sslSection["host_ip"].(string); hip != "" {
+				newHostIP = hip
+			}
+			newSslDomain := ""
+			if dom, _ := sslSection["domain"].(string); dom != "" {
+				newSslDomain = dom
+			}
+			// If domain empty but hostIP set, derive domain
+			if newSslDomain == "" && newHostIP != "" {
+				newSslDomain = strings.ReplaceAll(newHostIP, ".", "-") + ".my.local-ip.co"
+			}
+			// Export SSL_DOMAIN for subprocesses
+			if newSslDomain != "" {
+				os.Setenv("SSL_DOMAIN", newSslDomain)
+			}
+			// Update in-memory variables used by main
+			hostIP = newHostIP
+			sslDomain = newSslDomain
+			sslEnabled = newSslEnabled
+			// Start or restart HTTPS server if enabled
+			if sslEnabled {
+				// If already running, shutdown first to avoid address-in-use
+				if httpsApp != nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					if err := httpsApp.ShutdownWithContext(ctx); err != nil {
+						log.Warnf("Failed to shutdown existing HTTPS server before restart: %v", err)
+					} else {
+						log.Infof("Previous HTTPS server shut down for restart")
+					}
+					cancel()
+					httpsApp = nil
+				}
+				// Create and start new HTTPS app
+				httpsApp = setupHTTPSServer(yamlCfg, add, cacheUIHandler)
+				httpsErrChan = make(chan error, 1)
+				go func(app *fiber.App) {
+					certFile := "/etc/ssl/local-ip-co/server.pem"
+					keyFile := "/etc/ssl/local-ip-co/server.key"
+					if _, err := os.Stat(certFile); os.IsNotExist(err) {
+						log.Warnf("HTTPS server cannot start: certificate file %s not found", certFile)
+						httpsErrChan <- fmt.Errorf("SSL certificates not found - HTTPS server disabled")
+						return
+					}
+					if _, err := os.Stat(keyFile); os.IsNotExist(err) {
+						log.Warnf("HTTPS server cannot start: private key file %s not found", keyFile)
+						httpsErrChan <- fmt.Errorf("SSL private key not found - HTTPS server disabled")
+						return
+					}
+					log.Debugf("Starting HTTPS server on :7443 with SSL domain: %s", os.Getenv("SSL_DOMAIN"))
+					if err := app.ListenTLS(":7443", certFile, keyFile); err != nil {
+						log.Errorf("HTTPS server failed to start: %v", err)
+						httpsErrChan <- err
+					} else {
+						log.Infof("HTTPS server started successfully on :7443")
+					}
+				}(httpsApp)
+			}
+			// If SSL disabled but we have a running HTTPS server, shut it down
+			if !sslEnabled && httpsApp != nil {
+				go func(appToStop *fiber.App) {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if err := appToStop.ShutdownWithContext(ctx); err != nil {
+						log.Warnf("Failed to shutdown HTTPS server: %v", err)
+					}
+				}(httpsApp)
+				httpsApp = nil
+			}
+			// Log change
+			if prevSslEnabled != sslEnabled {
+				log.Infof("SSL enabled state changed: %t -> %t", prevSslEnabled, sslEnabled)
+			}
 		}
 
-		logConfigurationStatus(config{}, nil)
-		return c.JSON(fiber.Map{"status": "ok"})
+		// Return the saved configuration (include canonical form read back from disk)
+		return c.JSON(fiber.Map{"status": "ok", "data": newCfg})
 	})
 
 	// Trakt routes
@@ -1058,10 +1084,10 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/v1/system/health", add.HandleGetHealth)
 	app.Get("/api/v1/system/info", add.HandleGetSystemInfo)
 
-	// API Routes - Configuration
-	app.Get("/api/v1/config", add.HandleGetConfig)
-	app.Post("/api/v1/config", add.HandleUpdateConfig)
-	app.Post("/api/v1/config/validate", add.HandleValidateConfig)
+	// API Routes - Configuration (legacy endpoints removed - using YAML endpoints instead)
+	// app.Get("/api/v1/config", add.HandleGetConfig) - REMOVED: use /api/v1/config/yaml
+	// app.Post("/api/v1/config", add.HandleUpdateConfig) - REMOVED: use /api/v1/config/yaml
+	// app.Post("/api/v1/config/validate", add.HandleValidateConfig) - REMOVED: validation now in YAML endpoint
 
 	// API Routes - Logging
 	app.Get("/api/logging/level", add.HandleGetLogLevel)

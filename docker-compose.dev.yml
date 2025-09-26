@@ -30,8 +30,8 @@ services:
       - ./internal:/app/internal
       # Mount the main.go file for hot reloading
       - ./cmd:/app/cmd
-      # Mount YAML config for persistence in development
-      - ./config.example.yaml:/etc/streamx/config.yaml
+      # Mount writable config directory for persistence
+      - ./config:/etc/streamx
     networks:
       - streamx
     restart: unless-stopped

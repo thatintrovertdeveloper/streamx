@@ -27,7 +27,7 @@ COPY VERSION.txt .
 # Update dependencies and build with CGO enabled for SQLite
 RUN go mod tidy
 ENV CGO_ENABLED=1
-RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" /src/cmd/server/main.go
+RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" ./cmd/server
 
 FROM alpine
 

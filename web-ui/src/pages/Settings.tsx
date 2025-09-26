@@ -37,77 +37,130 @@ export default function Settings() {
     qc.refetchQueries({ queryKey: ['config-yaml'] })
   }
 
-  const flattenConfig = (d: any) => {
+  function flattenConfig(d: any) {
     if (!d || typeof d !== 'object') return {}
     const flat: any = {}
-    // Support both nested (`prowlarr.url`) and flat (`pUrl`) formats returned by backend
-    if (d.pUrl !== undefined || d.pKey !== undefined || d.pTags !== undefined) {
-      flat.pUrl = d.pUrl ?? ''
-      flat.pKey = d.pKey ?? ''
-      flat.pTags = Array.isArray(d.pTags) ? d.pTags.join(',') : (d.pTags ?? '')
-    } else if (d.prowlarr && typeof d.prowlarr === 'object') {
+    
+    // Prowlarr configuration
+    if (d.prowlarr && typeof d.prowlarr === 'object') {
       flat.pUrl = d.prowlarr.url ?? ''
       flat.pKey = d.prowlarr.apiKey ?? ''
       flat.pTags = Array.isArray(d.prowlarr.tags) ? d.prowlarr.tags.join(',') : (d.prowlarr.tags ?? '')
-    } else {
-      flat.pUrl = ''
-      flat.pKey = ''
-      flat.pTags = ''
     }
-    // Trakt can be nested or flat
-    if (d.traktApiKey !== undefined) {
-      flat.traktApiKey = d.traktApiKey ?? ''
-    } else if (d.trakt && typeof d.trakt === 'object') {
+    
+    // Trakt configuration
+    if (d.trakt && typeof d.trakt === 'object') {
       flat.traktApiKey = d.trakt.apiKey ?? ''
-    } else {
-      flat.traktApiKey = ''
     }
-    // SSL: accept flat keys or nested object
-    if (d.SSL_ENABLED !== undefined || d.HOST_IP !== undefined) {
-      flat.SSL_ENABLED = d.SSL_ENABLED ?? false
-      flat.HOST_IP = d.HOST_IP ?? ''
-    } else if (d.ssl && typeof d.ssl === 'object') {
+    
+    // SSL configuration
+    if (d.ssl && typeof d.ssl === 'object') {
       flat.SSL_ENABLED = d.ssl.enabled ?? false
       flat.HOST_IP = d.ssl.host_ip ?? ''
-    } else {
-      flat.SSL_ENABLED = false
-      flat.HOST_IP = ''
     }
-    // Downloads: accept flat or nested
-    if (d.ENABLE_DOWNLOADS !== undefined || d.DOWNLOAD_TAGS !== undefined) {
-      flat.ENABLE_DOWNLOADS = d.ENABLE_DOWNLOADS ?? false
-      flat.DOWNLOAD_TAGS = d.DOWNLOAD_TAGS ?? ''
-      flat.SEED_RATIO_LIMIT = d.SEED_RATIO_LIMIT ?? ''
-      flat.SEED_IDLE_LIMIT_MINUTES = d.SEED_IDLE_LIMIT_MINUTES ?? ''
-      flat.AUTO_DELETE_COMPLETED = d.AUTO_DELETE_COMPLETED ?? false
-      flat.CLEANUP_INTERVAL_MINUTES = d.CLEANUP_INTERVAL_MINUTES ?? ''
-    } else if (d.downloads && typeof d.downloads === 'object') {
+    
+    // Downloads configuration
+    if (d.downloads && typeof d.downloads === 'object') {
       flat.ENABLE_DOWNLOADS = d.downloads.enabled ?? false
       flat.DOWNLOAD_TAGS = d.downloads.tags ?? ''
-      flat.SEED_RATIO_LIMIT = d.SEED_RATIO_LIMIT ?? ''
-      flat.SEED_IDLE_LIMIT_MINUTES = d.SEED_IDLE_LIMIT_MINUTES ?? ''
-      flat.AUTO_DELETE_COMPLETED = d.AUTO_DELETE_COMPLETED ?? false
-      flat.CLEANUP_INTERVAL_MINUTES = d.CLEANUP_INTERVAL_MINUTES ?? ''
-    } else {
-      flat.ENABLE_DOWNLOADS = false
-      flat.DOWNLOAD_TAGS = ''
-      flat.SEED_RATIO_LIMIT = ''
-      flat.SEED_IDLE_LIMIT_MINUTES = ''
-      flat.AUTO_DELETE_COMPLETED = false
-      flat.CLEANUP_INTERVAL_MINUTES = ''
+      flat.AUTO_DELETE_COMPLETED = d.downloads.autoDeleteCompleted ?? false
+      flat.CLEANUP_INTERVAL_MINUTES = d.downloads.cleanupIntervalMinutes ?? ''
     }
-    flat.TRANSMISSION_URL = d.transmission?.url ?? ''
-    flat.TRANSMISSION_USER = d.transmission?.username ?? ''
-    flat.TRANSMISSION_PASS = d.transmission?.password ?? ''
-    flat.minRes = d.minRes ?? ''
-    flat.maxRes = d.maxRes ?? ''
-    flat.minSize = d.minSize ?? ''
-    flat.maxSize = d.maxSize ?? ''
-    flat.minSeeders = d.minSeeders ?? ''
-    flat.excludedQualities = d.excludedQualities ?? ''
-    flat.searchTimeout = d.searchTimeout ?? ''
+    
+    // Transmission configuration
+    if (d.transmission && typeof d.transmission === 'object') {
+      flat.TRANSMISSION_URL = d.transmission.url ?? ''
+      flat.TRANSMISSION_USER = d.transmission.username ?? ''
+      flat.TRANSMISSION_PASS = d.transmission.password ?? ''
+      flat.SEED_RATIO_LIMIT = d.transmission.seedRatioLimit ?? ''
+      flat.SEED_IDLE_LIMIT_MINUTES = d.transmission.idleSeedingLimitMinutes ?? ''
+    }
+    
+    // Search configuration
+    if (d.search && typeof d.search === 'object') {
+      flat.minRes = d.search.minResolution ?? ''
+      flat.maxRes = d.search.maxResolution ?? ''
+      flat.minSize = d.search.minSize ?? ''
+      flat.maxSize = d.search.maxSize ?? ''
+      flat.minSeeders = d.search.minSeeders ?? ''
+      flat.excludedQualities = d.search.excludedQualities ?? ''
+      flat.searchTimeout = d.search.searchTimeout ?? ''
+    }
+    
+    // Log level
     flat.logLevel = d.logLevel ?? ''
+    
     return flat
+  }
+
+  function unflattenConfig(flat: any) {
+    const nested: any = {}
+    
+    // Prowlarr configuration
+    if (flat.pUrl || flat.pKey || flat.pTags) {
+      nested.prowlarr = {
+        url: flat.pUrl || '',
+        apiKey: flat.pKey || '',
+        tags: flat.pTags || ''
+      }
+    }
+    
+    // Trakt configuration
+    if (flat.traktApiKey) {
+      nested.trakt = {
+        apiKey: flat.traktApiKey
+      }
+    }
+    
+    // SSL configuration
+    if (flat.SSL_ENABLED !== undefined || flat.HOST_IP) {
+      nested.ssl = {
+        enabled: flat.SSL_ENABLED || false,
+        host_ip: flat.HOST_IP || ''
+      }
+    }
+    
+    // Downloads configuration
+    if (flat.ENABLE_DOWNLOADS !== undefined || flat.DOWNLOAD_TAGS || flat.AUTO_DELETE_COMPLETED !== undefined || flat.CLEANUP_INTERVAL_MINUTES) {
+      nested.downloads = {
+        enabled: flat.ENABLE_DOWNLOADS || false,
+        tags: flat.DOWNLOAD_TAGS || '',
+        mode: 'whitelist',
+        autoDeleteCompleted: flat.AUTO_DELETE_COMPLETED || false,
+        cleanupIntervalMinutes: flat.CLEANUP_INTERVAL_MINUTES || 10
+      }
+    }
+    
+    // Transmission configuration
+    if (flat.TRANSMISSION_URL || flat.TRANSMISSION_USER || flat.TRANSMISSION_PASS || flat.SEED_RATIO_LIMIT || flat.SEED_IDLE_LIMIT_MINUTES) {
+      nested.transmission = {
+        url: flat.TRANSMISSION_URL || '',
+        username: flat.TRANSMISSION_USER || '',
+        password: flat.TRANSMISSION_PASS || '',
+        seedRatioLimit: flat.SEED_RATIO_LIMIT || '',
+        idleSeedingLimitMinutes: flat.SEED_IDLE_LIMIT_MINUTES || ''
+      }
+    }
+    
+    // Search configuration
+    if (flat.minRes || flat.maxRes || flat.minSize || flat.maxSize || flat.minSeeders || flat.excludedQualities || flat.searchTimeout) {
+      nested.search = {
+        minResolution: flat.minRes || '',
+        maxResolution: flat.maxRes || '',
+        minSize: flat.minSize || '',
+        maxSize: flat.maxSize || '',
+        minSeeders: flat.minSeeders || '',
+        excludedQualities: flat.excludedQualities || '',
+        searchTimeout: flat.searchTimeout || ''
+      }
+    }
+    
+    // Log level
+    if (flat.logLevel) {
+      nested.logLevel = flat.logLevel
+    }
+    
+    return nested
   }
 
   React.useEffect(() => {
@@ -130,12 +183,47 @@ export default function Settings() {
     if (!d || typeof d !== 'object') return
     const flat = flattenConfig(d)
     const hasImportantFields = flat.pUrl || flat.SSL_ENABLED !== undefined || flat.ENABLE_DOWNLOADS !== undefined || flat.logLevel
+    console.log('Flattened config:', flat)
+    console.log('Has important fields:', hasImportantFields)
+    console.log('Last saved:', lastSaved)
+    
     if (lastSaved && (Object.keys(flat).length === 0 || !hasImportantFields)) {
+      console.log('Using lastSaved data due to empty or missing important fields')
       setForm(lastSaved)
     } else {
+      console.log('Using fresh config data from server')
       setForm(flat)
     }
   }, [cfg.data, lastSaved])
+
+  // Keys that require container restart to fully take effect
+  const restartKeys = React.useMemo(() => [
+    'TRANSMISSION_URL',
+    'TRANSMISSION_USER',
+    'TRANSMISSION_PASS',
+    'SSL_ENABLED',
+    'HOST_IP',
+    'pUrl' // Prowlarr URL may require restart in some env setups
+  ], [])
+
+  // Original flattened config for change detection
+  const originalFlat = React.useMemo(() => {
+    if (!cfg.data) return {}
+    let d = cfg.data
+    if (typeof d === 'string') {
+      try { d = JSON.parse(d) } catch { d = {} }
+    }
+    return flattenConfig(d)
+  }, [cfg.data])
+
+  const restartRequired = React.useMemo(() => {
+    for (const k of restartKeys) {
+      const a = originalFlat[k]
+      const b = form[k]
+      if (String(a || '') !== String(b || '')) return true
+    }
+    return false
+  }, [originalFlat, form, restartKeys])
 
   const save = useMutation({
     mutationFn: async (body: any) => {
@@ -145,31 +233,19 @@ export default function Settings() {
       return res.data
     },
     onSuccess: (data: any) => {
-      console.log('Configuration saved successfully:', data)
-      setLastSaved({ ...form })
-
-      // If server returned effective saved YAML data, apply it immediately into the form
+      // Update form with the saved configuration
       const serverData = data && (data.data || data)
-      if (serverData) {
-        let sd = serverData
-        if (typeof sd === 'string') {
-          try { sd = JSON.parse(sd) } catch (e) { sd = null }
-        }
-        if (sd && typeof sd === 'object') {
-          const newFlat = flattenConfig(sd)
-          setForm(newFlat)
-          setToast('Saved and applied')
-        } else {
-          setToast('Saved')
-        }
+      if (serverData && typeof serverData === 'object') {
+        const newFlat = flattenConfig(serverData)
+        setForm(newFlat)
+        setLastSaved(newFlat)
+        setToast('Saved and applied')
+        // Invalidate react-query cache so other UI pages refresh with new config
+        qc.invalidateQueries()
+        qc.refetchQueries({ active: true })
       } else {
         setToast('Saved')
       }
-
-      // Still refresh cached config in background (keeps in sync)
-      setTimeout(() => {
-        qc.invalidateQueries({ queryKey: ['config-yaml'] })
-      }, 500)
     },
     onError: (error: any) => {
       console.error('Configuration save failed:', error)
@@ -230,7 +306,8 @@ export default function Settings() {
 
   function handleSaveClick() {
     if (!validateForm()) return
-    save.mutate(form)
+    const nestedConfig = unflattenConfig(form)
+    save.mutate(nestedConfig)
   }
 
   const set = (k: string, v: any) => setForm((prev: any) => ({ ...prev, [k]: v }))
@@ -353,6 +430,11 @@ export default function Settings() {
             >
               {cfg.isFetching ? 'Refreshing...' : '🔄 Refresh'}
             </button>
+            {restartRequired && (
+              <div style={{ color: '#f59e0b', fontWeight: 600 }}>
+                Warning: some changes require a container restart to fully take effect.
+              </div>
+            )}
             {toast && <span style={{ color: '#22c55e', fontWeight: 'bold' }}>{toast}</span>}
             {save.isError && <span style={{ color: '#ef4444', fontWeight: 'bold' }}>❌ Save failed</span>}
           </div>

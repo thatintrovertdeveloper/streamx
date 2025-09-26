@@ -71,6 +71,9 @@ type Addon struct {
 	configChangeHooks  []func(map[string]interface{})
 	cacheUISetUserData func(services.UserDataInterface)
 
+	// Default configuration
+	defaultUserData *UserData // Default search settings from YAML config
+
 	// Background lifecycle flag
 	backgroundStarted bool
 }
@@ -104,6 +107,12 @@ func (add *Addon) GetProwlarrTags() string {
 func (add *Addon) GetDatabase() *database.Database             { return add.database }
 func (add *Addon) GetCacheService() *services.CacheService     { return add.cacheService }
 func (add *Addon) GetTorrentService() *services.TorrentService { return add.torrentService }
+
+// GetTraktService exposes the Trakt service for callers that need to trigger
+// immediate precache or maintenance tasks.
+func (add *Addon) GetTraktService() *services.TraktService {
+	return add.traktService
+}
 
 // RegisterConfigChangeHook allows external code to subscribe to config changes
 func (add *Addon) RegisterConfigChangeHook(hook func(map[string]interface{})) {
@@ -172,6 +181,50 @@ func (add *Addon) ReloadConfiguration() {
 			hh(m)
 		}(h)
 	}
+}
+
+// GetTransmissionService returns the transmission service for external access
+func (add *Addon) GetTransmissionService() *services.TransmissionService {
+	return add.transmissionService
+}
+
+// SetDefaultSearchSettings sets default search settings from YAML config
+func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) {
+	if searchConfig == nil {
+		return
+	}
+
+	// Create default user data with YAML values
+	defaults := &UserData{}
+
+	if minRes, ok := searchConfig["minResolution"].(string); ok && minRes != "" {
+		defaults.MinResolution = minRes
+	}
+	if maxRes, ok := searchConfig["maxResolution"].(string); ok && maxRes != "" {
+		defaults.MaxResolution = maxRes
+	}
+	if minSize, ok := searchConfig["minSize"].(string); ok && minSize != "" {
+		defaults.MinSize = minSize
+	}
+	if maxSize, ok := searchConfig["maxSize"].(string); ok && maxSize != "" {
+		defaults.MaxSize = maxSize
+	}
+	if minSeeders, ok := searchConfig["minSeeders"].(string); ok && minSeeders != "" {
+		defaults.MinSeeders = minSeeders
+	}
+	if excludedQualities, ok := searchConfig["excludedQualities"].(string); ok && excludedQualities != "" {
+		defaults.ExcludedQualities = excludedQualities
+	}
+	if searchTimeout, ok := searchConfig["searchTimeout"].(string); ok && searchTimeout != "" {
+		defaults.SearchTimeout = searchTimeout
+	}
+
+	// Apply defaults to fill in missing values
+	defaults.ApplyDefaults()
+
+	// Store as default user data (this could be used by services that need default search settings)
+	add.defaultUserData = defaults
+	log.Infof("Addon: Default search settings loaded from YAML config")
 }
 
 // Log level API expected by main.go
@@ -309,78 +362,12 @@ func (add *Addon) HandleGetConfig(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"status": "ok", "data": cfg})
 }
 
-func (add *Addon) HandleUpdateConfig(c *fiber.Ctx) error {
-	var body map[string]interface{}
-	if err := c.BodyParser(&body); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
-	}
-	if p, ok := body["prowlarr"].(map[string]interface{}); ok {
-		urlStr, _ := p["url"].(string)
-		keyStr, _ := p["apiKey"].(string)
-		tagsStr, _ := p["tags"].(string)
-		if urlStr != "" && keyStr != "" {
-			add.SetProwlarr(urlStr, keyStr, tagsStr)
-		}
-	}
-	if t, ok := body["trakt"].(map[string]interface{}); ok {
-		if apiKey, _ := t["apiKey"].(string); apiKey != "" {
-			add.SetTraktAPIKey(apiKey)
-		}
-	}
-	if transmission, ok := body["transmission"].(map[string]interface{}); ok {
-		if url, _ := transmission["url"].(string); url != "" ||
-			transmission["username"] != nil || transmission["password"] != nil {
-			user, _ := transmission["username"].(string)
-			pass, _ := transmission["password"].(string)
-			add.transmissionService.UpdateConnection(url, user, pass)
-		}
-		// Seeding limits
-		if rl, _ := transmission["seedRatioLimit"].(string); rl != "" {
-			add.transmissionService.SetSeedingLimits(rl, "")
-		}
-		if il, _ := transmission["idleSeedingLimitMinutes"].(string); il != "" {
-			add.transmissionService.SetSeedingLimits("", il)
-		}
-		// Optionally apply immediately
-		go add.transmissionService.ForceSyncSettings()
-	}
-	if downloads, ok := body["downloads"].(map[string]interface{}); ok {
-		enabled := false
-		if v, ok := downloads["enabled"].(bool); ok {
-			enabled = v
-		}
-		mode := "whitelist"
-		if v, ok := downloads["mode"].(string); ok && v != "" {
-			mode = v
-		}
-		var tags []string
-		if v, ok := downloads["tags"].(string); ok && v != "" {
-			parts := strings.Split(v, ",")
-			for i := range parts {
-				parts[i] = strings.TrimSpace(parts[i])
-			}
-			tags = parts
-		} else if vs, ok := downloads["tags"].([]interface{}); ok {
-			for _, it := range vs {
-				if s, ok := it.(string); ok {
-					tags = append(tags, strings.TrimSpace(s))
-				}
-			}
-		}
-		add.transmissionService.UpdateDownloadConfig(enabled, tags, mode)
-	}
-	// notify hooks
-	m := map[string]interface{}{}
-	for _, h := range add.configChangeHooks {
-		h(m)
-	}
-	return c.JSON(fiber.Map{"status": "ok"})
-}
+// HandleUpdateConfig - REMOVED: This method is no longer used
+// Configuration is now handled via the YAML endpoints in main.go
+// This ensures consistent configuration management and persistence
 
-func (add *Addon) HandleValidateConfig(c *fiber.Ctx) error {
-	ok := add.prowlarrClient != nil && add.prowlarrURL != "" && add.prowlarrAPIKey != ""
-	return c.JSON(fiber.Map{"valid": ok})
-}
+// HandleValidateConfig - REMOVED: This method is no longer used
+// Validation is now handled in the YAML endpoint in main.go
 
 // Debug config endpoints
 func (add *Addon) HandleDebugDownloadConfig(c *fiber.Ctx) error {
@@ -734,23 +721,13 @@ func New(opts ...Option) *Addon {
 		log.Infof("Addon: Prowlarr client initialized successfully")
 	}
 
-	// Start background services
-	log.Infof("Addon: Starting background services")
-
-	// Start Transmission settings sync service (will retry until successful)
-	go addon.transmissionService.StartSettingsSync()
-
-	// Start torrent cleanup service
-	go addon.torrentService.StartTorrentCleanup()
-
-	// Start cache warming
-	addon.cacheService.WarmCache(addon.prowlarrClient)
-
-	// Start nightly pre-caching scheduler (non-blocking)
-	go addon.traktService.StartNightlyPreCaching()
-
-	// Start cache cleanup service
-	go addon.cacheService.StartCacheCleanup()
+	// NOTE: Do not start background services here. They must be started by
+	// the outer process after YAML configuration has been applied so services
+	// can pick up configured clients (Prowlarr, Transmission, Trakt, etc.).
+	// Starting them here would cause services to initialize with environment
+	// defaults only, then be reconfigured later which can lead to unexpected
+	// behavior. The caller (main.go) should call add.StartBackgroundServices()
+	// after applyYAMLConfiguration(yamlCfg, add).
 
 	log.Infof("Addon: StreamX addon initialization completed")
 	return addon

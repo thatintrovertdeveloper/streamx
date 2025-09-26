@@ -24,8 +24,8 @@ services:
       - prowlarr
     volumes:
       - ./streamx-cache:/cache
-      # Mount YAML config for persistence in development
-      - ./config.example.yaml:/etc/streamx/config.yaml
+      # Mount writable config directory for persistence
+      - ./config:/etc/streamx
     networks:
       - streamx
     restart: unless-stopped
