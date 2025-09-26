@@ -103,6 +103,11 @@ func (ts *TransmissionService) UpdateConnection(url, username, password string) 
 	log.Infof("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
 }
 
+// GetURL returns the configured Transmission URL
+func (ts *TransmissionService) GetURL() string {
+	return ts.url
+}
+
 // SetSeedingLimits updates seed ratio and idle seeding limits (as strings) and does not immediately sync
 func (ts *TransmissionService) SetSeedingLimits(ratioLimit, idleLimit string) {
 	if ratioLimit != "" {

@@ -69,6 +69,11 @@ func NewEpisodeDiscoveryService(db *database.Database, prowlarrClient *prowlarr.
 	}
 }
 
+// SetProwlarrClient sets or updates the Prowlarr client used by the service
+func (s *EpisodeDiscoveryService) SetProwlarrClient(p *prowlarr.Prowlarr) {
+	s.prowlarrClient = p
+}
+
 // DiscoverEpisodes searches for all available episodes in a series season
 func (s *EpisodeDiscoveryService) DiscoverEpisodes(seriesID string, season int) (*EpisodeDiscoveryResult, error) {
 	log.Debugf("EpisodeDiscovery: Starting episode discovery for series %s season %d", seriesID, season)

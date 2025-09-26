@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -45,11 +47,14 @@ var (
 	yamlCfg map[string]interface{}
 
 	// runtime HTTP/S server state for dynamic SSL handling
-	httpsApp     *fiber.App
-	httpsErrChan chan error
-	sslEnabled   bool
-	hostIP       string
-	sslDomain    string
+	httpsApp        *fiber.App
+	httpsErrChan    chan error
+	sslEnabled      bool
+	hostIP          string
+	sslDomain       string
+	httpsStartMutex sync.Mutex
+	// Global cert directory chosen at startup (persisted config dir preferred)
+	certDirGlobal string
 )
 
 // LogLevel represents different logging levels
@@ -202,8 +207,81 @@ func main() {
 	// Apply YAML configuration to addon
 	applyYAMLConfiguration(yamlCfg, add, "startup")
 
-	// Log configuration status
+	// After applying YAML, log final consolidated configuration status so only
+	// the final state (env + YAML) is reported to avoid contradictions.
 	logConfigurationStatus(yamlCfg)
+
+	// Final-stage consolidated logs for all main configurable services
+	// Prowlarr
+	if add.GetProwlarrClient() != nil {
+		log.Infof("Final: Prowlarr configured (client available), tags=%s", add.GetProwlarrTags())
+	} else {
+		log.Infof("Final: Prowlarr not configured")
+	}
+
+	// Trakt
+	if add.GetTraktService() != nil && add.GetTraktService().IsConfigured() {
+		log.Infof("Final: Trakt configured")
+	} else {
+		log.Infof("Final: Trakt not configured")
+	}
+
+	// Transmission (presence is based on TransmissionService URL/auth)
+	if ts := add.GetTransmissionService(); ts != nil {
+		log.Infof("Final: Transmission: url=%s, downloads_enabled=%v", ts.GetURL(), ts.IsTagFilteringEnabled())
+	} else {
+		log.Infof("Final: Transmission service not initialized")
+	}
+
+	// Default search settings
+	if add.HasDefaultSearchSettings() {
+		log.Infof("Final: Default search settings loaded from YAML")
+	} else {
+		log.Infof("Final: No default search settings configured in YAML")
+	}
+
+	// Cache service
+	if cs := add.GetCacheService(); cs != nil {
+		log.Infof("Final: Cache service initialized")
+	} else {
+		log.Infof("Final: Cache service not initialized")
+	}
+
+	// Torrent service
+	if add.GetTorrentService() != nil {
+		log.Infof("Final: Torrent service initialized")
+	} else {
+		log.Infof("Final: Torrent service not initialized")
+	}
+
+	// Database health
+	if db := add.GetDatabase(); db != nil {
+		if err := db.HealthCheck(); err == nil {
+			log.Infof("Final: Database healthy (SQLite)")
+		} else {
+			log.Warnf("Final: Database health check failed: %v", err)
+		}
+	} else {
+		log.Infof("Final: No database initialized - using legacy cache")
+	}
+
+	// SSL/certs diagnostic
+	certDirToCheck := certDirGlobal
+	if certDirToCheck == "" {
+		certDirToCheck = "/etc/streamx/ssl"
+	}
+	certFile := certDirToCheck + "/server.pem"
+	keyFile := certDirToCheck + "/server.key"
+	if st, err := os.Stat(certFile); err == nil && st.Size() > 0 {
+		log.Infof("Final: SSL cert found at %s (%d bytes)", certFile, st.Size())
+	} else {
+		log.Infof("Final: SSL cert not found at %s", certFile)
+	}
+	if st, err := os.Stat(keyFile); err == nil && st.Size() > 0 {
+		log.Infof("Final: SSL key found at %s (%d bytes)", keyFile, st.Size())
+	} else {
+		log.Infof("Final: SSL key not found at %s", keyFile)
+	}
 
 	// Start background services
 	add.StartBackgroundServices()
@@ -212,11 +290,12 @@ func main() {
 	app := setupHTTPServer(add, cacheUIHandler)
 
 	// HTTPS server setup if SSL is enabled
-	var httpsApp *fiber.App
-	var httpsErrChan chan error
-	sslEnabled := false
-	hostIP := ""
-	sslDomain := ""
+	// Use package-level variables (avoid shadowing) so shutdown/start operate
+	// on the same httpsApp and httpsErrChan instances across goroutines.
+	httpsErrChan = nil
+	sslEnabled = false
+	hostIP = ""
+	sslDomain = ""
 
 	// Get SSL config from YAML
 	if ssl, ok := yamlCfg["ssl"].(map[string]interface{}); ok {
@@ -250,7 +329,12 @@ func main() {
 			log.Warnf("SSL is enabled but neither SSL_DOMAIN nor HOST_IP are set; skipping cert refresh and disabling HTTPS")
 			sslEnabled = false
 		} else {
-			certDir := "/etc/ssl/local-ip-co"
+			// Use a single persisted certificate directory: /etc/streamx/ssl
+			// Ensure it exists so cert downloads and checks can read/write there.
+			certDir := "/etc/streamx/ssl"
+			_ = os.MkdirAll(certDir, 0755)
+			// persist global choice
+			certDirGlobal = certDir
 			// Startup-only retry loop: try a few times synchronously before proceeding
 			startupAttempts := 3
 			startupDelay := 5 * time.Second
@@ -288,6 +372,10 @@ func main() {
 				for range ticker.C {
 					if err := refreshCertsIfNeeded(certDir, 30); err != nil {
 						log.Warnf("Scheduled cert refresh failed: %v", err)
+					} else {
+						log.Infof("Scheduled cert refresh: certificates refreshed in %s", certDir)
+						// If HTTPS is running, restart it to pick up new certs
+						restartHTTPSIfRunning(certDir, yamlCfg, add, cacheUIHandler)
 					}
 				}
 			}()
@@ -301,22 +389,27 @@ func main() {
 
 		// Start HTTPS server in goroutine - graceful handling of SSL certificate issues
 		go func() {
-			certFile := "/etc/ssl/local-ip-co/server.pem"
-			keyFile := "/etc/ssl/local-ip-co/server.key"
+			// use the certDir determined during startup refresh attempts (persisted directory)
+			useDir := certDirGlobal
+			if useDir == "" {
+				useDir = "/etc/streamx/ssl"
+			}
+			certFile := useDir + "/server.pem"
+			keyFile := useDir + "/server.key"
 
 			// Check if certificates exist before attempting to start HTTPS server
 			if _, err := os.Stat(certFile); os.IsNotExist(err) {
-				log.Errorf("HTTPS server cannot start: certificate file %s not found", certFile)
+				log.Errorf("HTTPS server cannot start: certificate file %s not found (checked in %s)", certFile, useDir)
 				httpsErrChan <- fmt.Errorf("SSL certificates not found - HTTPS server disabled")
 				return
 			}
 			if _, err := os.Stat(keyFile); os.IsNotExist(err) {
-				log.Errorf("HTTPS server cannot start: private key file %s not found", keyFile)
+				log.Errorf("HTTPS server cannot start: private key file %s not found (checked in %s)", keyFile, useDir)
 				httpsErrChan <- fmt.Errorf("SSL private key not found - HTTPS server disabled")
 				return
 			}
 
-			log.Debugf("Starting HTTPS server on :7443 with SSL domain: %s", os.Getenv("SSL_DOMAIN"))
+			log.Debugf("Starting HTTPS server on :7443 with SSL domain: %s (certs from %s)", os.Getenv("SSL_DOMAIN"), useDir)
 			if err := httpsApp.ListenTLS(":7443", certFile, keyFile); err != nil {
 				log.Errorf("HTTPS server failed to start: %v", err)
 				httpsErrChan <- err
@@ -428,23 +521,44 @@ func logConfigurationStatus(yamlCfg map[string]interface{}) {
 		}
 		if sslEnabled {
 			log.Infof("SSL: ENABLED - checking certificates...")
-			certMissing := false
-			keyMissing := false
+			certFound := false
+			keyFound := false
 
-			if _, err := os.Stat("/etc/ssl/local-ip-co/server.pem"); os.IsNotExist(err) {
-				log.Warnf("SSL: Certificate file /etc/ssl/local-ip-co/server.pem not found - SSL may not work")
-				certMissing = true
+			// Prefer persisted config directory, then certDirGlobal (if set), then legacy path
+			candidateDirs := []string{}
+			if cfgPath := cfgfile.GetConfigFilePath(); cfgPath != "" {
+				if cfgDir := filepath.Dir(cfgPath); cfgDir != "" {
+					if st, err := os.Stat(cfgDir); err == nil && st.IsDir() {
+						candidateDirs = append(candidateDirs, cfgDir)
+					}
+				}
 			}
-			if _, err := os.Stat("/etc/ssl/local-ip-co/server.key"); os.IsNotExist(err) {
-				log.Warnf("SSL: Private key file /etc/ssl/local-ip-co/server.key not found - SSL may not work")
-				keyMissing = true
+			if certDirGlobal != "" {
+				candidateDirs = append(candidateDirs, certDirGlobal)
+			}
+			candidateDirs = append(candidateDirs, "/etc/streamx/ssl")
+
+			var foundDir string
+			for _, d := range candidateDirs {
+				cf := d + "/server.pem"
+				kf := d + "/server.key"
+				if st, err := os.Stat(cf); err == nil && st.Size() > 0 {
+					if sk, err2 := os.Stat(kf); err2 == nil && sk.Size() > 0 {
+						certFound = true
+						keyFound = true
+						foundDir = d
+						break
+					}
+				}
 			}
 
-			if certMissing || keyMissing {
+			if !certFound || !keyFound {
+				// Log which candidate dirs were checked to aid debugging
+				log.Warnf("SSL: Certificate or key not found in candidate dirs: %v", candidateDirs)
 				log.Warnf("SSL: Configuration incomplete - HTTPS server may fail to start")
-				log.Infof("SSL: Fix by placing certificates in /etc/ssl/local-ip-co/ or disable SSL")
+				log.Infof("SSL: Fix by placing certificates in one of the above dirs (persisted config dir preferred) or disable SSL")
 			} else {
-				log.Infof("SSL: Certificates found - HTTPS server should work")
+				log.Infof("SSL: Certificates found in %s - HTTPS server should work", foundDir)
 			}
 		} else {
 			log.Infof("SSL: DISABLED - using HTTP only")
@@ -537,6 +651,8 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 						tags = t
 					}
 					add.SetProwlarr(url, apiKey, tags)
+					// Propagate the new client to services that hold a reference
+					add.PropagateProwlarr()
 					log.Infof("Applied Prowlarr configuration from YAML")
 				}
 			}
@@ -711,6 +827,47 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 	return httpsApp
 }
 
+// restartHTTPSIfRunning attempts to gracefully restart the HTTPS server if it's
+// currently running so renewed certificates are picked up.
+func restartHTTPSIfRunning(certDir string, yamlCfg map[string]interface{}, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) {
+	go func() {
+		httpsStartMutex.Lock()
+		defer httpsStartMutex.Unlock()
+
+		if httpsApp == nil {
+			log.Debug("restartHTTPSIfRunning: HTTPS not running, nothing to restart")
+			return
+		}
+
+		log.Infof("restartHTTPSIfRunning: restarting HTTPS server to pick up renewed certs from %s", certDir)
+
+		// shutdown existing
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := httpsApp.ShutdownWithContext(ctx); err != nil {
+			log.Warnf("restartHTTPSIfRunning: failed to shutdown HTTPS server: %v", err)
+		}
+		httpsApp = nil
+
+		// create new app and start
+		httpsApp = setupHTTPSServer(yamlCfg, add, cacheUIHandler)
+		httpsErrChan = make(chan error, 1)
+
+		certFile := certDir + "/server.pem"
+		keyFile := certDir + "/server.key"
+
+		// start listener (blocking in goroutine)
+		go func() {
+			if err := httpsApp.ListenTLS(":7443", certFile, keyFile); err != nil {
+				log.Errorf("restartHTTPSIfRunning: HTTPS server failed to start: %v", err)
+				httpsErrChan <- err
+			} else {
+				log.Infof("restartHTTPSIfRunning: HTTPS server started successfully on :7443")
+			}
+		}()
+	}()
+}
+
 // refreshCertsIfNeeded downloads certs from local-ip.co if current cert is missing or expires within 'renewDays'.
 func refreshCertsIfNeeded(certDir string, renewDays int) error {
 	certFile := certDir + "/server.pem"
@@ -785,7 +942,31 @@ func refreshCertsIfNeeded(certDir string, renewDays int) error {
 	os.Rename(tmpKey, keyFile)
 	os.Rename(tmpChain, chainFile)
 
-	log.Infof("Certificates refreshed from local-ip.co")
+	// Also mirror certs to system-wide path for backward compatibility
+	fallbackDir := "/etc/ssl/local-ip-co"
+	if certDir != fallbackDir {
+		_ = os.MkdirAll(fallbackDir, 0700)
+		// best-effort copy
+		copyFile := func(src, dst string) {
+			in, err := os.Open(src)
+			if err != nil {
+				return
+			}
+			defer in.Close()
+			out, err := os.Create(dst)
+			if err != nil {
+				return
+			}
+			defer out.Close()
+			io.Copy(out, in)
+			out.Chmod(0644)
+		}
+		copyFile(certFile, fallbackDir+"/server.pem")
+		copyFile(keyFile, fallbackDir+"/server.key")
+		copyFile(chainFile, fallbackDir+"/chain.pem")
+	}
+
+	log.Infof("Certificates refreshed from local-ip.co (written to %s)", certDir)
 	return nil
 }
 
@@ -975,32 +1156,86 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 						log.Infof("Previous HTTPS server shut down for restart")
 					}
 					cancel()
+					// ensure previous ListenTLS has returned by waiting briefly for error channel
+					select {
+					case e := <-httpsErrChan:
+						log.Debugf("Previous HTTPS server error (post-shutdown): %v", e)
+					case <-time.After(500 * time.Millisecond):
+						// allow ListenTLS to exit
+					}
 					httpsApp = nil
 				}
 				// Create and start new HTTPS app
 				httpsApp = setupHTTPSServer(yamlCfg, add, cacheUIHandler)
 				httpsErrChan = make(chan error, 1)
-				go func(app *fiber.App) {
-					certFile := "/etc/ssl/local-ip-co/server.pem"
-					keyFile := "/etc/ssl/local-ip-co/server.key"
-					if _, err := os.Stat(certFile); os.IsNotExist(err) {
-						log.Warnf("HTTPS server cannot start: certificate file %s not found", certFile)
-						httpsErrChan <- fmt.Errorf("SSL certificates not found - HTTPS server disabled")
+				go func() {
+					// Serialize start/shutdown to avoid bind races
+					httpsStartMutex.Lock()
+					defer httpsStartMutex.Unlock()
+
+					// prefer persisted config dir first (mounted volume), then system dir
+					candidateDirs := []string{"/etc/streamx", "/etc/ssl/local-ip-co"}
+					var certDir string
+					// Try refreshing certs in each candidate dir and pick the first valid pair
+					for _, d := range candidateDirs {
+						if err := refreshCertsIfNeeded(d, 30); err != nil {
+							log.Debugf("Cert refresh attempt for %s failed: %v", d, err)
+						}
+						cf := d + "/server.pem"
+						kf := d + "/server.key"
+						if st, err := os.Stat(cf); err == nil && st.Size() > 0 {
+							if sk, err2 := os.Stat(kf); err2 == nil && sk.Size() > 0 {
+								certDir = d
+								break
+							}
+						}
+					}
+
+					if certDir == "" {
+						log.Warnf("HTTPS server will not start: no valid cert/key pair found in candidate dirs")
+						httpsErrChan <- fmt.Errorf("SSL certificates not available - HTTPS disabled")
 						return
 					}
-					if _, err := os.Stat(keyFile); os.IsNotExist(err) {
-						log.Warnf("HTTPS server cannot start: private key file %s not found", keyFile)
-						httpsErrChan <- fmt.Errorf("SSL private key not found - HTTPS server disabled")
-						return
+
+					certFile := certDir + "/server.pem"
+					keyFile := certDir + "/server.key"
+
+					// If already running, shutdown first to avoid address-in-use
+					if httpsApp != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						if err := httpsApp.ShutdownWithContext(ctx); err != nil {
+							log.Warnf("Failed to shutdown existing HTTPS server before restart: %v", err)
+						} else {
+							log.Infof("Previous HTTPS server shut down for restart")
+						}
+						cancel()
+						httpsApp = nil
 					}
-					log.Debugf("Starting HTTPS server on :7443 with SSL domain: %s", os.Getenv("SSL_DOMAIN"))
-					if err := app.ListenTLS(":7443", certFile, keyFile); err != nil {
-						log.Errorf("HTTPS server failed to start: %v", err)
-						httpsErrChan <- err
-					} else {
-						log.Infof("HTTPS server started successfully on :7443")
+
+					// Create and start new HTTPS app only after validation
+					httpsApp = setupHTTPSServer(yamlCfg, add, cacheUIHandler)
+					httpsErrChan = make(chan error, 1)
+
+					log.Debugf("Starting HTTPS server on :7443 with SSL domain: %s using certs from %s", os.Getenv("SSL_DOMAIN"), certDir)
+
+					// Retry loop for bind errors
+					maxAttempts := 3
+					for attempt := 1; attempt <= maxAttempts; attempt++ {
+						if err := httpsApp.ListenTLS(":7443", certFile, keyFile); err != nil {
+							if strings.Contains(err.Error(), "address already in use") && attempt < maxAttempts {
+								log.Warnf("HTTPS bind attempt %d failed (address in use), retrying...", attempt)
+								time.Sleep(1 * time.Second)
+								continue
+							}
+							log.Errorf("HTTPS server failed to start: %v", err)
+							httpsErrChan <- err
+							break
+						} else {
+							log.Infof("HTTPS server started successfully on :7443")
+							break
+						}
 					}
-				}(httpsApp)
+				}()
 			}
 			// If SSL disabled but we have a running HTTPS server, shut it down
 			if !sslEnabled && httpsApp != nil {
@@ -1021,6 +1256,56 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 		// Return the saved configuration (include canonical form read back from disk)
 		return c.JSON(fiber.Map{"status": "ok", "data": newCfg})
+	})
+
+	// Manual cert refresh endpoint for admins/debugging
+	app.Post("/api/v1/certs/refresh", func(c *fiber.Ctx) error {
+		// Determine preferred cert dir (persisted config dir preferred)
+		cfgPath := cfgfile.GetConfigFilePath()
+		certDir := "/etc/streamx"
+		if cfgPath == "" {
+			certDir = "/etc/ssl/local-ip-co"
+		} else {
+			if st, err := os.Stat(filepath.Dir(cfgPath)); err == nil && st.IsDir() {
+				certDir = filepath.Dir(cfgPath)
+			}
+		}
+
+		// Run refresh (returns error if download failed)
+		var refreshErr error
+		if err := refreshCertsIfNeeded(certDir, 30); err != nil {
+			log.Warnf("Manual cert refresh failed for %s: %v", certDir, err)
+			refreshErr = err
+		}
+
+		// Return diagnostic info about files
+		info := fiber.Map{}
+		if st, err := os.Stat(certDir + "/server.pem"); err == nil {
+			info["cert"] = map[string]interface{}{"path": certDir + "/server.pem", "size": st.Size()}
+		} else {
+			info["cert"] = nil
+		}
+		if st, err := os.Stat(certDir + "/server.key"); err == nil {
+			info["key"] = map[string]interface{}{"path": certDir + "/server.key", "size": st.Size()}
+		} else {
+			info["key"] = nil
+		}
+
+		// Apply YAML configuration to ensure HTTPS picks up new certs if necessary
+		yamlCfgNow, _ := cfgfile.LoadConfig(cfgfile.GetConfigFilePath())
+		if yamlCfgNow != nil {
+			yamlCfg = yamlCfgNow
+			applyYAMLConfiguration(yamlCfg, add, "cert-refresh-endpoint")
+			logConfigurationStatus(yamlCfg)
+		}
+
+		// Always return OK with diagnostics; do not fail the app if certs cannot be refreshed —
+		// user can fix via config and retry.
+		resp := fiber.Map{"status": "ok", "data": info}
+		if refreshErr != nil {
+			resp["warning"] = refreshErr.Error()
+		}
+		return c.JSON(resp)
 	})
 
 	// Trakt routes
@@ -1102,9 +1387,9 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 // /debug/certs - reports certificate existence and expiration
 func certsDebugHandler(c *fiber.Ctx) error {
-	certFile := "/etc/ssl/local-ip-co/server.pem"
-	keyFile := "/etc/ssl/local-ip-co/server.key"
-	chainFile := "/etc/ssl/local-ip-co/chain.pem"
+	certFile := "/etc/streamx/ssl/server.pem"
+	keyFile := "/etc/streamx/ssl/server.key"
+	chainFile := "/etc/streamx/ssl/chain.pem"
 
 	info := fiber.Map{
 		"cert_exists":  false,

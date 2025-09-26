@@ -92,6 +92,11 @@ func NewTorrentService(database *database.Database, metadataService *MetadataSer
 	}
 }
 
+// SetProwlarrClient updates the Prowlarr client used by the TorrentService
+func (ts *TorrentService) SetProwlarrClient(p *prowlarr.Prowlarr) {
+	ts.prowlarrClient = p
+}
+
 // SetAutoDelete sets whether completed torrents should be auto-deleted
 func (ts *TorrentService) SetAutoDelete(enabled bool) {
 	ts.autoDeleteEnabled = enabled

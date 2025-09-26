@@ -99,6 +99,11 @@ func (add *Addon) GetProwlarrClient() *prowlarr.Prowlarr {
 	return add.prowlarrClient
 }
 
+// HasDefaultSearchSettings reports whether default search settings were loaded from YAML
+func (add *Addon) HasDefaultSearchSettings() bool {
+	return add.defaultUserData != nil
+}
+
 func (add *Addon) GetProwlarrTags() string {
 	return add.prowlarrTags
 }
@@ -138,6 +143,27 @@ func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 	add.prowlarrAPIKey = apiKey
 	add.prowlarrTags = strings.TrimSpace(tags)
 	log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
+}
+
+// PropagateProwlarr propagates the current prowlarr client to services that
+// hold a reference to it so they can start using the configured client.
+func (add *Addon) PropagateProwlarr() {
+	if add.prowlarrClient == nil {
+		return
+	}
+	// Propagate to services that use Prowlarr
+	if add.episodeDiscoveryService != nil {
+		add.episodeDiscoveryService.SetProwlarrClient(add.prowlarrClient)
+	}
+	if add.torrentService != nil {
+		add.torrentService.SetProwlarrClient(add.prowlarrClient)
+	}
+	if add.traktService != nil {
+		add.traktService.SetProwlarrClient(add.prowlarrClient)
+	}
+	if add.cacheService != nil {
+		// Cache service warm routines accept a client param; keep for compatibility
+	}
 }
 
 // SetTraktAPIKey updates Trakt client and associated cache
@@ -713,12 +739,10 @@ func New(opts ...Option) *Addon {
 	addon.cacheService.SetTraktService(addon.traktService)
 	addon.cacheService.SetEpisodeDiscoveryServices(addon.episodeDiscoveryService, addon.episodeCoverageService)
 
-	// Prowlarr must be configured via environment variables
-	// If not configured via environment, users can still configure via UI
-	if addon.prowlarrClient == nil {
-		log.Warn("Addon: Prowlarr not configured via environment variables. Users must configure via UI.")
-	} else {
-		log.Infof("Addon: Prowlarr client initialized successfully")
+	// Prowlarr client may be configured via environment variables or YAML/UI later.
+	// Do not log a warning here to avoid premature/contradictory messages during startup.
+	if addon.prowlarrClient != nil {
+		log.Infof("Addon: Prowlarr client initialized successfully (env)")
 	}
 
 	// NOTE: Do not start background services here. They must be started by

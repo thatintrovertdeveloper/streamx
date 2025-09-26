@@ -15,6 +15,7 @@ const (
 
 type Trakt struct {
 	client *resty.Client
+	apiKey string
 }
 
 type TraktMovie struct {
@@ -62,7 +63,13 @@ func New(clientID string) *Trakt {
 
 	return &Trakt{
 		client: client,
+		apiKey: clientID,
 	}
+}
+
+// IsConfigured reports whether a Trakt client was created with an API key
+func (t *Trakt) IsConfigured() bool {
+	return t != nil && t.apiKey != ""
 }
 
 // GetTrendingMovies fetches trending movies from Trakt
