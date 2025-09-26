@@ -1,9 +1,9 @@
 package services
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-    "encoding/json"
 	"os"
 	"regexp"
 	"strconv"
@@ -11,22 +11,22 @@ import (
 	"time"
 
 	"github.com/adrg/strutil/metrics"
+	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/database"
-    appmodel "gitlab.com/dx616b/streamx/internal/model"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/model"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/pipe"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
-	"github.com/gofiber/fiber/v2"
-    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
 	// Size limits
-	maxSizeInBytes    = 30 * 1 << 30      // 30GB
-	minSizeInBytes    = 100 * 1 << 20     // 100MB
-	maxTitleDistance  = 5
-	maxStreamsResult  = 5
+	maxSizeInBytes   = 30 * 1 << 30  // 30GB
+	minSizeInBytes   = 100 * 1 << 20 // 100MB
+	maxTitleDistance = 5
+	maxStreamsResult = 5
 )
 
 var (
@@ -67,7 +67,6 @@ type StreamRecord struct {
 	UserData       interface{} // UserData interface to avoid circular imports
 }
 
-
 // TorrentService handles torrent search and processing operations
 type TorrentService struct {
 	database            *database.Database
@@ -75,9 +74,9 @@ type TorrentService struct {
 	transmissionService *TransmissionService
 	cacheService        *CacheService
 	prowlarrClient      *prowlarr.Prowlarr
-    // Auto-delete configuration
-    autoDeleteEnabled   bool
-    cleanupInterval     time.Duration
+	// Auto-delete configuration
+	autoDeleteEnabled bool
+	cleanupInterval   time.Duration
 }
 
 // NewTorrentService creates a new torrent service
@@ -88,21 +87,21 @@ func NewTorrentService(database *database.Database, metadataService *MetadataSer
 		transmissionService: transmissionService,
 		cacheService:        cacheService,
 		prowlarrClient:      prowlarrClient,
-        autoDeleteEnabled:   false,
-        cleanupInterval:     30 * time.Minute,
+		autoDeleteEnabled:   false,
+		cleanupInterval:     30 * time.Minute,
 	}
 }
 
 // SetAutoDelete sets whether completed torrents should be auto-deleted
 func (ts *TorrentService) SetAutoDelete(enabled bool) {
-    ts.autoDeleteEnabled = enabled
+	ts.autoDeleteEnabled = enabled
 }
 
 // SetCleanupInterval sets the cleanup interval for completed torrents
 func (ts *TorrentService) SetCleanupInterval(d time.Duration) {
-    if d > 0 {
-        ts.cleanupInterval = d
-    }
+	if d > 0 {
+		ts.cleanupInterval = d
+	}
 }
 
 // seriesSvc is a singleton-like instance used for series matching logic
@@ -120,12 +119,12 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		if !ok {
 			return nil, errors.New("invalid user data interface")
 		}
-		
+
 		// Use final configuration values (environment + UI overrides)
 		finalProwlarrURL := userDataInterface.GetProwlarrURL()
 		finalProwlarrAPIKey := userDataInterface.GetProwlarrAPIKey()
 		finalProwlarrTags := userDataInterface.GetProwlarrTags()
-		
+
 		// If UI values are empty, use environment variables
 		if finalProwlarrURL == "" && prowlarrURL != "" {
 			finalProwlarrURL = prowlarrURL
@@ -136,13 +135,13 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		if finalProwlarrTags == "" && prowlarrTags != "" {
 			finalProwlarrTags = prowlarrTags
 		}
-		
+
 		var finalProwlarrClient *prowlarr.Prowlarr
-		
+
 		// Create Prowlarr client with final configuration
 		if finalProwlarrURL != "" && finalProwlarrAPIKey != "" {
 			finalProwlarrClient = prowlarr.New(finalProwlarrURL, finalProwlarrAPIKey)
-			log.Debugf("Config: Using Prowlarr configuration - URL: %s, API Key: %s", 
+			log.Debugf("Config: Using Prowlarr configuration - URL: %s, API Key: %s",
 				finalProwlarrURL, obscureAPIKey(finalProwlarrAPIKey))
 		} else if prowlarrClient != nil {
 			finalProwlarrClient = prowlarrClient
@@ -150,16 +149,16 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		} else {
 			return nil, errors.New("no valid Prowlarr configuration available")
 		}
-		
+
 		contentType := c.Params("type")
 		contentID := decodedContentID
-		
+
 		// Parse content ID for series
 		season := 0
 		episode := 0
 		searchBySeason := false
 		baseContentID := contentID // Base content ID for metadata lookup
-		
+
 		if contentType == "series" {
 			parts := strings.Split(contentID, ":")
 			if len(parts) >= 2 {
@@ -171,7 +170,7 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 			}
 			baseContentID = parts[0] // Use base IMDB ID for metadata lookup
 		}
-		
+
 		record := &StreamRecord{
 			ContentType:    contentType,
 			ID:             baseContentID, // Use base content ID for metadata service
@@ -183,7 +182,7 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 			Prowlarr:       finalProwlarrClient,
 			UserData:       userData,
 		}
-		
+
 		return []*StreamRecord{record}, nil
 	}
 }
@@ -201,27 +200,27 @@ func (ts *TorrentService) FetchMetaInfo(r *StreamRecord) (*StreamRecord, error) 
 // SearchDirectlyWithTags performs direct search using tags
 func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamRecord, error) {
 	log.Debugf("Pipeline: Starting direct search for %s: %s", r.ContentType, r.MetaInfo.Name)
-	
+
 	userDataInterface, ok := r.UserData.(interface {
 		GetProwlarrTags() string
 	})
 	if !ok {
 		return []*StreamRecord{}, errors.New("invalid user data interface")
 	}
-	
+
 	// Parse user tags (support both names and IDs)
 	var requestedTags []int
 	if userDataInterface.GetProwlarrTags() != "" {
 		// We still need to resolve tag names to IDs, but only fetch tags when needed
 		log.Debugf("Pipeline: Resolving tags from user input: %s", userDataInterface.GetProwlarrTags())
-		
+
 		tagStrs := strings.Split(userDataInterface.GetProwlarrTags(), ",")
 		for _, tagStr := range tagStrs {
 			tagStr = strings.TrimSpace(tagStr)
 			if tagStr == "" {
 				continue
 			}
-			
+
 			// Try to parse as number first
 			if tagID, err := strconv.Atoi(tagStr); err == nil {
 				requestedTags = append(requestedTags, tagID)
@@ -233,7 +232,7 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 					log.Warnf("Pipeline: Failed to load tags for name resolution: %v", err)
 					continue
 				}
-				
+
 				// Find tag by name
 				found := false
 				for _, tag := range allTags {
@@ -249,34 +248,34 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 				}
 			}
 		}
-		
+
 		if len(requestedTags) == 0 {
 			log.Errorf("Pipeline: No valid tags found from user input '%s'", userDataInterface.GetProwlarrTags())
 			return []*StreamRecord{}, nil
 		}
-		
+
 		log.Debugf("Pipeline: Using tag filter with IDs: %v", requestedTags)
 	} else {
 		log.Debugf("Pipeline: No tags specified, using all enabled indexers")
 	}
-	
+
 	// Search torrents using tags
 	var torrents []*prowlarr.Torrent
 	var err error
-	
+
 	if r.ContentType == "movie" {
 		torrents, err = r.Prowlarr.SearchMoviesByTags(r.MetaInfo.Name, requestedTags)
 	} else {
 		torrents, err = r.Prowlarr.SearchSeriesByTags(r.MetaInfo.Name, requestedTags)
 	}
-	
+
 	if err != nil {
 		log.Errorf("Pipeline: Failed to search torrents: %v", err)
 		return []*StreamRecord{}, nil
 	}
-	
+
 	log.Debugf("Pipeline: Found %d torrents from Prowlarr", len(torrents))
-	
+
 	// Convert torrents to stream records
 	var records []*StreamRecord
 	for _, torrent := range torrents {
@@ -295,14 +294,14 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 		}
 		records = append(records, newRecord)
 	}
-	
+
 	return records, nil
 }
 
 // FanOutToAllIndexers creates search tasks for all available indexers
 func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord, error) {
 	log.Debugf("Pipeline: Loading indexers from Prowlarr for %s: %s", r.ContentType, r.MetaInfo.Name)
-	
+
 	// Get live indexers for signature comparison
 	log.Debugf("Pipeline: Fetching current indexers from Prowlarr to validate cache")
 	liveIndexers, err := r.Prowlarr.GetAllIndexers()
@@ -310,18 +309,18 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		log.Errorf("Pipeline: Failed to load live indexers: %v", err)
 		return []*StreamRecord{}, err
 	}
-	
+
 	liveSignature := ts.generateIndexerSignature(liveIndexers)
 	log.Debugf("Pipeline: Live indexers signature: %s", liveSignature)
-	
+
 	// Try to get cached indexers
 	cachedIndexers := ts.cacheService.GetCachedIndexers()
 	var allIndexers []*prowlarr.Indexer
-	
+
 	if cachedIndexers != nil {
 		cachedSignature := ts.generateIndexerSignature(cachedIndexers)
 		log.Debugf("Pipeline: Cached indexers signature: %s", cachedSignature)
-		
+
 		if liveSignature == cachedSignature {
 			log.Debugf("Pipeline: Indexer signatures match, using %d cached indexers", len(cachedIndexers))
 			allIndexers = cachedIndexers
@@ -335,16 +334,16 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		ts.cacheService.CacheIndexers(liveIndexers)
 		allIndexers = liveIndexers
 	}
-	
+
 	log.Debugf("Pipeline: Found %d indexers, filtering by tags and status", len(allIndexers))
-	
+
 	userDataInterface, ok := r.UserData.(interface {
 		GetProwlarrTags() string
 	})
 	if !ok {
 		return []*StreamRecord{}, errors.New("invalid user data interface")
 	}
-	
+
 	// Parse requested tags from user data (support both names and IDs)
 	var requestedTags []int
 	var hasTagFilter bool
@@ -366,7 +365,7 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		} else {
 			log.Infof("Pipeline: Using %d cached tags (performance optimization)", len(allTags))
 		}
-		
+
 		// Parse comma-separated tags (support both names and IDs)
 		tagStrs := strings.Split(userDataInterface.GetProwlarrTags(), ",")
 		for _, tagStr := range tagStrs {
@@ -374,7 +373,7 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 			if tagStr == "" {
 				continue
 			}
-			
+
 			// Try parsing as ID first
 			if tagID, err := strconv.Atoi(tagStr); err == nil {
 				requestedTags = append(requestedTags, tagID)
@@ -398,7 +397,7 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 			nextTag:
 			}
 		}
-		
+
 		if len(requestedTags) > 0 {
 			log.Infof("Pipeline: Filtering indexers by resolved tag IDs: %v", requestedTags)
 		} else {
@@ -408,19 +407,19 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 	} else {
 		log.Infof("Pipeline: No tag filter specified, using all indexers")
 	}
-	
+
 	// Filter indexers by enabled status and tags
 	var records []*StreamRecord
 	enabledCount := 0
 	tagFilteredCount := 0
-	
+
 	for _, indexer := range allIndexers {
 		if !indexer.Enable {
 			log.Infof("Pipeline: Skipping disabled indexer - %s", indexer.Name)
 			continue
 		}
 		enabledCount++
-		
+
 		// Apply tag filtering if specified
 		if hasTagFilter {
 			hasMatchingTag := false
@@ -435,17 +434,17 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 					break
 				}
 			}
-			
+
 			if !hasMatchingTag {
-				log.Infof("Pipeline: Skipping indexer %s - no matching tags (has: %v, want: %v)", 
+				log.Infof("Pipeline: Skipping indexer %s - no matching tags (has: %v, want: %v)",
 					indexer.Name, indexer.Tags, requestedTags)
 				continue
 			}
 		}
 		tagFilteredCount++
-		
+
 		log.Infof("Pipeline: Adding indexer to search queue - %s (tags: %v)", indexer.Name, indexer.Tags)
-		
+
 		// Create a search record for this indexer
 		newRecord := &StreamRecord{
 			ContentType:    r.ContentType,
@@ -462,10 +461,10 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		}
 		records = append(records, newRecord)
 	}
-	
-	log.Infof("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected", 
+
+	log.Infof("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected",
 		enabledCount, tagFilteredCount, len(records))
-	
+
 	log.Infof("Pipeline: Created %d search tasks from %d selected indexers", len(records), enabledCount)
 	return records, nil
 }
@@ -475,7 +474,7 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 	var torrents []*prowlarr.Torrent
 	var err error
 	totalRecords := 0
-	
+
 	// Check if we should stop before starting
 	isStopped := func() bool {
 		select {
@@ -485,14 +484,14 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 			return false
 		}
 	}
-	
+
 	// Helper function to send all torrent records
 	sendAllRecords := func(torrents []*prowlarr.Torrent) {
 		totalRecords += len(torrents)
 		for _, torrent := range torrents {
 			newRecord := *r
 			newRecord.Torrent = torrent
-			
+
 			select {
 			case outCh <- &newRecord:
 			case <-stopCh:
@@ -500,19 +499,19 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 			}
 		}
 	}
-	
+
 	log.Infof("Pipeline: Starting %s search on indexer %s for '%s'", r.ContentType, r.Indexer.Name, r.MetaInfo.Name)
-	
+
 	if r.ContentType == "movie" {
 		searchStart := time.Now()
 		torrents, err = r.Prowlarr.SearchMovieTorrents(r.Indexer, r.MetaInfo.Name)
 		searchDuration := time.Since(searchStart)
-		
+
 		if err != nil {
 			log.Errorf("Pipeline: Movie search failed on %s after %.1fs: %v", r.Indexer.Name, searchDuration.Seconds(), err)
 			return err
 		}
-		
+
 		log.Infof("Pipeline: Movie search completed on %s in %.1fs - found %d torrents", r.Indexer.Name, searchDuration.Seconds(), len(torrents))
 		sendStart := time.Now()
 		sendAllRecords(torrents)
@@ -524,29 +523,29 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 			log.Errorf("Pipeline: Series search failed on %s: %v", r.Indexer.Name, err)
 			return err
 		}
-		
-        log.Infof("Pipeline: Series search completed on %s - found %d torrents", r.Indexer.Name, len(torrents))
+
+		log.Infof("Pipeline: Series search completed on %s - found %d torrents", r.Indexer.Name, len(torrents))
 		sendAllRecords(torrents)
 		if !isStopped() && len(torrents) == r.Indexer.Capabilities.LimitDefaults && r.Indexer.Capabilities.LimitDefaults > 0 {
-        log.Infof("Pipeline: Searching for season-specific torrents on %s", r.Indexer.Name)
+			log.Infof("Pipeline: Searching for season-specific torrents on %s", r.Indexer.Name)
 			seasonTorrents, seasonErr := r.Prowlarr.SearchSeasonTorrents(r.Indexer, r.MetaInfo.Name, r.Season)
 			if seasonErr != nil {
-        log.Warnf("Pipeline: Season search failed on %s: %v", r.Indexer.Name, seasonErr)
+				log.Warnf("Pipeline: Season search failed on %s: %v", r.Indexer.Name, seasonErr)
 			} else {
-        log.Infof("Pipeline: Season search completed on %s - found %d additional torrents", r.Indexer.Name, len(seasonTorrents))
+				log.Infof("Pipeline: Season search completed on %s - found %d additional torrents", r.Indexer.Name, len(seasonTorrents))
 				sendAllRecords(seasonTorrents)
 			}
 		}
 	}
-	
-        log.Infof("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)
+
+	log.Infof("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)
 	return nil
 }
 
 // EnrichInfoHash enriches stream records with InfoHash information
 func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, error) {
 	var err error
-	
+
 	if r.Torrent.InfoHash == "" {
 		infoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID))
 		if err == nil {
@@ -554,23 +553,23 @@ func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, erro
 			return []*StreamRecord{r}, nil
 		}
 	}
-	
+
 	r.Torrent, err = r.Prowlarr.FetchInfoHash(r.Torrent)
 	if err != nil {
-        log.Errorf("Failed to fetch InfoHash for %s due to: %v", r.Torrent.Guid, err)
+		log.Errorf("Failed to fetch InfoHash for %s due to: %v", r.Torrent.Guid, err)
 		return []*StreamRecord{}, err
 	}
-	
+
 	if r.Torrent.InfoHash == "" {
-        log.Warnf("Unable to find InfoHash for %s", r.Torrent.Guid)
+		log.Warnf("Unable to find InfoHash for %s", r.Torrent.Guid)
 		return []*StreamRecord{}, nil
 	}
-	
+
 	err = ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
 	if err != nil {
-        log.Warnf("Failed to cache InfoHash: %v", err)
+		log.Warnf("Failed to cache InfoHash: %v", err)
 	}
-	
+
 	return []*StreamRecord{r}, nil
 }
 
@@ -582,168 +581,180 @@ func (ts *TorrentService) SinkResults(p *pipe.Pipe[StreamRecord]) []*StreamRecor
 // SinkResultsWithTimeout collects results from a pipeline with a timeout
 func (ts *TorrentService) SinkResultsWithTimeout(p *pipe.Pipe[StreamRecord], timeout time.Duration) []*StreamRecord {
 	results := make([]*StreamRecord, 0)
-	
+
 	// Use the pipe's Sink method to collect results
 	err := p.SinkWithTimeout(func(r *StreamRecord) error {
 		results = append(results, r)
 		return nil
 	}, timeout)
-	
+
 	if err != nil {
-        log.Warnf("Pipeline sink error: %v", err)
+		log.Warnf("Pipeline sink error: %v", err)
 	}
-	
+
 	return results
 }
 
 // PersistResults stores canonical cached stream records under normalized keys
 func (ts *TorrentService) PersistResults(contentType, imdbID string, season, episode int, records []*StreamRecord) error {
-    if ts.database == nil || len(records) == 0 {
-        return nil
-    }
-    // Build normalized key
-    var cacheKey string
-    if contentType == "movie" {
-        cacheKey = fmt.Sprintf("movie:%s", imdbID)
-    } else if season > 0 && episode > 0 {
-        cacheKey = fmt.Sprintf("series:%s:s%02de%02d", imdbID, season, episode)
-    } else if season > 0 {
-        cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, season)
-    } else {
-        cacheKey = fmt.Sprintf("series:%s", imdbID)
-    }
-    // Convert to canonical
-    canonical := make([]appmodel.CachedStreamRecord, 0, len(records))
-    for _, r := range records {
-        if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil { continue }
-        cr := appmodel.CachedStreamRecord{
-            ContentType: contentType,
-            ID:          imdbID,
-            Season:      season,
-            Episode:     episode,
-            BaseURL:     "",
-            RemoteAddress:"",
-            MetaInfo:    r.MetaInfo,
-            TitleInfo:   r.TitleInfo,
-            Indexer:     r.Indexer,
-            Torrent:     r.Torrent,
-            SearchBySeason: r.SearchBySeason,
-        }
-        canonical = append(canonical, cr)
-    }
-    if len(canonical) == 0 {
-        return nil
-    }
-    data, err := json.Marshal(canonical)
-    if err != nil {
-        return err
-    }
-    title := canonical[0].MetaInfo.Name
-    return ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
+	if ts.database == nil || len(records) == 0 {
+		return nil
+	}
+	// Build normalized key
+	var cacheKey string
+	if contentType == "movie" {
+		cacheKey = fmt.Sprintf("movie:%s", imdbID)
+	} else if season > 0 && episode > 0 {
+		cacheKey = fmt.Sprintf("series:%s:s%02de%02d", imdbID, season, episode)
+	} else if season > 0 {
+		cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, season)
+	} else {
+		cacheKey = fmt.Sprintf("series:%s", imdbID)
+	}
+	// Convert to canonical
+	canonical := make([]appmodel.CachedStreamRecord, 0, len(records))
+	for _, r := range records {
+		if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
+			continue
+		}
+		cr := appmodel.CachedStreamRecord{
+			ContentType:    contentType,
+			ID:             imdbID,
+			Season:         season,
+			Episode:        episode,
+			BaseURL:        "",
+			RemoteAddress:  "",
+			MetaInfo:       r.MetaInfo,
+			TitleInfo:      r.TitleInfo,
+			Indexer:        r.Indexer,
+			Torrent:        r.Torrent,
+			SearchBySeason: r.SearchBySeason,
+		}
+		canonical = append(canonical, cr)
+	}
+	if len(canonical) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(canonical)
+	if err != nil {
+		return err
+	}
+	title := canonical[0].MetaInfo.Name
+	return ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
 }
 
 // PersistResultsByEpisode groups series records by parsed season/episode and persists each group under its own key.
 // For movies, falls back to PersistResults.
 func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, records []*StreamRecord) error {
-    if ts.database == nil || len(records) == 0 {
-        return nil
-    }
-    if contentType == "movie" {
-        return ts.PersistResults("movie", imdbID, 0, 0, records)
-    }
-    // Group by (season, episode) using TitleInfo if available; fallback to record.Season/Episode or regex on titles
-    type key struct{ s, e int }
-    groups := make(map[key][]*StreamRecord)
-    for _, r := range records {
-        if r == nil || r.Torrent == nil || r.MetaInfo == nil {
-            continue
-        }
-        s := 0
-        e := 0
-        if r.TitleInfo != nil {
-            s = r.TitleInfo.FromSeason
-            e = r.TitleInfo.Episode
-        }
-        if s == 0 && r.Season > 0 { s = r.Season }
-        if e == 0 && r.Episode > 0 { e = r.Episode }
-        if (s == 0 && e == 0) && r.Torrent != nil {
-            // Fallback regex parsing on torrent title/filename
-            s2, e2 := parseSeasonEpisodeFallback(r.Torrent.Title)
-            if s2 == 0 && e2 == 0 && r.Torrent.FileName != "" {
-                s2, e2 = parseSeasonEpisodeFallback(r.Torrent.FileName)
-            }
-            s = s2
-            e = e2
-        }
-        groups[key{s, e}] = append(groups[key{s, e}], r)
-    }
-    // If no grouping info, persist as series-level
-    if len(groups) == 0 {
-        return ts.PersistResults("series", imdbID, 0, 0, records)
-    }
-    for k, recs := range groups {
-        // Build canonical for this group
-        canonical := make([]appmodel.CachedStreamRecord, 0, len(recs))
-        for _, r := range recs {
-            if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil { continue }
-            canonical = append(canonical, appmodel.CachedStreamRecord{
-                ContentType: "series",
-                ID:          imdbID,
-                Season:      k.s,
-                Episode:     k.e,
-                MetaInfo:    r.MetaInfo,
-                TitleInfo:   r.TitleInfo,
-                Indexer:     r.Indexer,
-                Torrent:     r.Torrent,
-                SearchBySeason: r.SearchBySeason,
-            })
-        }
-        if len(canonical) == 0 { continue }
-        data, err := json.Marshal(canonical)
-        if err != nil { continue }
-        title := canonical[0].MetaInfo.Name
-        // Determine key based on group
-        var cacheKey string
-        if k.s > 0 && k.e > 0 {
-            cacheKey = fmt.Sprintf("series:%s:s%02de%02d", imdbID, k.s, k.e)
-        } else if k.s > 0 {
-            cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, k.s)
-        } else {
-            cacheKey = fmt.Sprintf("series:%s", imdbID)
-        }
-        if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
-        log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
-        } else {
-        log.Infof("PersistResultsByEpisode: stored %d torrents under %s", len(canonical), cacheKey)
-        }
-    }
-    return nil
+	if ts.database == nil || len(records) == 0 {
+		return nil
+	}
+	if contentType == "movie" {
+		return ts.PersistResults("movie", imdbID, 0, 0, records)
+	}
+	// Group by (season, episode) using TitleInfo if available; fallback to record.Season/Episode or regex on titles
+	type key struct{ s, e int }
+	groups := make(map[key][]*StreamRecord)
+	for _, r := range records {
+		if r == nil || r.Torrent == nil || r.MetaInfo == nil {
+			continue
+		}
+		s := 0
+		e := 0
+		if r.TitleInfo != nil {
+			s = r.TitleInfo.FromSeason
+			e = r.TitleInfo.Episode
+		}
+		if s == 0 && r.Season > 0 {
+			s = r.Season
+		}
+		if e == 0 && r.Episode > 0 {
+			e = r.Episode
+		}
+		if (s == 0 && e == 0) && r.Torrent != nil {
+			// Fallback regex parsing on torrent title/filename
+			s2, e2 := parseSeasonEpisodeFallback(r.Torrent.Title)
+			if s2 == 0 && e2 == 0 && r.Torrent.FileName != "" {
+				s2, e2 = parseSeasonEpisodeFallback(r.Torrent.FileName)
+			}
+			s = s2
+			e = e2
+		}
+		groups[key{s, e}] = append(groups[key{s, e}], r)
+	}
+	// If no grouping info, persist as series-level
+	if len(groups) == 0 {
+		return ts.PersistResults("series", imdbID, 0, 0, records)
+	}
+	for k, recs := range groups {
+		// Build canonical for this group
+		canonical := make([]appmodel.CachedStreamRecord, 0, len(recs))
+		for _, r := range recs {
+			if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
+				continue
+			}
+			canonical = append(canonical, appmodel.CachedStreamRecord{
+				ContentType:    "series",
+				ID:             imdbID,
+				Season:         k.s,
+				Episode:        k.e,
+				MetaInfo:       r.MetaInfo,
+				TitleInfo:      r.TitleInfo,
+				Indexer:        r.Indexer,
+				Torrent:        r.Torrent,
+				SearchBySeason: r.SearchBySeason,
+			})
+		}
+		if len(canonical) == 0 {
+			continue
+		}
+		data, err := json.Marshal(canonical)
+		if err != nil {
+			continue
+		}
+		title := canonical[0].MetaInfo.Name
+		// Determine key based on group
+		var cacheKey string
+		if k.s > 0 && k.e > 0 {
+			cacheKey = fmt.Sprintf("series:%s:s%02de%02d", imdbID, k.s, k.e)
+		} else if k.s > 0 {
+			cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, k.s)
+		} else {
+			cacheKey = fmt.Sprintf("series:%s", imdbID)
+		}
+		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
+			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
+		} else {
+			log.Infof("PersistResultsByEpisode: stored %d torrents under %s", len(canonical), cacheKey)
+		}
+	}
+	return nil
 }
 
 // parseSeasonEpisodeFallback tries multiple common patterns to extract S/E
 func parseSeasonEpisodeFallback(s string) (int, int) {
-    // Patterns: S01E02, 1x02, Season 1 Episode 2, S1 E2, Ep02 S01
-    reList := []string{
-        `(?i)S(\d{1,2})E(\d{1,2})`,
-        `(?i)(\d{1,2})x(\d{1,2})`,
-        `(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,2})`,
-        `(?i)S\s*(\d{1,2})\s*E\s*(\d{1,2})`,
-        `(?i)Ep(?:isode)?\s*(\d{1,2}).*S(?:eason)?\s*(\d{1,2})`,
-    }
-    for _, pat := range reList {
-        re := regexp.MustCompile(pat)
-        if m := re.FindStringSubmatch(s); len(m) == 3 {
-            sn, _ := strconv.Atoi(m[1])
-            ep, _ := strconv.Atoi(m[2])
-            // Handle pattern where episode comes first (last pattern)
-            if strings.HasPrefix(pat, `(?i)Ep`) {
-                // swap
-                return ep, sn
-            }
-            return sn, ep
-        }
-    }
-    return 0, 0
+	// Patterns: S01E02, 1x02, Season 1 Episode 2, S1 E2, Ep02 S01
+	reList := []string{
+		`(?i)S(\d{1,2})E(\d{1,2})`,
+		`(?i)(\d{1,2})x(\d{1,2})`,
+		`(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,2})`,
+		`(?i)S\s*(\d{1,2})\s*E\s*(\d{1,2})`,
+		`(?i)Ep(?:isode)?\s*(\d{1,2}).*S(?:eason)?\s*(\d{1,2})`,
+	}
+	for _, pat := range reList {
+		re := regexp.MustCompile(pat)
+		if m := re.FindStringSubmatch(s); len(m) == 3 {
+			sn, _ := strconv.Atoi(m[1])
+			ep, _ := strconv.Atoi(m[2])
+			// Handle pattern where episode comes first (last pattern)
+			if strings.HasPrefix(pat, `(?i)Ep`) {
+				// swap
+				return ep, sn
+			}
+			return sn, ep
+		}
+	}
+	return 0, 0
 }
 
 // ParseTorrentTitle parses torrent title for metadata
@@ -754,34 +765,34 @@ func (ts *TorrentService) ParseTorrentTitle(r *StreamRecord) (*StreamRecord, err
 
 // debugStreamRecordLogs logs detailed information about a stream record for series debugging
 func (ts *TorrentService) DebugStreamRecordLogs(r *StreamRecord, note string) {
-    if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
-        log.Infof("SeriesDebug: incomplete record - %s", note)
-        return
-    }
-        log.Infof("SeriesDebug: note=%s title=%s filename=%s parsed=%d:%d parsedTitle=%s meta=%s imdb_meta=%d imdb_torrent=%d gid=%x",
-        note,
-        r.Torrent.Title,
-        r.Torrent.FileName,
-        r.TitleInfo.FromSeason,
-        r.TitleInfo.Episode,
-        r.TitleInfo.Title,
-        r.MetaInfo.Name,
-        r.MetaInfo.IMDBID,
-        r.Torrent.Imdb,
-        r.Torrent.GID,
-    )
+	if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
+		log.Infof("SeriesDebug: incomplete record - %s", note)
+		return
+	}
+	log.Infof("SeriesDebug: note=%s title=%s filename=%s parsed=%d:%d parsedTitle=%s meta=%s imdb_meta=%d imdb_torrent=%d gid=%x",
+		note,
+		r.Torrent.Title,
+		r.Torrent.FileName,
+		r.TitleInfo.FromSeason,
+		r.TitleInfo.Episode,
+		r.TitleInfo.Title,
+		r.MetaInfo.Name,
+		r.MetaInfo.IMDBID,
+		r.Torrent.Imdb,
+		r.Torrent.GID,
+	)
 }
 
 // LocateMediaFile validates media file size and type
 func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, error) {
 	// Use torrent data directly for native streaming
 	if r.Torrent.Size >= uint(maxSizeInBytes) || r.Torrent.Size < uint(minSizeInBytes) {
-		log.Debugf("Filtered out %s due to size constraints: %s", 
-			r.Torrent.Title, 
+		log.Debugf("Filtered out %s due to size constraints: %s",
+			r.Torrent.Title,
 			bytesConvert(uint64(r.Torrent.Size)))
 		return []*StreamRecord{}, nil
 	}
-	
+
 	return []*StreamRecord{r}, nil
 }
 
@@ -812,7 +823,7 @@ func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{})
 	minSizeGB, _ := strconv.ParseFloat(userDataInterface.GetMinSize(), 64)
 	maxSizeGB, _ := strconv.ParseFloat(userDataInterface.GetMaxSize(), 64)
 	minSeeders, _ := strconv.Atoi(userDataInterface.GetMinSeeders())
-	
+
 	// Default values if parsing fails
 	if minResolution <= 0 {
 		minResolution = 480
@@ -829,24 +840,24 @@ func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{})
 	if minSeeders < 0 {
 		minSeeders = 1
 	}
-	
+
 	// Convert size limits to bytes
 	minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)
 	maxSizeBytes := uint64(maxSizeGB * 1024 * 1024 * 1024)
-	
+
 	// Quality filtering
 	qualityOK := !ts.containsAvoidedQuality(r.Torrent.Title, userDataInterface.GetExcludedQualities())
-	
+
 	// Size filtering
 	sizeOK := uint64(r.Torrent.Size) >= minSizeBytes && uint64(r.Torrent.Size) <= maxSizeBytes
-	
+
 	// Resolution filtering
 	resolution := r.TitleInfo.Resolution
 	if resolution == 0 {
 		resolution = 1080 // Default assumption for unknown resolution
 	}
 	resolutionOK := resolution >= minResolution && resolution <= maxResolution
-	
+
 	// Year filtering (allow ±1 year tolerance)
 	yearOK := true
 	if r.TitleInfo.Year > 0 && r.MetaInfo.FromYear > 0 {
@@ -859,78 +870,78 @@ func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{})
 	// Default series season/episode flags (may be validated by SeriesService earlier)
 	seasonOK := true
 	episodeOK := true
-	
-    // Series-specific matching delegated to SeriesService
-    if r.ContentType == "series" {
-        match, reason := seriesSvc.MatchesRequest(r)
-        // Always log series decision for troubleshooting
-        log.Infof("SeriesDecision: title=%s requested=%d:%d parsed=%d:%d imdb_torrent=%d imdb_meta=%d match=%t reason=%s",
-            r.Torrent.Title,
-            r.Season, r.Episode,
-            r.TitleInfo.FromSeason, r.TitleInfo.Episode,
-            r.Torrent.Imdb, r.MetaInfo.IMDBID,
-            match, reason,
-        )
-        if !match {
-            return false
-        }
-    }
+
+	// Series-specific matching delegated to SeriesService
+	if r.ContentType == "series" {
+		match, reason := seriesSvc.MatchesRequest(r)
+		// Always log series decision for troubleshooting
+		log.Infof("SeriesDecision: title=%s requested=%d:%d parsed=%d:%d imdb_torrent=%d imdb_meta=%d match=%t reason=%s",
+			r.Torrent.Title,
+			r.Season, r.Episode,
+			r.TitleInfo.FromSeason, r.TitleInfo.Episode,
+			r.Torrent.Imdb, r.MetaInfo.IMDBID,
+			match, reason,
+		)
+		if !match {
+			return false
+		}
+	}
 	// IMDB ID matching (if available)
 	imdbOK := (r.Torrent.Imdb == 0 || r.Torrent.Imdb == r.MetaInfo.IMDBID)
-	
+
 	// Seeders filtering
 	seedersOK := r.Torrent.Seeders >= uint(minSeeders)
-	
+
 	torrentOK := qualityOK && sizeOK && resolutionOK && imdbOK && yearOK && seasonOK && episodeOK && seedersOK
-	
-    // Title similarity check for torrents without IMDB ID
-    if torrentOK && r.Torrent.Imdb == 0 {
-        // Compute Levenshtein distance and require a token overlap as a secondary check
-        diff := metrics.NewLevenshtein().Distance(r.TitleInfo.Title, r.MetaInfo.Name)
 
-        // Normalize and split into tokens
-        normalize := func(s string) []string {
-            s = strings.ToLower(s)
-            s = nonWordCharacter.ReplaceAllString(s, " ")
-            return strings.Fields(s)
-        }
+	// Title similarity check for torrents without IMDB ID
+	if torrentOK && r.Torrent.Imdb == 0 {
+		// Compute Levenshtein distance and require a token overlap as a secondary check
+		diff := metrics.NewLevenshtein().Distance(r.TitleInfo.Title, r.MetaInfo.Name)
 
-        metaTokens := normalize(r.MetaInfo.Name)
-        titleTokens := normalize(r.TitleInfo.Title)
+		// Normalize and split into tokens
+		normalize := func(s string) []string {
+			s = strings.ToLower(s)
+			s = nonWordCharacter.ReplaceAllString(s, " ")
+			return strings.Fields(s)
+		}
 
-        tokenMatch := false
-        tokenSet := make(map[string]struct{}, len(metaTokens))
-        for _, t := range metaTokens {
-            tokenSet[t] = struct{}{}
-        }
-        for _, t := range titleTokens {
-            if _, ok := tokenSet[t]; ok {
-                tokenMatch = true
-                break
-            }
-        }
+		metaTokens := normalize(r.MetaInfo.Name)
+		titleTokens := normalize(r.TitleInfo.Title)
 
-        // Require both a small distance and a token match to be considered OK
-        torrentOK = torrentOK && (diff < 3 && tokenMatch)
-        if !torrentOK && (diff < maxTitleDistance+3) {
-        log.Infof("Excluded %s, title: %s, diff: %d, tokenMatch=%v", r.Torrent.Title, r.TitleInfo.Title, diff, tokenMatch)
-        }
-    }
-	
+		tokenMatch := false
+		tokenSet := make(map[string]struct{}, len(metaTokens))
+		for _, t := range metaTokens {
+			tokenSet[t] = struct{}{}
+		}
+		for _, t := range titleTokens {
+			if _, ok := tokenSet[t]; ok {
+				tokenMatch = true
+				break
+			}
+		}
+
+		// Require both a small distance and a token match to be considered OK
+		torrentOK = torrentOK && (diff < 3 && tokenMatch)
+		if !torrentOK && (diff < maxTitleDistance+3) {
+			log.Infof("Excluded %s, title: %s, diff: %d, tokenMatch=%v", r.Torrent.Title, r.TitleInfo.Title, diff, tokenMatch)
+		}
+	}
+
 	return !torrentOK // Return true if torrent should be excluded
 }
 
 // containsAvoidedQuality checks if torrent title contains avoided quality terms
 func (ts *TorrentService) containsAvoidedQuality(title, excludedQualities string) bool {
 	title = strings.ToLower(title)
-	
+
 	// Check built-in avoided qualities
 	for _, quality := range avoidQualities {
 		if strings.Contains(title, quality) {
 			return true
 		}
 	}
-	
+
 	// Check user-defined excluded qualities
 	if excludedQualities != "" {
 		userQualities := strings.Split(strings.ToLower(excludedQualities), ",")
@@ -941,58 +952,58 @@ func (ts *TorrentService) containsAvoidedQuality(title, excludedQualities string
 			}
 		}
 	}
-	
+
 	return false
 }
 
 // DownloadBestTorrent sends the best torrent to Transmission for downloading
 func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", infoHash, name)
-        log.Infof("Downloading torrent: %s", name)
-	
+	log.Infof("Downloading torrent: %s", name)
+
 	// Use the Transmission service to send the torrent (includes retry logic)
 	err := ts.transmissionService.SendTorrent(magnetURL, name)
 	if err != nil {
-        log.Errorf("Failed to send torrent to Transmission: %v", err)
+		log.Errorf("Failed to send torrent to Transmission: %v", err)
 	} else {
-        log.Infof("Successfully sent torrent to Transmission: %s", name)
+		log.Infof("Successfully sent torrent to Transmission: %s", name)
 	}
 }
 
 // DownloadBestTorrentWithTags sends the best torrent to Transmission for downloading with tag filtering
 func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	if record.Torrent == nil || record.Torrent.InfoHash == "" {
-        log.Warnf("Cannot download torrent - missing torrent or infoHash")
+		log.Warnf("Cannot download torrent - missing torrent or infoHash")
 		return
 	}
-	
+
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", record.Torrent.InfoHash, record.Torrent.Title)
-        log.Infof("Downloading torrent: %s", record.Torrent.Title)
-	
+	log.Infof("Downloading torrent: %s", record.Torrent.Title)
+
 	// Get indexer tags as labels
 	indexerTags := ts.getIndexerTagLabels(record.Indexer)
-	
+
 	// Use the Transmission service with tag filtering
 	err := ts.transmissionService.SendTorrentWithTags(magnetURL, record.Torrent.Title, indexerTags)
 	if err != nil {
 		// Check if it's a tag filtering skip (not a real error)
 		if strings.Contains(err.Error(), "download skipped due to tag filtering") {
-        log.Infof("Skipping torrent download due to tag filtering: %s", record.Torrent.Title)
+			log.Infof("Skipping torrent download due to tag filtering: %s", record.Torrent.Title)
 		} else {
-        log.Errorf("Failed to send torrent to Transmission: %v", err)
+			log.Errorf("Failed to send torrent to Transmission: %v", err)
 		}
 	} else {
-        log.Infof("Successfully sent torrent to Transmission: %s", record.Torrent.Title)
+		log.Infof("Successfully sent torrent to Transmission: %s", record.Torrent.Title)
 	}
 }
 
 // DownloadBestTorrentWithMagnet sends a magnet directly to Transmission (no tag filtering)
 func (ts *TorrentService) DownloadBestTorrentWithMagnet(magnetURL, name string) {
-    if ts.transmissionService == nil {
-        log.Warnf("Transmission service not available")
-        return
-    }
-    ts.transmissionService.SendTorrent(magnetURL, name)
+	if ts.transmissionService == nil {
+		log.Warnf("Transmission service not available")
+		return
+	}
+	ts.transmissionService.SendTorrent(magnetURL, name)
 }
 
 // getIndexerTagLabels converts indexer tag IDs to tag labels
@@ -1000,14 +1011,14 @@ func (ts *TorrentService) getIndexerTagLabels(indexer *prowlarr.Indexer) []strin
 	if indexer == nil || len(indexer.Tags) == 0 {
 		return []string{}
 	}
-	
+
 	// Get all tags from Prowlarr
 	allTags, err := ts.prowlarrClient.GetAllTags()
 	if err != nil {
-        log.Warnf("Failed to get tags for filtering: %v", err)
+		log.Warnf("Failed to get tags for filtering: %v", err)
 		return []string{}
 	}
-	
+
 	// Convert tag IDs to labels
 	var tagLabels []string
 	for _, tagID := range indexer.Tags {
@@ -1018,52 +1029,52 @@ func (ts *TorrentService) getIndexerTagLabels(indexer *prowlarr.Indexer) []strin
 			}
 		}
 	}
-	
+
 	return tagLabels
 }
 
 // StartTorrentCleanup starts a background service to clean up completed torrents
 func (ts *TorrentService) StartTorrentCleanup() {
-    // Determine auto-delete enabled (prefer persisted runtime config, fallback to env)
-    autoDelete := ts.autoDeleteEnabled
-    if !autoDelete {
-        if os.Getenv("AUTO_DELETE_COMPLETED") == "true" || os.Getenv("AUTO_DELETE_TORRENTS") == "true" {
-            autoDelete = true
-        }
-    }
-    if !autoDelete {
-        log.Infof("Auto-delete disabled - torrents will remain in Transmission after seeding")
-        return
-    }
+	// Determine auto-delete enabled (prefer persisted runtime config, fallback to env)
+	autoDelete := ts.autoDeleteEnabled
+	if !autoDelete {
+		if os.Getenv("AUTO_DELETE_COMPLETED") == "true" || os.Getenv("AUTO_DELETE_TORRENTS") == "true" {
+			autoDelete = true
+		}
+	}
+	if !autoDelete {
+		log.Infof("Auto-delete disabled - torrents will remain in Transmission after seeding")
+		return
+	}
 
-    // Determine cleanup interval (prefer persisted runtime config, fallback to env)
-    cleanupInterval := ts.cleanupInterval
-    if cleanupInterval == 0 {
-        // Try TORRENT_CLEANUP_INTERVAL as duration string
-        if v := os.Getenv("TORRENT_CLEANUP_INTERVAL"); v != "" {
-            if d, err := time.ParseDuration(v); err == nil {
-                cleanupInterval = d
-            }
-        }
-        // Try CLEANUP_INTERVAL_MINUTES as number of minutes (config.example uses this)
-        if cleanupInterval == 0 {
-            if v := os.Getenv("CLEANUP_INTERVAL_MINUTES"); v != "" {
-                if mins, err := strconv.Atoi(v); err == nil {
-                    cleanupInterval = time.Duration(mins) * time.Minute
-                }
-            }
-        }
-        if cleanupInterval == 0 {
-            cleanupInterval = 30 * time.Minute
-        }
-    }
-	
-        log.Infof("Starting torrent cleanup service - checking every %v", cleanupInterval)
-	
+	// Determine cleanup interval (prefer persisted runtime config, fallback to env)
+	cleanupInterval := ts.cleanupInterval
+	if cleanupInterval == 0 {
+		// Try TORRENT_CLEANUP_INTERVAL as duration string
+		if v := os.Getenv("TORRENT_CLEANUP_INTERVAL"); v != "" {
+			if d, err := time.ParseDuration(v); err == nil {
+				cleanupInterval = d
+			}
+		}
+		// Try CLEANUP_INTERVAL_MINUTES as number of minutes (config.example uses this)
+		if cleanupInterval == 0 {
+			if v := os.Getenv("CLEANUP_INTERVAL_MINUTES"); v != "" {
+				if mins, err := strconv.Atoi(v); err == nil {
+					cleanupInterval = time.Duration(mins) * time.Minute
+				}
+			}
+		}
+		if cleanupInterval == 0 {
+			cleanupInterval = 30 * time.Minute
+		}
+	}
+
+	log.Infof("Starting torrent cleanup service - checking every %v", cleanupInterval)
+
 	go func() {
 		ticker := time.NewTicker(cleanupInterval)
 		defer ticker.Stop()
-		
+
 		for range ticker.C {
 			ts.cleanupCompletedTorrents()
 		}
@@ -1072,35 +1083,35 @@ func (ts *TorrentService) StartTorrentCleanup() {
 
 // cleanupCompletedTorrents removes torrents that have finished seeding
 func (ts *TorrentService) cleanupCompletedTorrents() {
-        log.Infof("Starting torrent cleanup check")
-	
+	log.Infof("Starting torrent cleanup check")
+
 	// Get list of all torrents using the service
 	torrents, err := ts.transmissionService.GetTorrents()
 	if err != nil {
-        log.Errorf("Failed to get torrents from Transmission service: %v", err)
+		log.Errorf("Failed to get torrents from Transmission service: %v", err)
 		return
 	}
-	
+
 	// Find torrents that have completed seeding
 	var toDelete []int
 	for _, torrent := range torrents {
 		// Check if torrent is done and has good ratio
 		if torrent.Status == 6 || torrent.UploadRatio >= 2.0 { // Default ratio limit
 			toDelete = append(toDelete, torrent.ID)
-        log.Infof("Marking torrent for deletion: %s (ratio: %.2f)", torrent.Name, torrent.UploadRatio)
+			log.Infof("Marking torrent for deletion: %s (ratio: %.2f)", torrent.Name, torrent.UploadRatio)
 		}
 	}
-	
+
 	// Delete completed torrents using the service
 	if len(toDelete) > 0 {
 		err = ts.transmissionService.DeleteTorrents(toDelete, true) // Delete data too
 		if err != nil {
-        log.Errorf("Failed to delete completed torrents: %v", err)
+			log.Errorf("Failed to delete completed torrents: %v", err)
 		} else {
-        log.Infof("Successfully deleted %d completed torrents", len(toDelete))
+			log.Infof("Successfully deleted %d completed torrents", len(toDelete))
 		}
 	} else {
-        log.Infof("No torrents ready for cleanup")
+		log.Infof("No torrents ready for cleanup")
 	}
 }
 
@@ -1111,14 +1122,14 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 	if len(indexers) == 0 {
 		return "empty"
 	}
-	
+
 	// Create a signature based on indexer IDs, names, and enabled status
 	var parts []string
 	for _, indexer := range indexers {
 		part := fmt.Sprintf("%d:%s:%t", indexer.ID, indexer.Name, indexer.Enable)
 		parts = append(parts, part)
 	}
-	
+
 	// Sort to ensure consistent signature regardless of order
 	// Note: Using simple sort since slices.Sort might not be available
 	for i := 0; i < len(parts)-1; i++ {
@@ -1129,7 +1140,7 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 		}
 	}
 	combined := strings.Join(parts, "|")
-	
+
 	// Create hash for compact signature
 	return fmt.Sprintf("%x", combined)[:16] // Use first 16 chars
 }

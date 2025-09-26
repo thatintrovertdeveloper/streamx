@@ -97,7 +97,10 @@ export default function SeriesDetails() {
                         <input
                           type="checkbox"
                           checked={selected[ep.cache_key] === true}
-                          onChange={e => setSelected(prev => ({ ...prev, [ep.cache_key]: e.currentTarget.checked }))}
+                          onChange={e => {
+                            const isChecked = !!(e.currentTarget && (e.currentTarget as HTMLInputElement).checked)
+                            setSelected(prev => ({ ...prev, [ep.cache_key]: isChecked }))
+                          }}
                         />
                       </Td>
                       <Td>S{ep.season}E{ep.episode}</Td>

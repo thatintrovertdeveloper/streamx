@@ -7,31 +7,31 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/cache"
-	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/cinemeta"
+	cfgfile "gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/trakt"
-    "gitlab.com/dx616b/streamx/internal/utils"
-    "strings"
-    "github.com/gofiber/fiber/v2"
-    log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
 	// Cache sizes
 	primaryCacheSize = 500 * 1024 * 1024 // 500MB for torrent results (still using file cache)
-	
+
 	// Stream processing constants
 	maxTitleDistance = 5
 	maxStreamsResult = 5
 )
-
-
 
 // Addon implements a Stremio addon
 type Addon struct {
@@ -46,14 +46,14 @@ type Addon struct {
 	prowlarrAPIKey string
 	prowlarrTags   string
 	traktClient    *trakt.Trakt
-	
+
 	// Multi-tier caching system (transitioning to SQLite)
-	primaryCache   *cache.PersistentCache // Main results cache - migrated to SQLite ✅
-	traktCache     *database.TraktCache   // Trakt cache - migrated to SQLite ✅
-	
+	primaryCache *cache.PersistentCache // Main results cache - migrated to SQLite ✅
+	traktCache   *database.TraktCache   // Trakt cache - migrated to SQLite ✅
+
 	// New SQLite database (unified caching)
 	database *database.Database // SQLite database for unified caching (metadata cache migrated ✅)
-	
+
 	// Services
 	transmissionService      *services.TransmissionService      // Transmission integration service
 	traktService             *services.TraktService             // Trakt integration service
@@ -68,7 +68,7 @@ type Addon struct {
 	seriesService           *services.SeriesService
 
 	// Hooks and callbacks
-	configChangeHooks []func(map[string]interface{})
+	configChangeHooks  []func(map[string]interface{})
 	cacheUISetUserData func(services.UserDataInterface)
 
 	// Background lifecycle flag
@@ -101,348 +101,444 @@ func (add *Addon) GetProwlarrTags() string {
 }
 
 // Expose internal services to other packages that wire them (e.g. main -> handlers)
-func (add *Addon) GetDatabase() *database.Database { return add.database }
-func (add *Addon) GetCacheService() *services.CacheService { return add.cacheService }
+func (add *Addon) GetDatabase() *database.Database             { return add.database }
+func (add *Addon) GetCacheService() *services.CacheService     { return add.cacheService }
 func (add *Addon) GetTorrentService() *services.TorrentService { return add.torrentService }
 
 // RegisterConfigChangeHook allows external code to subscribe to config changes
 func (add *Addon) RegisterConfigChangeHook(hook func(map[string]interface{})) {
-    if hook == nil { return }
-    add.configChangeHooks = append(add.configChangeHooks, hook)
+	if hook == nil {
+		return
+	}
+	add.configChangeHooks = append(add.configChangeHooks, hook)
 }
 
 // RegisterCacheUISetUserData wires a callback used by the Cache UI to inject UserData into services
 func (add *Addon) RegisterCacheUISetUserData(cb func(services.UserDataInterface)) {
-    add.cacheUISetUserData = cb
+	add.cacheUISetUserData = cb
 }
 
 // SetProwlarr updates the Prowlarr client and related fields
 func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
-    if url == "" || apiKey == "" {
-        log.Warn("Addon: SetProwlarr called with empty url or apiKey; ignoring")
-        return
-    }
-    add.prowlarrClient = prowlarr.New(url, apiKey)
-    add.prowlarrURL = url
-    add.prowlarrAPIKey = apiKey
-    add.prowlarrTags = strings.TrimSpace(tags)
-    log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
+	if url == "" || apiKey == "" {
+		log.Warn("Addon: SetProwlarr called with empty url or apiKey; ignoring")
+		return
+	}
+	add.prowlarrClient = prowlarr.New(url, apiKey)
+	add.prowlarrURL = url
+	add.prowlarrAPIKey = apiKey
+	add.prowlarrTags = strings.TrimSpace(tags)
+	log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
 }
 
 // SetTraktAPIKey updates Trakt client and associated cache
 func (add *Addon) SetTraktAPIKey(clientID string) {
-    if clientID == "" {
-        log.Warn("Addon: SetTraktAPIKey called with empty client ID; ignoring")
-        return
-    }
-    add.traktClient = trakt.New(clientID)
-    add.traktCache = database.NewTraktCache(add.database, clientID)
-    if add.traktService != nil {
-        // Recreate service to ensure new client/cache propagate
-        add.traktService = services.NewTraktService(add.traktClient, add.traktCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
-    }
-    log.Infof("Addon: Trakt API key updated")
+	if clientID == "" {
+		log.Warn("Addon: SetTraktAPIKey called with empty client ID; ignoring")
+		return
+	}
+	add.traktClient = trakt.New(clientID)
+	add.traktCache = database.NewTraktCache(add.database, clientID)
+	if add.traktService != nil {
+		// Recreate service to ensure new client/cache propagate
+		add.traktService = services.NewTraktService(add.traktClient, add.traktCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
+	}
+	log.Infof("Addon: Trakt API key updated")
 }
 
 // StartBackgroundServices starts background workers if not already started
 func (add *Addon) StartBackgroundServices() {
-    if add.backgroundStarted {
-        return
-    }
-    add.backgroundStarted = true
-    log.Infof("Addon: Starting background services")
-    go add.transmissionService.StartSettingsSync()
-    go add.torrentService.StartTorrentCleanup()
-    add.cacheService.WarmCache(add.prowlarrClient)
-    go add.traktService.StartNightlyPreCaching()
-    go add.cacheService.StartCacheCleanup()
+	if add.backgroundStarted {
+		return
+	}
+	add.backgroundStarted = true
+	log.Infof("Addon: Starting background services")
+	go add.transmissionService.StartSettingsSync()
+	go add.torrentService.StartTorrentCleanup()
+	add.cacheService.WarmCache(add.prowlarrClient)
+	go add.traktService.StartNightlyPreCaching()
+	go add.cacheService.StartCacheCleanup()
 }
 
 // ReloadConfiguration triggers reload of configuration from disk/UI and notifies hooks
 func (add *Addon) ReloadConfiguration() {
-    log.Infof("Addon: ReloadConfiguration requested")
-    // In this simplified implementation we just invoke hooks so the outer process can react
-    m := map[string]interface{}{}
-    for _, h := range add.configChangeHooks {
-        // Guard against panics in user hooks
-        func(hh func(map[string]interface{})) {
-            defer func() { _ = recover() }()
-            hh(m)
-        }(h)
-    }
+	log.Infof("Addon: ReloadConfiguration requested")
+	// In this simplified implementation we just invoke hooks so the outer process can react
+	m := map[string]interface{}{}
+	for _, h := range add.configChangeHooks {
+		// Guard against panics in user hooks
+		func(hh func(map[string]interface{})) {
+			defer func() { _ = recover() }()
+			hh(m)
+		}(h)
+	}
 }
 
 // Log level API expected by main.go
 type LogLevel int
 
 const (
-    LogLevelDebug LogLevel = iota
-    LogLevelInfo
-    LogLevelWarn
-    LogLevelError
-    LogLevelFatal
+	LogLevelDebug LogLevel = iota
+	LogLevelInfo
+	LogLevelWarn
+	LogLevelError
+	LogLevelFatal
 )
 
 // SetLogLevel adapts Addon log level to the internal logging package
 func SetLogLevel(level LogLevel) {
-    switch level {
-    case LogLevelDebug:
-        log.SetLevel(log.LevelDebug)
-    case LogLevelInfo:
-        log.SetLevel(log.LevelInfo)
-    case LogLevelWarn:
-        log.SetLevel(log.LevelWarn)
-    case LogLevelError:
-        log.SetLevel(log.LevelError)
-    case LogLevelFatal:
-        log.SetLevel(log.LevelFatal)
-    default:
-        log.SetLevel(log.LevelInfo)
-    }
-    currentAddonLogLevel = level
+	switch level {
+	case LogLevelDebug:
+		log.SetLevel(log.LevelDebug)
+	case LogLevelInfo:
+		log.SetLevel(log.LevelInfo)
+	case LogLevelWarn:
+		log.SetLevel(log.LevelWarn)
+	case LogLevelError:
+		log.SetLevel(log.LevelError)
+	case LogLevelFatal:
+		log.SetLevel(log.LevelFatal)
+	default:
+		log.SetLevel(log.LevelInfo)
+	}
+	currentAddonLogLevel = level
 }
 
 // Keep track of current log level for UI responses
 var currentAddonLogLevel = LogLevelInfo
 
 func (l LogLevel) String() string {
-    switch l {
-    case LogLevelDebug:
-        return "debug"
-    case LogLevelInfo:
-        return "info"
-    case LogLevelWarn:
-        return "warn"
-    case LogLevelError:
-        return "error"
-    case LogLevelFatal:
-        return "fatal"
-    default:
-        return "info"
-    }
+	switch l {
+	case LogLevelDebug:
+		return "debug"
+	case LogLevelInfo:
+		return "info"
+	case LogLevelWarn:
+		return "warn"
+	case LogLevelError:
+		return "error"
+	case LogLevelFatal:
+		return "fatal"
+	default:
+		return "info"
+	}
 }
 
 func parseLogLevel(s string) LogLevel {
-    switch strings.ToLower(strings.TrimSpace(s)) {
-    case "debug", "0":
-        return LogLevelDebug
-    case "info", "1":
-        return LogLevelInfo
-    case "warn", "warning", "2":
-        return LogLevelWarn
-    case "error", "3":
-        return LogLevelError
-    case "fatal", "4":
-        return LogLevelFatal
-    default:
-        return LogLevelInfo
-    }
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "debug", "0":
+		return LogLevelDebug
+	case "info", "1":
+		return LogLevelInfo
+	case "warn", "warning", "2":
+		return LogLevelWarn
+	case "error", "3":
+		return LogLevelError
+	case "fatal", "4":
+		return LogLevelFatal
+	default:
+		return LogLevelInfo
+	}
 }
 
 // HTTP handlers expected by main.go
 func (add *Addon) HandleGetLogLevel(c *fiber.Ctx) error {
-    return c.JSON(fiber.Map{"level": currentAddonLogLevel.String()})
+	return c.JSON(fiber.Map{"level": currentAddonLogLevel.String()})
 }
 
 func (add *Addon) HandleSetLogLevel(c *fiber.Ctx) error {
-    var body struct{ Level string `json:"level"` }
-    if err := c.BodyParser(&body); err != nil {
-        // also allow query param fallback
-        body.Level = c.Query("level", body.Level)
-    }
-    if body.Level == "" {
-        return c.Status(400).JSON(fiber.Map{"error": "level is required"})
-    }
-    lvl := parseLogLevel(body.Level)
-    SetLogLevel(lvl)
-    currentAddonLogLevel = lvl
-    return c.JSON(fiber.Map{"status": "ok", "level": lvl.String()})
+	var body struct {
+		Level string `json:"level"`
+	}
+	if err := c.BodyParser(&body); err != nil {
+		// also allow query param fallback
+		body.Level = c.Query("level", body.Level)
+	}
+	if body.Level == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "level is required"})
+	}
+	lvl := parseLogLevel(body.Level)
+	SetLogLevel(lvl)
+	currentAddonLogLevel = lvl
+	return c.JSON(fiber.Map{"status": "ok", "level": lvl.String()})
 }
 
 func (add *Addon) HandleGetLogs(c *fiber.Ctx) error {
-    // No centralized log buffer; return empty list placeholder
-    return c.JSON(fiber.Map{"logs": []string{}})
+	// No centralized log buffer; return empty list placeholder
+	return c.JSON(fiber.Map{"logs": []string{}})
 }
 
 func (add *Addon) HandleClearLogs(c *fiber.Ctx) error {
-    // No-op; success response for UI
-    return c.JSON(fiber.Map{"status": "cleared"})
+	// No-op; success response for UI
+	return c.JSON(fiber.Map{"status": "cleared"})
 }
 
 func (add *Addon) HandleGetHealth(c *fiber.Ctx) error {
-    status := "healthy"
-    if add.database != nil {
-        if err := add.database.HealthCheck(); err != nil {
-            status = "unhealthy"
-        }
-    }
-    return c.JSON(fiber.Map{"status": status})
+	status := "healthy"
+	if add.database != nil {
+		if err := add.database.HealthCheck(); err != nil {
+			status = "unhealthy"
+		}
+	}
+	return c.JSON(fiber.Map{"status": status})
 }
 
 func (add *Addon) HandleGetSystemInfo(c *fiber.Ctx) error {
-    info := fiber.Map{
-        "id":      add.id,
-        "name":    add.name,
-        "version": add.version,
-    }
-    return c.JSON(fiber.Map{"status": "ok", "data": info})
+	info := fiber.Map{
+		"id":      add.id,
+		"name":    add.name,
+		"version": add.version,
+	}
+	return c.JSON(fiber.Map{"status": "ok", "data": info})
 }
 
 // Config handlers (basic runtime config reflected from in-memory state)
 func (add *Addon) HandleGetConfig(c *fiber.Ctx) error {
-    cfg := fiber.Map{
-        "prowlarr": fiber.Map{
-            "url":     add.prowlarrURL,
-            "apiKey":  mask(add.prowlarrAPIKey),
-            "tags":    add.prowlarrTags,
-            "enabled": add.prowlarrClient != nil,
-        },
-        "trakt": fiber.Map{
-            "apiKey": mask(getTraktClientID(add.traktClient)),
-        },
-        "logLevel": currentAddonLogLevel.String(),
-    }
-    return c.JSON(fiber.Map{"status": "ok", "data": cfg})
+	cfg := fiber.Map{
+		"prowlarr": fiber.Map{
+			"url":     add.prowlarrURL,
+			"apiKey":  mask(add.prowlarrAPIKey),
+			"tags":    add.prowlarrTags,
+			"enabled": add.prowlarrClient != nil,
+		},
+		"trakt": fiber.Map{
+			"apiKey": mask(getTraktClientID(add.traktClient)),
+		},
+		"logLevel": currentAddonLogLevel.String(),
+	}
+	return c.JSON(fiber.Map{"status": "ok", "data": cfg})
 }
 
 func (add *Addon) HandleUpdateConfig(c *fiber.Ctx) error {
-    var body map[string]interface{}
-    if err := c.BodyParser(&body); err != nil {
-        return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
-    }
-    if p, ok := body["prowlarr"].(map[string]interface{}); ok {
-        urlStr, _ := p["url"].(string)
-        keyStr, _ := p["apiKey"].(string)
-        tagsStr, _ := p["tags"].(string)
-        if urlStr != "" && keyStr != "" {
-            add.SetProwlarr(urlStr, keyStr, tagsStr)
-        }
-    }
-    if t, ok := body["trakt"].(map[string]interface{}); ok {
-        if apiKey, _ := t["apiKey"].(string); apiKey != "" {
-            add.SetTraktAPIKey(apiKey)
-        }
-    }
-    // notify hooks
-    m := map[string]interface{}{}
-    for _, h := range add.configChangeHooks { h(m) }
-    return c.JSON(fiber.Map{"status": "ok"})
+	var body map[string]interface{}
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
+	}
+	if p, ok := body["prowlarr"].(map[string]interface{}); ok {
+		urlStr, _ := p["url"].(string)
+		keyStr, _ := p["apiKey"].(string)
+		tagsStr, _ := p["tags"].(string)
+		if urlStr != "" && keyStr != "" {
+			add.SetProwlarr(urlStr, keyStr, tagsStr)
+		}
+	}
+	if t, ok := body["trakt"].(map[string]interface{}); ok {
+		if apiKey, _ := t["apiKey"].(string); apiKey != "" {
+			add.SetTraktAPIKey(apiKey)
+		}
+	}
+	if transmission, ok := body["transmission"].(map[string]interface{}); ok {
+		if url, _ := transmission["url"].(string); url != "" ||
+			transmission["username"] != nil || transmission["password"] != nil {
+			user, _ := transmission["username"].(string)
+			pass, _ := transmission["password"].(string)
+			add.transmissionService.UpdateConnection(url, user, pass)
+		}
+		// Seeding limits
+		if rl, _ := transmission["seedRatioLimit"].(string); rl != "" {
+			add.transmissionService.SetSeedingLimits(rl, "")
+		}
+		if il, _ := transmission["idleSeedingLimitMinutes"].(string); il != "" {
+			add.transmissionService.SetSeedingLimits("", il)
+		}
+		// Optionally apply immediately
+		go add.transmissionService.ForceSyncSettings()
+	}
+	if downloads, ok := body["downloads"].(map[string]interface{}); ok {
+		enabled := false
+		if v, ok := downloads["enabled"].(bool); ok {
+			enabled = v
+		}
+		mode := "whitelist"
+		if v, ok := downloads["mode"].(string); ok && v != "" {
+			mode = v
+		}
+		var tags []string
+		if v, ok := downloads["tags"].(string); ok && v != "" {
+			parts := strings.Split(v, ",")
+			for i := range parts {
+				parts[i] = strings.TrimSpace(parts[i])
+			}
+			tags = parts
+		} else if vs, ok := downloads["tags"].([]interface{}); ok {
+			for _, it := range vs {
+				if s, ok := it.(string); ok {
+					tags = append(tags, strings.TrimSpace(s))
+				}
+			}
+		}
+		add.transmissionService.UpdateDownloadConfig(enabled, tags, mode)
+	}
+	// notify hooks
+	m := map[string]interface{}{}
+	for _, h := range add.configChangeHooks {
+		h(m)
+	}
+	return c.JSON(fiber.Map{"status": "ok"})
 }
 
 func (add *Addon) HandleValidateConfig(c *fiber.Ctx) error {
-    ok := add.prowlarrClient != nil && add.prowlarrURL != "" && add.prowlarrAPIKey != ""
-    return c.JSON(fiber.Map{"valid": ok})
+	ok := add.prowlarrClient != nil && add.prowlarrURL != "" && add.prowlarrAPIKey != ""
+	return c.JSON(fiber.Map{"valid": ok})
 }
 
 // Debug config endpoints
 func (add *Addon) HandleDebugDownloadConfig(c *fiber.Ctx) error {
-    enabled, tags, mode := add.transmissionService.GetDownloadConfig()
-    return c.JSON(fiber.Map{
-        "enabled": enabled,
-        "tags": tags,
-        "mode": mode,
-    })
+	enabled, tags, mode := add.transmissionService.GetDownloadConfig()
+	return c.JSON(fiber.Map{
+		"enabled": enabled,
+		"tags":    tags,
+		"mode":    mode,
+	})
 }
 
 func (add *Addon) HandleDebugConfig(c *fiber.Ctx) error {
-    return c.JSON(fiber.Map{
-        "prowlarr_url": add.prowlarrURL,
-        "prowlarr_tags": add.prowlarrTags,
-        "prowlarr_configured": add.prowlarrClient != nil,
-        "trakt_configured": add.traktClient != nil,
-        "log_level": currentAddonLogLevel.String(),
-    })
+	return c.JSON(fiber.Map{
+		"prowlarr_url":        add.prowlarrURL,
+		"prowlarr_tags":       add.prowlarrTags,
+		"prowlarr_configured": add.prowlarrClient != nil,
+		"trakt_configured":    add.traktClient != nil,
+		"log_level":           currentAddonLogLevel.String(),
+	})
 }
 
 func (add *Addon) HandleReloadConfig(c *fiber.Ctx) error {
-    add.ReloadConfiguration()
-    return c.JSON(fiber.Map{"status": "reloaded"})
+	add.ReloadConfiguration()
+	return c.JSON(fiber.Map{"status": "reloaded"})
 }
 
 // Episode discovery and coverage HTTP handlers delegating to services
 func (add *Addon) HandleDiscoverEpisodes(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    seasonStr := c.Params("season")
-    season, err := strconv.Atoi(seasonStr)
-    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
-    if add.episodeDiscoveryService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    res, err := add.episodeDiscoveryService.DiscoverEpisodes(seriesID, season)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    return c.JSON(res)
+	seriesID := c.Params("seriesId")
+	seasonStr := c.Params("season")
+	season, err := strconv.Atoi(seasonStr)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid season"})
+	}
+	if add.episodeDiscoveryService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	res, err := add.episodeDiscoveryService.DiscoverEpisodes(seriesID, season)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(res)
 }
 
 func (add *Addon) HandleGetEpisodeCoverage(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    seasonStr := c.Params("season")
-    season, err := strconv.Atoi(seasonStr)
-    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
-    if add.episodeCoverageService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    res, err := add.episodeCoverageService.AnalyzeCoverage(seriesID, season)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    return c.JSON(res)
+	seriesID := c.Params("seriesId")
+	seasonStr := c.Params("season")
+	season, err := strconv.Atoi(seasonStr)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid season"})
+	}
+	if add.episodeCoverageService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	res, err := add.episodeCoverageService.AnalyzeCoverage(seriesID, season)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(res)
 }
 
 func (add *Addon) HandleGetSeriesCoverageSummary(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    if add.episodeCoverageService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    res, err := add.episodeCoverageService.GetSeriesCoverageSummary(seriesID)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    return c.JSON(res)
+	seriesID := c.Params("seriesId")
+	if add.episodeCoverageService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	res, err := add.episodeCoverageService.GetSeriesCoverageSummary(seriesID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(res)
 }
 
 func (add *Addon) HandleValidateEpisodeAvailability(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    season, err1 := strconv.Atoi(c.Params("season"))
-    episode, err2 := strconv.Atoi(c.Params("episode"))
-    if err1 != nil || err2 != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season or episode"}) }
-    if add.seriesService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    res, err := add.seriesService.ValidateEpisodeAvailability(seriesID, season, episode)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    return c.JSON(res)
+	seriesID := c.Params("seriesId")
+	season, err1 := strconv.Atoi(c.Params("season"))
+	episode, err2 := strconv.Atoi(c.Params("episode"))
+	if err1 != nil || err2 != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid season or episode"})
+	}
+	if add.seriesService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	res, err := add.seriesService.ValidateEpisodeAvailability(seriesID, season, episode)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(res)
 }
 
 func (add *Addon) HandleGetCoverageRecommendations(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    season, err := strconv.Atoi(c.Params("season"))
-    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
-    if add.seriesService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    res, err := add.seriesService.GetCoverageRecommendations(seriesID, season)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    return c.JSON(fiber.Map{"recommendations": res})
+	seriesID := c.Params("seriesId")
+	season, err := strconv.Atoi(c.Params("season"))
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid season"})
+	}
+	if add.seriesService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	res, err := add.seriesService.GetCoverageRecommendations(seriesID, season)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"recommendations": res})
 }
 
 func (add *Addon) HandleExportCoverageReport(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    format := c.Query("format", "json")
-    if add.episodeCoverageService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    data, err := add.episodeCoverageService.ExportCoverageReport(seriesID, format)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    if format == "csv" { c.Set("Content-Type", "text/csv") } else { c.Set("Content-Type", "application/json") }
-    return c.Send(data)
+	seriesID := c.Params("seriesId")
+	format := c.Query("format", "json")
+	if add.episodeCoverageService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	data, err := add.episodeCoverageService.ExportCoverageReport(seriesID, format)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if format == "csv" {
+		c.Set("Content-Type", "text/csv")
+	} else {
+		c.Set("Content-Type", "application/json")
+	}
+	return c.Send(data)
 }
 
 func (add *Addon) HandleGetSeriesWithDiscovery(c *fiber.Ctx) error {
-    seriesID := c.Params("seriesId")
-    season, err := strconv.Atoi(c.Params("season"))
-    if err != nil { return c.Status(400).JSON(fiber.Map{"error": "invalid season"}) }
-    if add.seriesService == nil { return c.Status(503).JSON(fiber.Map{"error": "service unavailable"}) }
-    res, err := add.seriesService.GetSeriesWithEpisodeDiscovery(seriesID, season)
-    if err != nil { return c.Status(500).JSON(fiber.Map{"error": err.Error()}) }
-    return c.JSON(res)
+	seriesID := c.Params("seriesId")
+	season, err := strconv.Atoi(c.Params("season"))
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid season"})
+	}
+	if add.seriesService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	res, err := add.seriesService.GetSeriesWithEpisodeDiscovery(seriesID, season)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(res)
 }
 
 // helpers
 func mask(s string) string {
-    if s == "" { return s }
-    if len(s) <= 8 { return "****" }
-    return s[:4] + "****" + s[len(s)-4:]
+	if s == "" {
+		return s
+	}
+	if len(s) <= 8 {
+		return "****"
+	}
+	return s[:4] + "****" + s[len(s)-4:]
 }
 
 func getTraktClientID(t *trakt.Trakt) string {
-    // Trakt client stores client ID internally; not exposed, keep placeholder
-    // For UI purposes we do not reveal exact value
-    if t == nil { return "" }
-    return "configured"
+	// Trakt client stores client ID internally; not exposed, keep placeholder
+	// For UI purposes we do not reveal exact value
+	if t == nil {
+		return ""
+	}
+	return "configured"
 }
 
 type Option func(*Addon)
@@ -483,7 +579,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	if err != nil {
 		return nil
 	}
-	
+
 	// Define the structure we expect from cache
 	type cachedStreamResults struct {
 		Records   []*streamRecord `json:"records"`
@@ -496,14 +592,14 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		log.Errorf("Failed to unmarshal cached stream records: %v", err)
 		return nil
 	}
-	
+
 	// Check if cache is still valid (expire after 6 hours for userData routes to allow recovery from failures)
 	cacheAge := time.Now().Unix() - cached.Timestamp
 	if cacheAge > 6*60*60 { // 6 hours
 		log.Infof("Cache: Cached results expired (%d hours old), will fetch fresh results (key: %s)", cacheAge/3600, cacheKey)
 		return nil
 	}
-	
+
 	log.Infof("Retrieved %d cached stream records for key: %s (cached %d hours ago)", len(cached.Records), cacheKey, cacheAge/3600)
 	return cached.Records
 }
@@ -516,7 +612,7 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 		log.Infof("Cache: Found %d records using standard cache key: %s", len(records), cacheKey)
 		return records
 	}
-	
+
 	// For series, also check for episode-specific cache keys
 	if contentType == "series" {
 		// Extract season and episode from contentID (format: tt123456:season:episode)
@@ -527,19 +623,19 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 					// Try episode-specific cache key (format: precache_series_tt123456_s01e01)
 					imdbID := parts[0]
 					episodeCacheKey := fmt.Sprintf("precache_series_%s_s%02de%02d", imdbID, season, episode)
-					
+
 					episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
 					if len(episodeRecords) > 0 {
 						log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
 						return episodeRecords
 					}
-					
+
 					log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
 				}
 			}
 		}
 	}
-	
+
 	log.Debugf("Cache: No cached records found for key: %s", cacheKey)
 	return nil
 }
@@ -550,20 +646,20 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 		log.Infof("Cache: Skipping cache for empty results (key: %s)", cacheKey)
 		return
 	}
-	
+
 	// Don't cache very small result sets that might indicate partial failures
 	if len(records) < 3 {
 		log.Infof("Cache: Skipping cache for small result set (%d results) - might indicate indexer issues (key: %s)", len(records), cacheKey)
 		return
 	}
-	
+
 	// Store raw records array (same format as precache system)
 	data, err := json.Marshal(records)
 	if err != nil {
 		log.Errorf("Failed to marshal stream records: %v", err)
 		return
 	}
-	
+
 	// Extract metadata from first record for database storage
 	imdbID := "unknown"
 	title := "unknown"
@@ -577,7 +673,7 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 			contentType = "series"
 		}
 	}
-	
+
 	err = add.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
 	if err != nil {
 		log.Errorf("Failed to cache stream records: %v", err)
@@ -586,31 +682,30 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	}
 }
 
-
 func New(opts ...Option) *Addon {
 	log.Infof("Addon: Initializing StreamX addon")
-	
+
 	// Initialize SQLite database (fallback to original caching if it fails)
 	db, err := database.New("/cache/streamx.db")
 	if err != nil {
 		log.Warnf("Failed to initialize SQLite database, falling back to original caching: %v", err)
 		db = nil // Will use original caching methods
 	}
-	
+
 	// Initialize primary cache first
 	primaryCache := cache.NewPersistentCache(primaryCacheSize, "/cache/primary")
-	
+
 	addon := &Addon{
-		description:         "Advanced torrent streaming addon with Prowlarr integration",
-		cinemetaClient:      cinemeta.New(),
-		primaryCache:        primaryCache,
-		traktCache:          database.NewTraktCache(db, ""), // SQLite-backed Trakt cache
-		database:            db,
-		traktClient:         trakt.New(""), // Will be set via options if API key provided
-		transmissionService:      services.NewTransmissionService(), // Transmission integration service
-		metadataService:          services.NewMetadataService(db), // Metadata integration service
+		description:              "Advanced torrent streaming addon with Prowlarr integration",
+		cinemetaClient:           cinemeta.New(),
+		primaryCache:             primaryCache,
+		traktCache:               database.NewTraktCache(db, ""), // SQLite-backed Trakt cache
+		database:                 db,
+		traktClient:              trakt.New(""),                              // Will be set via options if API key provided
+		transmissionService:      services.NewTransmissionService(),          // Transmission integration service
+		metadataService:          services.NewMetadataService(db),            // Metadata integration service
 		cacheService:             services.NewCacheService(primaryCache, db), // Cache management service
-		cacheOptimizationService: services.NewCacheOptimizationService(db), // Cache optimization service
+		cacheOptimizationService: services.NewCacheOptimizationService(db),   // Cache optimization service
 	}
 
 	log.Infof("Addon: Applying %d configuration options", len(opts))
@@ -619,14 +714,14 @@ func New(opts ...Option) *Addon {
 	}
 
 	// Initialize services after configuration is applied
-    addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
+	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
 
 	// Initialize episode discovery/coverage services and series service
 	addon.episodeDiscoveryService = services.NewEpisodeDiscoveryService(addon.database, addon.prowlarrClient, addon.cacheService, addon.cinemetaClient)
 	addon.episodeCoverageService = services.NewEpisodeCoverageService(addon.database, addon.episodeDiscoveryService, addon.cacheService)
 	addon.seriesService = services.NewSeriesServiceWithDiscovery(addon.episodeDiscoveryService, addon.episodeCoverageService)
-	
+
 	// Set up circular dependency between cache and trakt services
 	addon.cacheService.SetTraktService(addon.traktService)
 	addon.cacheService.SetEpisodeDiscoveryServices(addon.episodeDiscoveryService, addon.episodeCoverageService)
@@ -641,19 +736,19 @@ func New(opts ...Option) *Addon {
 
 	// Start background services
 	log.Infof("Addon: Starting background services")
-	
+
 	// Start Transmission settings sync service (will retry until successful)
 	go addon.transmissionService.StartSettingsSync()
-	
+
 	// Start torrent cleanup service
 	go addon.torrentService.StartTorrentCleanup()
-	
+
 	// Start cache warming
 	addon.cacheService.WarmCache(addon.prowlarrClient)
-	
+
 	// Start nightly pre-caching scheduler (non-blocking)
 	go addon.traktService.StartNightlyPreCaching()
-	
+
 	// Start cache cleanup service
 	go addon.cacheService.StartCacheCleanup()
 
@@ -664,9 +759,9 @@ func New(opts ...Option) *Addon {
 func (add *Addon) HandleGetManifest(c *fiber.Ctx) error {
 	// Check if this is the base route (/manifest.json) or userData route (/:userData/manifest.json)
 	userDataRaw := c.Params("userData")
-	
+
 	var configRequired bool
-	
+
 	if userDataRaw == "" {
 		// Base route - only require configuration if no environment clients are available
 		configRequired = add.prowlarrClient == nil
@@ -705,7 +800,7 @@ func (add *Addon) HandleLogo(c *fiber.Ctx) error {
 	// Set content type for SVG
 	c.Set("Content-Type", "image/svg+xml")
 	c.Set("Cache-Control", "public, max-age=86400") // Cache for 24 hours
-	
+
 	// Serve the static logo file
 	return c.SendFile("/bin/logo.svg")
 }
@@ -726,9 +821,9 @@ func (add *Addon) HandleCacheStats(c *fiber.Ctx) error {
 
 func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 	cacheType := c.Query("type", "all")
-	
+
 	refreshed := []string{}
-	
+
 	switch cacheType {
 	case "indexers":
 		add.cacheService.ClearIndexerCache()
@@ -744,7 +839,7 @@ func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 		refreshed = append(refreshed, "trakt")
 	case "all":
 		add.cacheService.ClearIndexerCache()
-		add.cacheService.ClearTagsCache() 
+		add.cacheService.ClearTagsCache()
 		add.metadataService.ClearMetadataCache()
 		add.traktCache.ClearCache()
 		refreshed = []string{"indexers", "tags", "metadata", "trakt"}
@@ -753,9 +848,9 @@ func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 			"error": "Invalid cache type. Use: indexers, tags, metadata, trakt, or all",
 		})
 	}
-	
+
 	log.Infof("Cache refresh: Cleared %v caches via API request", refreshed)
-	
+
 	return c.JSON(fiber.Map{
 		"message":   "Cache refreshed successfully",
 		"refreshed": refreshed,
@@ -779,12 +874,12 @@ func (add *Addon) HandleMetadataDebug(c *fiber.Ctx) error {
 func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 	// Get comprehensive database health
 	err := add.database.HealthCheck()
-	
+
 	// Get detailed statistics
 	dbStats, _ := add.database.GetStats()
 	metadataStats, _ := add.metadataService.GetMetadataStats()
 	traktStats, _ := add.database.GetTraktStats()
-	
+
 	// Table row counts
 	tableCounts := make(map[string]interface{})
 	if torrentEntries, ok := dbStats["torrent_cache_entries"].(int); ok {
@@ -796,7 +891,7 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 	if traktEntries, ok := traktStats["total_entries"].(int); ok {
 		tableCounts["trakt_cache"] = traktEntries
 	}
-	
+
 	// Database file info
 	dbInfo := make(map[string]interface{})
 	if dbPath, ok := dbStats["database_path"].(string); ok {
@@ -811,7 +906,7 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 	if pageSize, ok := dbStats["page_size"].(int); ok {
 		dbInfo["page_size"] = pageSize
 	}
-	
+
 	debugInfo := fiber.Map{
 		"database_debug": fiber.Map{
 			"health_check": map[string]interface{}{
@@ -829,7 +924,7 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 				}(),
 			},
 			"database_info": dbInfo,
-			"table_counts": tableCounts,
+			"table_counts":  tableCounts,
 			"detailed_stats": fiber.Map{
 				"torrent_cache":  dbStats,
 				"metadata_cache": metadataStats,
@@ -837,7 +932,7 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 			},
 			"migration_status": fiber.Map{
 				"torrent_cache":  "migrated_to_sqlite",
-				"trakt_cache":    "migrated_to_sqlite", 
+				"trakt_cache":    "migrated_to_sqlite",
 				"metadata_cache": "migrated_to_sqlite",
 				"file_cache":     "legacy_primary_cache_only",
 			},
@@ -850,21 +945,20 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 			},
 		},
 	}
-	
+
 	return c.JSON(debugInfo)
 }
-
 
 // HandleManualCleanup triggers manual cache cleanup
 func (add *Addon) HandleManualCleanup(c *fiber.Ctx) error {
 	log.Info("Manual cleanup: Starting manual cache cleanup via API")
-	
+
 	// Run cleanup in background to avoid blocking the HTTP response
 	go func() {
 		add.cacheService.CleanupCaches()
 		log.Info("Manual cleanup: Manual cache cleanup completed")
 	}()
-	
+
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": "Manual cache cleanup initiated",
@@ -882,13 +976,13 @@ func (add *Addon) HandleManualCleanup(c *fiber.Ctx) error {
 // HandleManualPreCache triggers manual nightly precache run
 func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 	log.Info("Manual precache: Starting manual nightly precache via API")
-	
+
 	// Run precache in background to avoid blocking the HTTP response
 	go func() {
 		add.traktService.RunNightlyPreCaching()
 		log.Info("Manual precache: Manual nightly precache completed")
 	}()
-	
+
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": "Manual nightly precache initiated",
@@ -908,9 +1002,9 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 				"Days 5,10,15,20,25,30: Seasons 1-6+ (complete series)",
 				"5-day rotation respects chronological viewing order",
 			},
-			"known_series": "Adjusts for known series lengths (GoT: 8, Breaking Bad: 5, etc.)",
+			"known_series":   "Adjusts for known series lengths (GoT: 8, Breaking Bad: 5, etc.)",
 			"total_expected": "40-60 season-specific caches per night",
-			"scheduled": "background_execution",
+			"scheduled":      "background_execution",
 		},
 	})
 }
@@ -918,22 +1012,22 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 // HandleManualCacheOptimization triggers manual cache optimization
 func (add *Addon) HandleManualCacheOptimization(c *fiber.Ctx) error {
 	log.Info("Manual cache optimization: Starting manual cache optimization via API")
-	
+
 	// Run optimization in background to avoid blocking the HTTP response
 	go func() {
 		add.cacheOptimizationService.ManualOptimizeCache()
 		log.Info("Manual cache optimization: Manual cache optimization completed")
 	}()
-	
+
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": "Manual cache optimization initiated",
 		"details": fiber.Map{
 			"optimization_strategy": "Keep top 5 highest quality torrents per entry",
-			"quality_scoring": "Uses existing filtering and quality scoring system",
-			"database_impact": "Reduces database size while maintaining best torrents",
-			"scheduled": "background_execution",
-			"daily_schedule": "3:00 PM daily automatic optimization",
+			"quality_scoring":       "Uses existing filtering and quality scoring system",
+			"database_impact":       "Reduces database size while maintaining best torrents",
+			"scheduled":             "background_execution",
+			"daily_schedule":        "3:00 PM daily automatic optimization",
 		},
 	})
 }
@@ -941,7 +1035,7 @@ func (add *Addon) HandleManualCacheOptimization(c *fiber.Ctx) error {
 // HandleGetDownloadTags returns the current download tag configuration
 func (add *Addon) HandleGetDownloadTags(c *fiber.Ctx) error {
 	enabled, tags, mode := add.transmissionService.GetDownloadConfig()
-	
+
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"config": fiber.Map{
@@ -964,7 +1058,7 @@ func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
 		Tags    []string `json:"tags"`
 		Mode    string   `json:"mode"`
 	}
-	
+
 	if err := c.BodyParser(&request); err != nil {
 		return c.Status(400).JSON(fiber.Map{
 			"status":  "error",
@@ -972,7 +1066,7 @@ func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
 			"error":   err.Error(),
 		})
 	}
-	
+
 	// Validate mode
 	if request.Mode != "whitelist" && request.Mode != "blacklist" {
 		return c.Status(400).JSON(fiber.Map{
@@ -980,10 +1074,49 @@ func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
 			"message": "Mode must be 'whitelist' or 'blacklist'",
 		})
 	}
-	
+
 	// Update configuration
 	add.transmissionService.UpdateDownloadConfig(request.Enabled, request.Tags, request.Mode)
-	
+
+	// Also persist into YAML immediately for durability
+	path := cfgfile.GetConfigFilePath()
+	cfg, err := cfgfile.LoadConfig(path)
+	if err != nil {
+		log.Warnf("Failed to load config for persisting downloads: %v", err)
+	} else {
+		if cfg == nil {
+			cfg = cfgfile.Config{}
+		}
+		downloads, _ := cfg["downloads"].(map[string]interface{})
+		if downloads == nil {
+			downloads = map[string]interface{}{}
+		}
+		downloads["enabled"] = request.Enabled
+		downloads["mode"] = request.Mode
+		// store tags as comma-separated for compactness
+		if len(request.Tags) > 0 {
+			var clean []string
+			seen := map[string]bool{}
+			for _, t := range request.Tags {
+				t = strings.TrimSpace(t)
+				if t == "" || seen[strings.ToLower(t)] {
+					continue
+				}
+				seen[strings.ToLower(t)] = true
+				clean = append(clean, t)
+			}
+			downloads["tags"] = strings.Join(clean, ",")
+		} else {
+			downloads["tags"] = ""
+		}
+		cfg["downloads"] = downloads
+		if err := cfgfile.SaveConfig(path, cfg); err != nil {
+			log.Warnf("Failed to persist downloads config to YAML: %v", err)
+		} else {
+			log.Infof("Persisted downloads config to %s", path)
+		}
+	}
+
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": "Download tag configuration updated",
@@ -999,18 +1132,18 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
 	contentIDRaw := c.Params("id")
 	userDataRaw := c.Params("userData")
-	
+
 	// URL decode the contentID (handles series IDs like tt29517360%3A1%3A1)
 	contentID, err := url.QueryUnescape(contentIDRaw)
 	if err != nil {
 		log.Errorf("Failed to URL decode contentID %s: %v", contentIDRaw, err)
 		contentID = contentIDRaw // Fallback to original if decode fails
 	}
-	
+
 	log.Infof("Request: Stream request for %s ID: %s (decoded from: %s) (userData: %t)", contentType, contentID, contentIDRaw, userDataRaw != "")
-	
+
 	var userData *UserData
-	
+
 	if userDataRaw == "" {
 		// Base route - use environment configuration if available
 		if add.prowlarrClient != nil {
@@ -1039,33 +1172,33 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 		log.Infof("Config: User configuration loaded successfully")
 	}
-	
+
 	// Get user-configured timeout
 	timeoutSeconds, err := strconv.Atoi(userData.SearchTimeout)
 	if err != nil || timeoutSeconds < 10 || timeoutSeconds > 120 {
 		timeoutSeconds = 60 // Increased default fallback for better results
 	}
-	
+
 	// Create cache key for this request
 	cacheKey := add.cacheService.GetCacheKey(contentType, contentID, userData)
-	
+
 	// Check cache first for unfiltered results (including episode-specific cache for series)
 	log.Infof("Pipeline: Checking cache for unfiltered results with key: %s", cacheKey)
 	unfilteredRecords := add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, cacheKey)
-	
+
 	var records []*streamRecord
 	if len(unfilteredRecords) > 0 {
 		log.Infof("Pipeline: Found %d cached unfiltered results, using cached data", len(unfilteredRecords))
 		records = unfilteredRecords
 	} else {
 		log.Infof("Pipeline: No cached results found, running torrent service pipeline")
-		
+
 		// Use torrent service to execute the search pipeline
 		log.Infof("Pipeline: Starting torrent service pipeline execution with %ds timeout", timeoutSeconds)
-		
+
 		// Execute the pipeline using torrent service methods
 		sourceFunc := add.torrentService.SourceFromContextWithUserData(c, userData, add.prowlarrClient, add.prowlarrURL, add.prowlarrAPIKey, add.prowlarrTags, contentID)
-		
+
 		// Get initial stream records
 		sourceRecords, err := sourceFunc()
 		if err != nil {
@@ -1077,7 +1210,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else {
 			// Process the source record through the torrent service pipeline
 			sourceRecord := sourceRecords[0]
-			
+
 			// Convert to torrent service format
 			torrentRecord := &services.StreamRecord{
 				ContentType:    string(sourceRecord.ContentType),
@@ -1090,7 +1223,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				Prowlarr:       sourceRecord.Prowlarr,
 				UserData:       sourceRecord.UserData,
 			}
-			
+
 			// Fetch metadata
 			enrichedRecord, err := add.torrentService.FetchMetaInfo(torrentRecord)
 			if err != nil {
@@ -1107,31 +1240,31 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 					seenHashes := make(map[string]bool)
 					for _, result := range searchResults {
 						// Parse torrent title
-				parsedResult, err := add.torrentService.ParseTorrentTitle(result)
+						parsedResult, err := add.torrentService.ParseTorrentTitle(result)
 						if err != nil {
 							log.Warnf("Pipeline: Failed to parse torrent title: %v", err)
 							continue
 						}
 
-				// Debug: log parsed torrent record before further processing
-                add.torrentService.DebugStreamRecordLogs(parsedResult, "parsedResult")
-						
+						// Debug: log parsed torrent record before further processing
+						add.torrentService.DebugStreamRecordLogs(parsedResult, "parsedResult")
+
 						// Skip if no torrent or empty hash
 						if parsedResult.Torrent == nil {
 							continue
 						}
-						
+
 						// For deduplication, use a combination of title and size if InfoHash is empty
 						dedupeKey := parsedResult.Torrent.InfoHash
 						if dedupeKey == "" {
 							dedupeKey = fmt.Sprintf("%s_%d", parsedResult.Torrent.Title, parsedResult.Torrent.Size)
 						}
-						
+
 						if seenHashes[dedupeKey] {
 							continue
 						}
 						seenHashes[dedupeKey] = true
-						
+
 						// Convert back to addon streamRecord format
 						addonRecord := &streamRecord{
 							ContentType:    ContentType(parsedResult.ContentType),
@@ -1152,7 +1285,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				}
 			}
 		}
-		
+
 		// Check if we got reasonable results or if timeout may have affected quality
 		if len(unfilteredRecords) == 0 {
 			log.Warnf("Pipeline: No results collected - check indexer availability and configuration")
@@ -1161,28 +1294,28 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else {
 			log.Infof("Pipeline: Pipeline execution completed - collected %d records", len(unfilteredRecords))
 		}
-		
+
 		// Cache the unfiltered results
 		add.cacheStreamRecords(cacheKey, unfilteredRecords)
-		
+
 		records = unfilteredRecords
 	}
-	
+
 	// Now apply filtering to the records using torrent service
 	log.Infof("Pipeline: Applying filtering to %d unfiltered records", len(records))
 	filteredRecords := make([]*streamRecord, 0, len(records))
 	excludeFilter := add.torrentService.CreateExcludeTorrentsFilter(userData)
-	
+
 	// SeriesService already handles episode matching intelligently, so we don't need additional exact episode filtering
 	// The SeriesService can handle season packs, episode variations, and other edge cases better than a rigid filter
-	
+
 	for _, record := range records {
 		// Skip records with missing essential data
 		if record == nil || record.Torrent == nil || record.TitleInfo == nil {
 			log.Warnf("Pipeline: Skipping record with missing data")
 			continue
 		}
-		
+
 		// Convert to torrent service format for filtering
 		torrentRecord := &services.StreamRecord{
 			ContentType: string(record.ContentType),
@@ -1194,15 +1327,15 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			Torrent:     record.Torrent,
 			UserData:    userData, // Use current userData from request, not cached data
 		}
-		
+
 		// Apply standard filtering (user preferences for resolution, size, seeders, etc.)
 		if !excludeFilter(torrentRecord) {
 			filteredRecords = append(filteredRecords, record)
 		}
 	}
-	
+
 	log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
-	
+
 	// For series, if no results found after filtering, return empty results
 	if len(filteredRecords) == 0 && contentType == "series" {
 		log.Infof("Pipeline: No results found for series after filtering - returning empty results")
@@ -1210,11 +1343,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			"streams": []StreamItem{},
 		})
 	}
-	
+
 	// For movies or if we have filtered results, continue with normal processing
 	if len(filteredRecords) == 0 && len(records) > 0 {
 		log.Infof("Pipeline: No results passed filters, returning top 5 from unfiltered results")
-		
+
 		// Sort unfiltered results by quality and take top 5
 		sortedUnfiltered := utils.SortByQualityScore(records)
 		if len(sortedUnfiltered) > 5 {
@@ -1222,18 +1355,18 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else {
 			filteredRecords = sortedUnfiltered
 		}
-		
+
 		log.Infof("Pipeline: Returning %d fallback results from unfiltered cache", len(filteredRecords))
 	}
-	
+
 	records = filteredRecords
-	
+
 	// Apply user-selected sorting method
 	sortMethod := userData.SortMethod
 	if sortMethod == "" {
 		sortMethod = "quality" // Default to quality score
 	}
-	
+
 	if sortMethod == "quality" {
 		// For series, prioritize exact episode matches over quality
 		if contentType == "series" {
@@ -1266,11 +1399,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
 	}
 	log.Infof("Pipeline: Generating stream items from %d filtered records", len(records))
-	
+
 	results := make([]StreamItem, 0, maxStreamsResult)
 	for i, r := range records {
 		var streamItem StreamItem
-		
+
 		// Lazy InfoHash enrichment - only for the final streams we're returning
 		if r.Torrent.InfoHash == "" {
 			// Try to get cached InfoHash first
@@ -1286,7 +1419,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				}
 			}
 		}
-		
+
 		// Use native Stremio torrent streaming
 		indexerName := "Prowlarr"
 		if r.Torrent.IndexerName != "" {
@@ -1294,101 +1427,101 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else if r.Indexer != nil {
 			indexerName = r.Indexer.Name
 		}
-		
-        // Sanitize file name sent to Stremio: remove trailing .torrent if present
-        sanitizedFileName := r.Torrent.FileName
-        if strings.HasSuffix(strings.ToLower(sanitizedFileName), ".torrent") {
-            sanitizedFileName = strings.TrimSuffix(sanitizedFileName, ".torrent")
-        }
 
-        // Prefer authoritative metadata name when available to avoid parser-derived mislabels
-        var displayName string
-        if r.MetaInfo != nil && r.MetaInfo.Name != "" {
-            displayName = r.MetaInfo.Name
-        } else {
-            // Use enhanced stream name with quality indicators
-            displayName = utils.FormatEnhancedStreamName(r.TitleInfo, r.TitleInfo.Quality, r.TitleInfo.Resolution)
-        }
+		// Sanitize file name sent to Stremio: remove trailing .torrent if present
+		sanitizedFileName := r.Torrent.FileName
+		if strings.HasSuffix(strings.ToLower(sanitizedFileName), ".torrent") {
+			sanitizedFileName = strings.TrimSuffix(sanitizedFileName, ".torrent")
+		}
 
-        // Calculate quality score for this stream
-        var qualityScore float64
-        if contentType == "series" {
-            // Extract season and episode from contentID for series quality scoring
-            parts := strings.Split(contentID, ":")
-            if len(parts) >= 3 {
-                if season, err := strconv.Atoi(parts[1]); err == nil {
-                    if episode, err := strconv.Atoi(parts[2]); err == nil {
-                        qualityScore = utils.CalculateSeriesQualityScore(r, season, episode)
-                    }
-                }
-            }
-        } else {
-            qualityScore = utils.CalculateQualityScore(r)
-        }
+		// Prefer authoritative metadata name when available to avoid parser-derived mislabels
+		var displayName string
+		if r.MetaInfo != nil && r.MetaInfo.Name != "" {
+			displayName = r.MetaInfo.Name
+		} else {
+			// Use enhanced stream name with quality indicators
+			displayName = utils.FormatEnhancedStreamName(r.TitleInfo, r.TitleInfo.Quality, r.TitleInfo.Resolution)
+		}
 
-        // Create enhanced behavior hints with comprehensive metadata
-        behaviorHints := &StreamBehaviorHints{
-            VideoSize:    uint64(r.Torrent.Size),
-            FileName:     sanitizedFileName,
-            // StreamX branding
-            AddonName:    add.GetName(),
-            AddonVersion: add.GetVersion(),
-            // Enhanced metadata
-            Quality:      r.TitleInfo.Quality,
-            Resolution:   utils.FormatResolution(r.TitleInfo.Resolution),
-            Codec:        r.TitleInfo.Codec,
-            Audio:        r.TitleInfo.Audio,
-            Container:    r.TitleInfo.Container,
-            Languages:    r.Torrent.Languages,
-            Subtitles:    r.Torrent.Subs,
-            Seeders:      r.Torrent.Seeders,
-            Peers:        r.Torrent.Peers,
-            FileCount:    r.Torrent.Files,
-            IndexerName:  indexerName,
-            IndexerID:    r.Torrent.IndexerId,
-            Year:         r.Torrent.Year,
-            IMDBID:       r.Torrent.Imdb,
-            TMDBID:       r.Torrent.TMDb,
-            TVDBID:       r.Torrent.TVDBId,
-            Is3D:         r.TitleInfo.ThreeD,
-            QualityScore: qualityScore,
-        }
+		// Calculate quality score for this stream
+		var qualityScore float64
+		if contentType == "series" {
+			// Extract season and episode from contentID for series quality scoring
+			parts := strings.Split(contentID, ":")
+			if len(parts) >= 3 {
+				if season, err := strconv.Atoi(parts[1]); err == nil {
+					if episode, err := strconv.Atoi(parts[2]); err == nil {
+						qualityScore = utils.CalculateSeriesQualityScore(r, season, episode)
+					}
+				}
+			}
+		} else {
+			qualityScore = utils.CalculateQualityScore(r)
+		}
 
-        // Add series-specific information
-        if contentType == "series" {
-            behaviorHints.Season = r.TitleInfo.FromSeason
-            behaviorHints.Episode = r.TitleInfo.Episode
-            // Try to extract episode title from torrent title if available
-            if r.Torrent.Title != "" {
-                behaviorHints.EpisodeTitle = utils.ExtractEpisodeTitle(r.Torrent.Title, r.TitleInfo)
-            }
-        }
+		// Create enhanced behavior hints with comprehensive metadata
+		behaviorHints := &StreamBehaviorHints{
+			VideoSize: uint64(r.Torrent.Size),
+			FileName:  sanitizedFileName,
+			// StreamX branding
+			AddonName:    add.GetName(),
+			AddonVersion: add.GetVersion(),
+			// Enhanced metadata
+			Quality:      r.TitleInfo.Quality,
+			Resolution:   utils.FormatResolution(r.TitleInfo.Resolution),
+			Codec:        r.TitleInfo.Codec,
+			Audio:        r.TitleInfo.Audio,
+			Container:    r.TitleInfo.Container,
+			Languages:    r.Torrent.Languages,
+			Subtitles:    r.Torrent.Subs,
+			Seeders:      r.Torrent.Seeders,
+			Peers:        r.Torrent.Peers,
+			FileCount:    r.Torrent.Files,
+			IndexerName:  indexerName,
+			IndexerID:    r.Torrent.IndexerId,
+			Year:         r.Torrent.Year,
+			IMDBID:       r.Torrent.Imdb,
+			TMDBID:       r.Torrent.TMDb,
+			TVDBID:       r.Torrent.TVDBId,
+			Is3D:         r.TitleInfo.ThreeD,
+			QualityScore: qualityScore,
+		}
 
-        // Use enhanced title formatting with more detailed information
-        enhancedTitle := utils.FormatDetailedStreamTitle(
-            r.TitleInfo, 
-            uint64(r.Torrent.Size), 
-            r.Torrent.Seeders, 
-            r.Torrent.Peers, 
-            indexerName, 
-            r.Torrent.Languages, 
-            r.Torrent.Subs,
-        )
+		// Add series-specific information
+		if contentType == "series" {
+			behaviorHints.Season = r.TitleInfo.FromSeason
+			behaviorHints.Episode = r.TitleInfo.Episode
+			// Try to extract episode title from torrent title if available
+			if r.Torrent.Title != "" {
+				behaviorHints.EpisodeTitle = utils.ExtractEpisodeTitle(r.Torrent.Title, r.TitleInfo)
+			}
+		}
 
-        // Add StreamX branding to the stream title
-        brandedTitle := fmt.Sprintf("StreamX • %s", enhancedTitle)
+		// Use enhanced title formatting with more detailed information
+		enhancedTitle := utils.FormatDetailedStreamTitle(
+			r.TitleInfo,
+			uint64(r.Torrent.Size),
+			r.Torrent.Seeders,
+			r.Torrent.Peers,
+			indexerName,
+			r.Torrent.Languages,
+			r.Torrent.Subs,
+		)
 
-        streamItem = StreamItem{
-            Name:          displayName,
-            Title:         brandedTitle,
-            InfoHash:      r.Torrent.InfoHash,
-            FileIndex:     0,
-            BehaviorHints: behaviorHints,
-        }
+		// Add StreamX branding to the stream title
+		brandedTitle := fmt.Sprintf("StreamX • %s", enhancedTitle)
 
-		log.Infof("Pipeline: Created stream %d - %s [%s] %s", 
+		streamItem = StreamItem{
+			Name:          displayName,
+			Title:         brandedTitle,
+			InfoHash:      r.Torrent.InfoHash,
+			FileIndex:     0,
+			BehaviorHints: behaviorHints,
+		}
+
+		log.Infof("Pipeline: Created stream %d - %s [%s] %s",
 			i+1, r.TitleInfo.Title, utils.FormatResolution(r.TitleInfo.Resolution), utils.BytesConvert(uint64(r.Torrent.Size)))
-		
+
 		results = append(results, streamItem)
 
 		if len(results) == maxStreamsResult {
@@ -1396,12 +1529,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			break
 		}
 	}
-	
+
 	// Provide helpful feedback based on result count
 	if len(results) == 0 {
 		log.Warnf("Pipeline: No streams found - check indexer availability and timeout settings (%ds)", timeoutSeconds)
 	} else if len(results) < 3 {
-		log.Warnf("Pipeline: Only %d streams found - if timeout occurred, consider increasing timeout from %ds or removing slow indexers", 
+		log.Warnf("Pipeline: Only %d streams found - if timeout occurred, consider increasing timeout from %ds or removing slow indexers",
 			len(results), timeoutSeconds)
 	} else {
 		log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
@@ -1439,30 +1572,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	})
 }
 
-
-
-
-
-
-
-
-
-
-
 // groupByResolution groups torrents by resolution and takes the top N from each group
 
-
-
 // downloadBestTorrent sends the best torrent to Transmission for downloading and seeding
-
-
-
-
-
-
-
-
-
 
 func getIPAddress(c *fiber.Ctx) string {
 	ips := c.GetReqHeaders()["Cf-Connecting-Ip"]
@@ -1498,8 +1610,8 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	// Apply defaults for any missing values
 	userData.ApplyDefaults()
 
-	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s", 
-		userData.ProwlarrURL, 
+	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s",
+		userData.ProwlarrURL,
 		userData.ProwlarrAPIKey)
 
 	// Determine final configuration (environment variables + UI overrides)
@@ -1512,11 +1624,11 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	if finalProwlarrAPIKey == "" && add.prowlarrAPIKey != "" {
 		finalProwlarrAPIKey = add.prowlarrAPIKey
 	}
-	
+
 	// Validate Prowlarr configuration consistency
 	// If user provides URL or API key in UI, both must be provided (or use env for missing one)
 	if (userData.ProwlarrURL != "" && userData.ProwlarrAPIKey == "") ||
-	   (userData.ProwlarrURL == "" && userData.ProwlarrAPIKey != "") {
+		(userData.ProwlarrURL == "" && userData.ProwlarrAPIKey != "") {
 		// Check if we can fill the missing value from environment
 		if userData.ProwlarrURL != "" && add.prowlarrAPIKey != "" {
 			log.Infof("Using UI Prowlarr URL with environment API key")
@@ -1530,38 +1642,20 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 
 	// Validate that Prowlarr is configured
 	prowlarrConfigured := (finalProwlarrURL != "" && finalProwlarrAPIKey != "")
-	
+
 	if !prowlarrConfigured {
 		log.Errorf("Prowlarr configuration required")
 		return nil, errors.New("prowlarr configuration is required")
 	}
-	
-	log.Infof("Final configuration - Prowlarr: %v (URL: %v, APIKey: %v)", 
+
+	log.Infof("Final configuration - Prowlarr: %v (URL: %v, APIKey: %v)",
 		prowlarrConfigured, finalProwlarrURL, finalProwlarrAPIKey != "")
 
 	return userData, nil
 }
 
-
-
-
 // getCacheKey generates a unique cache key for content
-
-
-
-
 
 // Cache warming methods
 
-
-
-
-
-
-
-
 // startCacheCleanup starts periodic cache cleanup service
-
-
-
-

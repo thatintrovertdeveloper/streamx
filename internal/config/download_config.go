@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-    log "gitlab.com/dx616b/streamx/internal/logging"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // DownloadConfig manages download tag configuration
@@ -25,52 +25,66 @@ func NewDownloadConfig() *DownloadConfig {
 		Mode:    "whitelist",
 	}
 
-    // Load from YAML file if present (overrides env)
-    if path := GetConfigFilePath(); path != "" {
-        if cfg, err := LoadConfig(path); err == nil && cfg != nil {
-            // Prefer nested downloads section
-            if downloads, ok := cfg["downloads"].(map[string]interface{}); ok {
-                if e, ok := downloads["enabled"].(bool); ok { config.Enabled = e }
-                if t, ok := downloads["tags"].(string); ok && t != "" {
-                    parts := strings.Split(t, ",")
-                    for i := range parts { parts[i] = strings.TrimSpace(parts[i]) }
-                    config.Tags = parts
-                }
-                if m, ok := downloads["mode"].(string); ok && m != "" { config.Mode = m }
-            } else {
-                // Support flat keys for backward compatibility
-                if v, ok := cfg["ENABLE_DOWNLOADS"]; ok {
-                    switch vv := v.(type) {
-                    case bool:
-                        config.Enabled = vv
-                    case string:
-                        if strings.EqualFold(vv, "true") { config.Enabled = true }
-                    }
-                }
-                if v, ok := cfg["DOWNLOAD_TAGS"].(string); ok && v != "" {
-                    parts := strings.Split(v, ",")
-                    for i := range parts { parts[i] = strings.TrimSpace(parts[i]) }
-                    config.Tags = parts
-                }
-                if v, ok := cfg["DOWNLOAD_MODE"].(string); ok && v != "" {
-                    config.Mode = v
-                }
-            }
-        } else {
-            // Fallback to environment variable if file missing or error
-            if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
-                config.Enabled = true
-                config.Tags = strings.Split(envTags, ",")
-                for i, tag := range config.Tags { config.Tags[i] = strings.TrimSpace(tag) }
-            }
-        }
-    } else {
-        if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
-            config.Enabled = true
-            config.Tags = strings.Split(envTags, ",")
-            for i, tag := range config.Tags { config.Tags[i] = strings.TrimSpace(tag) }
-        }
-    }
+	// Load from YAML file if present (overrides env)
+	if path := GetConfigFilePath(); path != "" {
+		if cfg, err := LoadConfig(path); err == nil && cfg != nil {
+			// Prefer nested downloads section
+			if downloads, ok := cfg["downloads"].(map[string]interface{}); ok {
+				if e, ok := downloads["enabled"].(bool); ok {
+					config.Enabled = e
+				}
+				if t, ok := downloads["tags"].(string); ok && t != "" {
+					parts := strings.Split(t, ",")
+					for i := range parts {
+						parts[i] = strings.TrimSpace(parts[i])
+					}
+					config.Tags = parts
+				}
+				if m, ok := downloads["mode"].(string); ok && m != "" {
+					config.Mode = m
+				}
+			} else {
+				// Support flat keys for backward compatibility
+				if v, ok := cfg["ENABLE_DOWNLOADS"]; ok {
+					switch vv := v.(type) {
+					case bool:
+						config.Enabled = vv
+					case string:
+						if strings.EqualFold(vv, "true") {
+							config.Enabled = true
+						}
+					}
+				}
+				if v, ok := cfg["DOWNLOAD_TAGS"].(string); ok && v != "" {
+					parts := strings.Split(v, ",")
+					for i := range parts {
+						parts[i] = strings.TrimSpace(parts[i])
+					}
+					config.Tags = parts
+				}
+				if v, ok := cfg["DOWNLOAD_MODE"].(string); ok && v != "" {
+					config.Mode = v
+				}
+			}
+		} else {
+			// Fallback to environment variable if file missing or error
+			if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
+				config.Enabled = true
+				config.Tags = strings.Split(envTags, ",")
+				for i, tag := range config.Tags {
+					config.Tags[i] = strings.TrimSpace(tag)
+				}
+			}
+		}
+	} else {
+		if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
+			config.Enabled = true
+			config.Tags = strings.Split(envTags, ",")
+			for i, tag := range config.Tags {
+				config.Tags[i] = strings.TrimSpace(tag)
+			}
+		}
+	}
 
 	// Log the current configuration state
 	log.Infof("DownloadConfig initialized: Enabled=%t, Tags=%v, Mode=%s",
@@ -129,7 +143,7 @@ func (dc *DownloadConfig) ShouldDownload(indexerTags []string) bool {
 func (dc *DownloadConfig) UpdateConfig(enabled bool, tags []string, mode string) {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
-	
+
 	dc.Enabled = enabled
 	dc.Tags = tags
 	dc.Mode = mode
@@ -139,7 +153,7 @@ func (dc *DownloadConfig) UpdateConfig(enabled bool, tags []string, mode string)
 func (dc *DownloadConfig) GetConfig() (bool, []string, string) {
 	dc.mu.RLock()
 	defer dc.mu.RUnlock()
-	
+
 	return dc.Enabled, dc.Tags, dc.Mode
 }
 
@@ -147,7 +161,7 @@ func (dc *DownloadConfig) GetConfig() (bool, []string, string) {
 func (dc *DownloadConfig) ToJSON() ([]byte, error) {
 	dc.mu.RLock()
 	defer dc.mu.RUnlock()
-	
+
 	return json.Marshal(map[string]interface{}{
 		"enabled": dc.Enabled,
 		"tags":    dc.Tags,

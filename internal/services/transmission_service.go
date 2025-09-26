@@ -11,36 +11,39 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-    "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/config"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // TransmissionService handles all Transmission RPC interactions
 type TransmissionService struct {
 	// Settings sync state
-	syncMutex    sync.RWMutex
-	lastSync     time.Time
-	synced       bool
-	url          string
-	username     string
-	password     string
-	ratioLimit   string
-	idleLimit    string
+	syncMutex  sync.RWMutex
+	lastSync   time.Time
+	synced     bool
+	url        string
+	username   string
+	password   string
+	ratioLimit string
+	idleLimit  string
 
 	// HTTP client for requests (reused to prevent resource leaks)
-	httpClient   *http.Client
+	httpClient *http.Client
 
 	// Download configuration
 	downloadConfig *config.DownloadConfig
+
+	// persistence
+	persistMutex sync.Mutex
 }
 
 // TransmissionConfig holds configuration for Transmission
 type TransmissionConfig struct {
-	URL          string
-	Username     string
-	Password     string
-	RatioLimit   string
-	IdleLimit    string
+	URL             string
+	Username        string
+	Password        string
+	RatioLimit      string
+	IdleLimit       string
 	EnableDownloads bool
 }
 
@@ -67,11 +70,11 @@ type TransmissionResponse struct {
 // NewTransmissionService creates a new Transmission service instance
 func NewTransmissionService() *TransmissionService {
 	transmissionConfig := &TransmissionConfig{
-		URL:          getEnvOrDefault("TRANSMISSION_URL", "http://transmission:9091/transmission/rpc"),
-		Username:     os.Getenv("TRANSMISSION_USER"),
-		Password:     os.Getenv("TRANSMISSION_PASS"),
-		RatioLimit:   os.Getenv("SEED_RATIO_LIMIT"),
-		IdleLimit:    os.Getenv("SEED_IDLE_LIMIT_MINUTES"),
+		URL:             getEnvOrDefault("TRANSMISSION_URL", "http://transmission:9091/transmission/rpc"),
+		Username:        os.Getenv("TRANSMISSION_USER"),
+		Password:        os.Getenv("TRANSMISSION_PASS"),
+		RatioLimit:      os.Getenv("SEED_RATIO_LIMIT"),
+		IdleLimit:       os.Getenv("SEED_IDLE_LIMIT_MINUTES"),
 		EnableDownloads: os.Getenv("ENABLE_DOWNLOADS") == "true",
 	}
 
@@ -88,16 +91,27 @@ func NewTransmissionService() *TransmissionService {
 
 // UpdateConnection updates the Transmission RPC connection parameters at runtime
 func (ts *TransmissionService) UpdateConnection(url, username, password string) {
-    if url != "" {
-        ts.url = url
-    }
-    if username != "" {
-        ts.username = username
-    }
-    if password != "" {
-        ts.password = password
-    }
-    log.Infof("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
+	if url != "" {
+		ts.url = url
+	}
+	if username != "" {
+		ts.username = username
+	}
+	if password != "" {
+		ts.password = password
+	}
+	log.Infof("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
+}
+
+// SetSeedingLimits updates seed ratio and idle seeding limits (as strings) and does not immediately sync
+func (ts *TransmissionService) SetSeedingLimits(ratioLimit, idleLimit string) {
+	if ratioLimit != "" {
+		ts.ratioLimit = ratioLimit
+	}
+	if idleLimit != "" {
+		ts.idleLimit = idleLimit
+	}
+	log.Infof("TransmissionService: Seeding limits updated (ratio=%s, idle=%s)", ts.ratioLimit, ts.idleLimit)
 }
 
 // getEnvOrDefault returns environment variable value or default
@@ -151,6 +165,8 @@ func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 func (ts *TransmissionService) UpdateDownloadConfig(enabled bool, tags []string, mode string) {
 	ts.downloadConfig.UpdateConfig(enabled, tags, mode)
 	log.Debugf("Updated download config: enabled=%v, tags=%v, mode=%s", enabled, tags, mode)
+	// Persist to YAML
+	ts.persistDownloadConfig()
 }
 
 // GetDownloadConfig returns the current download configuration
@@ -167,6 +183,52 @@ func (ts *TransmissionService) GetDownloadConfigJSON() ([]byte, error) {
 func (ts *TransmissionService) IsTagFilteringEnabled() bool {
 	enabled, _, _ := ts.downloadConfig.GetConfig()
 	return enabled
+}
+
+// persistDownloadConfig writes the current download config to YAML downloads section
+func (ts *TransmissionService) persistDownloadConfig() {
+	ts.persistMutex.Lock()
+	defer ts.persistMutex.Unlock()
+	path := config.GetConfigFilePath()
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		log.Warnf("TransmissionService: failed to load config for persisting downloads: %v", err)
+		cfg = config.Config{}
+	}
+	if cfg == nil {
+		cfg = config.Config{}
+	}
+	// ensure downloads section
+	downloads, _ := cfg["downloads"].(map[string]interface{})
+	if downloads == nil {
+		downloads = map[string]interface{}{}
+	}
+	enabled, tags, mode := ts.downloadConfig.GetConfig()
+	downloads["enabled"] = enabled
+	downloads["mode"] = mode
+	// join tags as comma string for compact YAML
+	if len(tags) > 0 {
+		// sanitize and dedupe lightly
+		var clean []string
+		seen := map[string]bool{}
+		for _, t := range tags {
+			t = strings.TrimSpace(t)
+			if t == "" || seen[strings.ToLower(t)] {
+				continue
+			}
+			seen[strings.ToLower(t)] = true
+			clean = append(clean, t)
+		}
+		downloads["tags"] = strings.Join(clean, ",")
+	} else {
+		downloads["tags"] = ""
+	}
+	cfg["downloads"] = downloads
+	if err := config.SaveConfig(path, cfg); err != nil {
+		log.Warnf("TransmissionService: failed to persist downloads config: %v", err)
+	} else {
+		log.Infof("TransmissionService: persisted downloads config to %s", path)
+	}
 }
 
 // GetDownloadTags returns the current download tags
@@ -222,7 +284,7 @@ func (ts *TransmissionService) sendToTransmission(magnetURL, name string) error 
 			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Transmission-Session-Id", sessionID)
-			
+
 			if ts.username != "" {
 				req.SetBasicAuth(ts.username, ts.password)
 			}
@@ -294,9 +356,9 @@ func (ts *TransmissionService) SyncSettings() error {
 
 	// Transmission RPC request to update session settings
 	requestBody := map[string]interface{}{
-		"method": "session-set",
+		"method":    "session-set",
 		"arguments": settings,
-		"tag": 2,
+		"tag":       2,
 	}
 
 	jsonData, err := json.Marshal(requestBody)
@@ -398,7 +460,7 @@ func (ts *TransmissionService) StartSettingsSync() {
 	ratioLimit := os.Getenv("SEED_RATIO_LIMIT")
 	idleLimit := os.Getenv("SEED_IDLE_LIMIT_MINUTES")
 
-	log.Infof("Transmission settings sync service: Environment config - URL: %s, SEED_RATIO_LIMIT: %s, SEED_IDLE_LIMIT_MINUTES: %s", 
+	log.Infof("Transmission settings sync service: Environment config - URL: %s, SEED_RATIO_LIMIT: %s, SEED_IDLE_LIMIT_MINUTES: %s",
 		ts.url, ratioLimit, idleLimit)
 
 	// Try initial sync
@@ -460,7 +522,7 @@ func (ts *TransmissionService) GetTorrents() ([]TransmissionTorrent, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	
+
 	if ts.username != "" {
 		req.SetBasicAuth(ts.username, ts.password)
 	}
@@ -479,7 +541,7 @@ func (ts *TransmissionService) GetTorrents() ([]TransmissionTorrent, error) {
 			req, _ = http.NewRequest("POST", ts.url, strings.NewReader(string(jsonData)))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Transmission-Session-Id", sessionID)
-			
+
 			if ts.username != "" {
 				req.SetBasicAuth(ts.username, ts.password)
 			}
@@ -510,7 +572,7 @@ func (ts *TransmissionService) GetTorrents() ([]TransmissionTorrent, error) {
 		for _, torrentData := range torrentsData {
 			if torrentMap, ok := torrentData.(map[string]interface{}); ok {
 				torrent := TransmissionTorrent{}
-				
+
 				if id, ok := torrentMap["id"].(float64); ok {
 					torrent.ID = int(id)
 				}
@@ -556,7 +618,7 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 	requestBody := map[string]interface{}{
 		"method": "torrent-remove",
 		"arguments": map[string]interface{}{
-			"ids":             torrentIDs,
+			"ids":               torrentIDs,
 			"delete-local-data": deleteData,
 		},
 		"tag": 4,
@@ -573,7 +635,7 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	
+
 	if ts.username != "" {
 		req.SetBasicAuth(ts.username, ts.password)
 	}
@@ -592,7 +654,7 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 			req, _ = http.NewRequest("POST", ts.url, strings.NewReader(string(jsonData)))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Transmission-Session-Id", sessionID)
-			
+
 			if ts.username != "" {
 				req.SetBasicAuth(ts.username, ts.password)
 			}
@@ -617,12 +679,12 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 
 // isEnabled checks if Transmission is enabled
 func (ts *TransmissionService) isEnabled() bool {
-    // Prefer runtime persisted download config (from YAML/UI). Fallback to env var for startup.
-    enabled, _, _ := ts.downloadConfig.GetConfig()
-    if enabled {
-        return true
-    }
-    return os.Getenv("ENABLE_DOWNLOADS") == "true"
+	// Prefer runtime persisted download config (from YAML/UI). Fallback to env var for startup.
+	enabled, _, _ := ts.downloadConfig.GetConfig()
+	if enabled {
+		return true
+	}
+	return os.Getenv("ENABLE_DOWNLOADS") == "true"
 }
 
 // HandleTransmissionDebug provides debug information about Transmission
@@ -664,21 +726,21 @@ func (ts *TransmissionService) HandleTransmissionDebug(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"enabled":         true,
-		"url":             ts.url,
-		"authenticated":   ts.username != "",
-		"username":        ts.username,
-		"ratio_limit":     ts.ratioLimit,
-		"idle_limit":      ts.idleLimit,
-		"last_sync":       ts.lastSync,
-		"synced":          ts.synced,
+		"enabled":       true,
+		"url":           ts.url,
+		"authenticated": ts.username != "",
+		"username":      ts.username,
+		"ratio_limit":   ts.ratioLimit,
+		"idle_limit":    ts.idleLimit,
+		"last_sync":     ts.lastSync,
+		"synced":        ts.synced,
 		"statistics": fiber.Map{
 			"total_torrents":    totalTorrents,
 			"finished_torrents": finishedTorrents,
 			"seeding_torrents":  seedingTorrents,
 			"avg_upload_ratio":  avgUploadRatio,
 		},
-		"torrents": torrents,
+		"torrents":  torrents,
 		"timestamp": time.Now().Unix(),
 	})
 }

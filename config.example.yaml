@@ -7,7 +7,7 @@ SEED_IDLE_LIMIT_MINUTES: "30"
 SEED_RATIO_LIMIT: "1.0"
 SSL_ENABLED: true
 TRANSMISSION_PASS: admin
-TRANSMISSION_URL: http://localhost:9091/transmission/rpc/
+TRANSMISSION_URL: http://transmission:9091/transmission/rpc
 TRANSMISSION_USER: admin
 excludedQualities: cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr
 logLevel: info

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/coocood/freecache"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
@@ -38,23 +38,23 @@ func (tc *TraktCache) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	cacheKey := "trakt_trending_movies"
-	
+
 	// Try cache first
 	if movies := tc.getCachedMovies(cacheKey); movies != nil {
 		log.Infof("Trakt Cache: Using %d cached trending movies", len(movies))
 		deduplicated := tc.deduplicateMovies(movies)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch fresh data
 	log.Infof("Trakt Cache: No cached data, fetching trending movies from Trakt")
 	movies, err := tc.client.GetTrendingMovies(limit * 2) // Fetch more to account for deduplication
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Deduplicate and cache
 	deduplicated := tc.deduplicateMovies(movies)
 	tc.cacheMovies(cacheKey, deduplicated, "trending")
@@ -67,23 +67,23 @@ func (tc *TraktCache) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	cacheKey := "trakt_popular_movies"
-	
+
 	// Try cache first
 	if movies := tc.getCachedMovies(cacheKey); movies != nil {
 		log.Infof("Trakt Cache: Using %d cached popular movies", len(movies))
 		deduplicated := tc.deduplicateMovies(movies)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch fresh data
 	log.Infof("Trakt Cache: No cached data, fetching popular movies from Trakt")
 	movies, err := tc.client.GetPopularMovies(limit * 2) // Fetch more to account for deduplication
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Deduplicate and cache
 	deduplicated := tc.deduplicateMovies(movies)
 	tc.cacheMovies(cacheKey, deduplicated, "popular")
@@ -95,23 +95,23 @@ func (tc *TraktCache) GetTrendingShows(limit int) ([]*TraktShow, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	cacheKey := "trakt_trending_shows"
-	
+
 	// Try cache first
 	if shows := tc.getCachedShows(cacheKey); shows != nil {
 		log.Infof("Trakt Cache: Using %d cached trending shows", len(shows))
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch fresh data
 	log.Infof("Trakt Cache: No cached data, fetching trending shows from Trakt")
 	shows, err := tc.client.GetTrendingShows(limit * 2) // Fetch more to account for deduplication
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Deduplicate and cache
 	deduplicated := tc.deduplicateShows(shows)
 	tc.cacheShows(cacheKey, deduplicated, "trending")
@@ -124,23 +124,23 @@ func (tc *TraktCache) GetPopularShows(limit int) ([]*TraktShow, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	cacheKey := "trakt_popular_shows"
-	
+
 	// Try cache first
 	if shows := tc.getCachedShows(cacheKey); shows != nil {
 		log.Infof("Trakt Cache: Using %d cached popular shows", len(shows))
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch fresh data
 	log.Infof("Trakt Cache: No cached data, fetching popular shows from Trakt")
 	shows, err := tc.client.GetPopularShows(limit * 2) // Fetch more to account for deduplication
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Deduplicate and cache
 	deduplicated := tc.deduplicateShows(shows)
 	tc.cacheShows(cacheKey, deduplicated, "popular")
@@ -153,18 +153,18 @@ func (tc *TraktCache) getCachedMovies(key string) []*TraktMovie {
 	if err != nil {
 		return nil
 	}
-	
+
 	var cached cachedTraktData
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
 		log.Errorf("Trakt Cache: Failed to unmarshal cached movies: %v", err)
 		return nil
 	}
-	
+
 	// Always return cached data - maintain persistent database of 100 entries
 	// Cache is refreshed nightly with latest data, no expiry needed
 	log.Debugf("Trakt Cache: Using persistent database of %d movies", len(cached.Movies))
-	
+
 	return cached.Movies
 }
 
@@ -173,18 +173,18 @@ func (tc *TraktCache) getCachedShows(key string) []*TraktShow {
 	if err != nil {
 		return nil
 	}
-	
+
 	var cached cachedTraktData
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
 		log.Errorf("Trakt Cache: Failed to unmarshal cached shows: %v", err)
 		return nil
 	}
-	
+
 	// Always return cached data - maintain persistent database of 100 entries
 	// Cache is refreshed nightly with latest data, no expiry needed
 	log.Debugf("Trakt Cache: Using persistent database of %d shows", len(cached.Shows))
-	
+
 	return cached.Shows
 }
 
@@ -192,19 +192,19 @@ func (tc *TraktCache) cacheMovies(key string, movies []*TraktMovie, dataType str
 	if len(movies) == 0 {
 		return
 	}
-	
+
 	cached := cachedTraktData{
 		Movies:    movies,
 		Timestamp: time.Now().Unix(),
 		Type:      dataType,
 	}
-	
+
 	data, err := json.Marshal(cached)
 	if err != nil {
 		log.Errorf("Trakt Cache: Failed to marshal movies: %v", err)
 		return
 	}
-	
+
 	err = tc.cache.Set([]byte(key), data, traktCacheExpiry)
 	if err != nil {
 		log.Errorf("Trakt Cache: Failed to cache movies: %v", err)
@@ -217,19 +217,19 @@ func (tc *TraktCache) cacheShows(key string, shows []*TraktShow, dataType string
 	if len(shows) == 0 {
 		return
 	}
-	
+
 	cached := cachedTraktData{
 		Shows:     shows,
 		Timestamp: time.Now().Unix(),
 		Type:      dataType,
 	}
-	
+
 	data, err := json.Marshal(cached)
 	if err != nil {
 		log.Errorf("Trakt Cache: Failed to marshal shows: %v", err)
 		return
 	}
-	
+
 	err = tc.cache.Set([]byte(key), data, traktCacheExpiry)
 	if err != nil {
 		log.Errorf("Trakt Cache: Failed to cache shows: %v", err)
@@ -257,7 +257,7 @@ func (tc *TraktCache) GetCacheStats() map[string]interface{} {
 func (tc *TraktCache) deduplicateMovies(movies []*TraktMovie) []*TraktMovie {
 	seen := make(map[string]bool)
 	var deduplicated []*TraktMovie
-	
+
 	for _, movie := range movies {
 		// Use IMDB ID as primary deduplication key
 		key := movie.IDs.IMDB
@@ -265,17 +265,17 @@ func (tc *TraktCache) deduplicateMovies(movies []*TraktMovie) []*TraktMovie {
 			// Fallback to Trakt ID if no IMDB ID
 			key = fmt.Sprintf("trakt_%d", movie.IDs.Trakt)
 		}
-		
+
 		if !seen[key] {
 			seen[key] = true
 			deduplicated = append(deduplicated, movie)
 		}
 	}
-	
+
 	if len(deduplicated) != len(movies) {
 		log.Infof("Trakt Cache: Deduplicated %d movies to %d unique entries", len(movies), len(deduplicated))
 	}
-	
+
 	return deduplicated
 }
 
@@ -283,7 +283,7 @@ func (tc *TraktCache) deduplicateMovies(movies []*TraktMovie) []*TraktMovie {
 func (tc *TraktCache) deduplicateShows(shows []*TraktShow) []*TraktShow {
 	seen := make(map[string]bool)
 	var deduplicated []*TraktShow
-	
+
 	for _, show := range shows {
 		// Use IMDB ID as primary deduplication key
 		key := show.IDs.IMDB
@@ -291,17 +291,17 @@ func (tc *TraktCache) deduplicateShows(shows []*TraktShow) []*TraktShow {
 			// Fallback to Trakt ID if no IMDB ID
 			key = fmt.Sprintf("trakt_%d", show.IDs.Trakt)
 		}
-		
+
 		if !seen[key] {
 			seen[key] = true
 			deduplicated = append(deduplicated, show)
 		}
 	}
-	
+
 	if len(deduplicated) != len(shows) {
 		log.Infof("Trakt Cache: Deduplicated %d shows to %d unique entries", len(shows), len(deduplicated))
 	}
-	
+
 	return deduplicated
 }
 

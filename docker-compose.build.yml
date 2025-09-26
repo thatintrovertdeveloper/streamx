@@ -45,6 +45,21 @@ services:
       - 9696:9696
     restart: unless-stopped
 
+  transmission:
+    image: lscr.io/linuxserver/transmission:latest
+    container_name: transmission
+    volumes:
+      - ./transmission-config:/config
+      - ./downloads:/downloads
+      - ./downloads/complete:/downloads/complete
+      - ./downloads/incomplete:/downloads/incomplete
+      - ./downloads/watch:/watch
+    networks:
+      - streamx
+    ports:
+      - 9091:9091
+    restart: unless-stopped
+
 networks:
   streamx:
 

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/go-resty/resty/v2"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
@@ -54,7 +54,7 @@ func New(clientID string) *Trakt {
 		SetTimeout(10 * time.Second).
 		SetRetryCount(2).
 		SetRetryWaitTime(1 * time.Second)
-	
+
 	// Set Client ID in the correct header (required for all requests)
 	if clientID != "" {
 		client.SetHeader("trakt-api-key", clientID)
@@ -68,11 +68,11 @@ func New(clientID string) *Trakt {
 // GetTrendingMovies fetches trending movies from Trakt
 func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 	log.Infof("Trakt: Fetching %d trending movies", limit)
-	
+
 	var response []struct {
 		Movie *TraktMovie `json:"movie"`
 	}
-	
+
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
 		SetResult(&response).
@@ -106,11 +106,11 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 // GetTrendingShows fetches trending TV shows from Trakt
 func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 	log.Infof("Trakt: Fetching %d trending shows", limit)
-	
+
 	var response []struct {
 		Show *TraktShow `json:"show"`
 	}
-	
+
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
 		SetResult(&response).
@@ -144,9 +144,9 @@ func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 // GetPopularMovies fetches popular movies from Trakt
 func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 	log.Infof("Trakt: Fetching %d popular movies", limit)
-	
+
 	var movies []*TraktMovie
-	
+
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
 		SetResult(&movies).
@@ -169,9 +169,9 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 // GetPopularShows fetches popular TV shows from Trakt
 func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 	log.Infof("Trakt: Fetching %d popular shows", limit)
-	
+
 	var shows []*TraktShow
-	
+
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
 		SetResult(&shows).
