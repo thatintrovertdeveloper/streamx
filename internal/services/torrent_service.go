@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adrg/strutil/metrics"
+	// legacy metrics import left for compatibility with title similarity checks
+	_ "github.com/adrg/strutil/metrics"
 	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
@@ -90,6 +91,16 @@ func NewTorrentService(database *database.Database, metadataService *MetadataSer
 		autoDeleteEnabled:   false,
 		cleanupInterval:     30 * time.Minute,
 	}
+}
+
+// filteringSvc is a package-level filtering service used by TorrentService; initialized lazily
+var filteringSvc *FilteringService
+
+func getFilteringService() *FilteringService {
+	if filteringSvc == nil {
+		filteringSvc = NewFilteringService()
+	}
+	return filteringSvc
 }
 
 // SetProwlarrClient updates the Prowlarr client used by the TorrentService
@@ -616,10 +627,23 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	} else {
 		cacheKey = fmt.Sprintf("series:%s", imdbID)
 	}
-	// Convert to canonical
+	// Determine per-entry prune config (allow cache-level gating)
+	var entryMinSeeders int
+	if ts.cacheService != nil {
+		// Use same cacheKey to resolve per-entry config
+		// NOTE: getPruneConfigForCacheKey returns (top, minScore, minSeeders)
+		_, _, ms := ts.cacheService.getPruneConfigForCacheKey(cacheKey)
+		entryMinSeeders = ms
+	}
+
+	// Convert to canonical while applying gating (minSeeders)
 	canonical := make([]appmodel.CachedStreamRecord, 0, len(records))
 	for _, r := range records {
 		if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
+			continue
+		}
+		if entryMinSeeders > 0 && int(r.Torrent.Seeders) < entryMinSeeders {
+			// skip entries below min seeders
 			continue
 		}
 		cr := appmodel.CachedStreamRecord{
@@ -687,15 +711,35 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		}
 		groups[key{s, e}] = append(groups[key{s, e}], r)
 	}
-	// If no grouping info, persist as series-level
+	// If no grouping info, or all groups are incomplete, do not persist ambiguous series-level results
 	if len(groups) == 0 {
-		return ts.PersistResults("series", imdbID, 0, 0, records)
+		// nothing to persist by episode
+		return nil
 	}
+
+	// Track whether we persisted any episode-specific rows
+	var persistedAny bool
+
 	for k, recs := range groups {
 		// Build canonical for this group
 		canonical := make([]appmodel.CachedStreamRecord, 0, len(recs))
 		for _, r := range recs {
 			if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
+				continue
+			}
+			// Skip ambiguous groups without explicit season+episode
+			if k.s <= 0 || k.e <= 0 {
+				continue
+			}
+			// Apply per-entry minSeeders gating if configured
+			_, _, entryMinSeeders := 0, -1.0, -1
+			if ts.cacheService != nil {
+				_, _, entryMinSeeders = ts.cacheService.getPruneConfigForCacheKey(fmt.Sprintf("series:%s:s%02de%02d", imdbID, k.s, k.e))
+			}
+			if entryMinSeeders < 0 && ts.cacheService != nil {
+				entryMinSeeders = ts.cacheService.defaultMinSeeders
+			}
+			if entryMinSeeders > 0 && int(r.Torrent.Seeders) < entryMinSeeders {
 				continue
 			}
 			canonical = append(canonical, appmodel.CachedStreamRecord{
@@ -717,7 +761,12 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		if err != nil {
 			continue
 		}
-		title := canonical[0].MetaInfo.Name
+		// Build an episode-specific title so DB and UI can recognize episode rows
+		seriesTitle := canonical[0].MetaInfo.Name
+		if seriesTitle == "" {
+			seriesTitle = imdbID
+		}
+		title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, k.s, k.e)
 		// Determine key based on group
 		var cacheKey string
 		if k.s > 0 && k.e > 0 {
@@ -731,7 +780,11 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {
 			log.Infof("PersistResultsByEpisode: stored %d torrents under %s", len(canonical), cacheKey)
+			persistedAny = true
 		}
+	}
+	if !persistedAny {
+		log.Debugf("PersistResultsByEpisode: no episode-specific rows were persisted for %s", imdbID)
 	}
 	return nil
 }
@@ -801,140 +854,46 @@ func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, err
 	return []*StreamRecord{r}, nil
 }
 
-// CreateExcludeTorrentsFilter creates a filter function for excluding torrents
+// CreateExcludeTorrentsFilter creates a filter function for excluding torrents.
+// Deprecated: use FilteringService.CreateExcludeFilter directly. This adapter
+// remains for backwards compatibility with callers that expect the old
+// signature.
 func (ts *TorrentService) CreateExcludeTorrentsFilter(userData interface{}) func(r *StreamRecord) bool {
+	// Delegate to the centralized FilteringService for consistency
+	fs := getFilteringService()
 	return func(r *StreamRecord) bool {
-		return ts.excludeTorrents(r, userData)
+		// Adapt StreamRecord to FilterRecord interface
+		adapter := &streamRecordFilterAdapter{r}
+		return fs.CreateExcludeFilter(userData)(adapter)
 	}
 }
 
 // excludeTorrents filters torrents based on user preferences
+// excludeTorrents is kept for compatibility but delegates to FilteringService.
+// It returns true when the torrent should be excluded by user preferences.
 func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{}) bool {
-	// Cast userData to the interface we need
-	userDataInterface, ok := userData.(interface {
-		GetMinResolution() string
-		GetMaxResolution() string
-		GetMinSize() string
-		GetMaxSize() string
-		GetMinSeeders() string
-		GetExcludedQualities() string
-	})
-	if !ok {
-		return false // If cast fails, exclude the torrent
-	}
-	// Parse user preferences with defaults
-	minResolution, _ := strconv.Atoi(userDataInterface.GetMinResolution())
-	maxResolution, _ := strconv.Atoi(userDataInterface.GetMaxResolution())
-	minSizeGB, _ := strconv.ParseFloat(userDataInterface.GetMinSize(), 64)
-	maxSizeGB, _ := strconv.ParseFloat(userDataInterface.GetMaxSize(), 64)
-	minSeeders, _ := strconv.Atoi(userDataInterface.GetMinSeeders())
-
-	// Default values if parsing fails
-	if minResolution <= 0 {
-		minResolution = 480
-	}
-	if maxResolution <= 0 {
-		maxResolution = 2160
-	}
-	if minSizeGB <= 0 {
-		minSizeGB = 0.1 // 100MB
-	}
-	if maxSizeGB <= 0 {
-		maxSizeGB = 30.0 // 30GB
-	}
-	if minSeeders < 0 {
-		minSeeders = 1
-	}
-
-	// Convert size limits to bytes
-	minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)
-	maxSizeBytes := uint64(maxSizeGB * 1024 * 1024 * 1024)
-
-	// Quality filtering
-	qualityOK := !ts.containsAvoidedQuality(r.Torrent.Title, userDataInterface.GetExcludedQualities())
-
-	// Size filtering
-	sizeOK := uint64(r.Torrent.Size) >= minSizeBytes && uint64(r.Torrent.Size) <= maxSizeBytes
-
-	// Resolution filtering
-	resolution := r.TitleInfo.Resolution
-	if resolution == 0 {
-		resolution = 1080 // Default assumption for unknown resolution
-	}
-	resolutionOK := resolution >= minResolution && resolution <= maxResolution
-
-	// Year filtering (allow ±1 year tolerance)
-	yearOK := true
-	if r.TitleInfo.Year > 0 && r.MetaInfo.FromYear > 0 {
-		yearDiff := r.TitleInfo.Year - r.MetaInfo.FromYear
-		if yearDiff < -1 || yearDiff > 1 {
-			yearOK = false
-		}
-	}
-
-	// Default series season/episode flags (may be validated by SeriesService earlier)
-	seasonOK := true
-	episodeOK := true
-
-	// Series-specific matching delegated to SeriesService
-	if r.ContentType == "series" {
-		match, reason := seriesSvc.MatchesRequest(r)
-		// Always log series decision for troubleshooting
-		log.Infof("SeriesDecision: title=%s requested=%d:%d parsed=%d:%d imdb_torrent=%d imdb_meta=%d match=%t reason=%s",
-			r.Torrent.Title,
-			r.Season, r.Episode,
-			r.TitleInfo.FromSeason, r.TitleInfo.Episode,
-			r.Torrent.Imdb, r.MetaInfo.IMDBID,
-			match, reason,
-		)
-		if !match {
-			return false
-		}
-	}
-	// IMDB ID matching (if available)
-	imdbOK := (r.Torrent.Imdb == 0 || r.Torrent.Imdb == r.MetaInfo.IMDBID)
-
-	// Seeders filtering
-	seedersOK := r.Torrent.Seeders >= uint(minSeeders)
-
-	torrentOK := qualityOK && sizeOK && resolutionOK && imdbOK && yearOK && seasonOK && episodeOK && seedersOK
-
-	// Title similarity check for torrents without IMDB ID
-	if torrentOK && r.Torrent.Imdb == 0 {
-		// Compute Levenshtein distance and require a token overlap as a secondary check
-		diff := metrics.NewLevenshtein().Distance(r.TitleInfo.Title, r.MetaInfo.Name)
-
-		// Normalize and split into tokens
-		normalize := func(s string) []string {
-			s = strings.ToLower(s)
-			s = nonWordCharacter.ReplaceAllString(s, " ")
-			return strings.Fields(s)
-		}
-
-		metaTokens := normalize(r.MetaInfo.Name)
-		titleTokens := normalize(r.TitleInfo.Title)
-
-		tokenMatch := false
-		tokenSet := make(map[string]struct{}, len(metaTokens))
-		for _, t := range metaTokens {
-			tokenSet[t] = struct{}{}
-		}
-		for _, t := range titleTokens {
-			if _, ok := tokenSet[t]; ok {
-				tokenMatch = true
-				break
-			}
-		}
-
-		// Require both a small distance and a token match to be considered OK
-		torrentOK = torrentOK && (diff < 3 && tokenMatch)
-		if !torrentOK && (diff < maxTitleDistance+3) {
-			log.Infof("Excluded %s, title: %s, diff: %d, tokenMatch=%v", r.Torrent.Title, r.TitleInfo.Title, diff, tokenMatch)
-		}
-	}
-
-	return !torrentOK // Return true if torrent should be excluded
+	// Delegate to the centralized FilteringService for consistent filtering logic
+	fs := getFilteringService()
+	adapter := &streamRecordFilterAdapter{r}
+	return fs.CreateExcludeFilter(r.UserData)(adapter)
 }
+
+// Adapter to implement FilterRecord for StreamRecord
+type streamRecordFilterAdapter struct {
+	r *StreamRecord
+}
+
+func (a *streamRecordFilterAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
+func (a *streamRecordFilterAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
+func (a *streamRecordFilterAdapter) GetContentType() string              { return a.r.ContentType }
+func (a *streamRecordFilterAdapter) GetMetaInfoIMDB() uint {
+	if a.r.MetaInfo == nil {
+		return 0
+	}
+	return a.r.MetaInfo.IMDBID
+}
+func (a *streamRecordFilterAdapter) GetRequestedSeason() int  { return a.r.Season }
+func (a *streamRecordFilterAdapter) GetRequestedEpisode() int { return a.r.Episode }
 
 // containsAvoidedQuality checks if torrent title contains avoided quality terms
 func (ts *TorrentService) containsAvoidedQuality(title, excludedQualities string) bool {

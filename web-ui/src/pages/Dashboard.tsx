@@ -135,6 +135,38 @@ export default function Dashboard() {
             }
           }}
         >Request selected</button>
+        <button
+          disabled={working}
+          onClick={async () => {
+            if (!window.confirm('This will run a full database prune (keep top N per entry). Continue?')) return
+            try {
+              setWorking(true)
+              await api.post('/cache/prune-apply')
+              // Refresh stats and list after optimization
+              await statsQuery.refetch()
+              await listQuery.refetch()
+              alert('Full DB prune triggered (runs in background).')
+            } finally {
+              setWorking(false)
+            }
+          }}
+        >Full DB Prune</button>
+        <button
+          disabled={working}
+          onClick={async () => {
+            const imdb = prompt('IMDB ID to convert ambiguous rows for (e.g. tt5875444)')
+            if (!imdb) return
+            try {
+              setWorking(true)
+              const res = await api.post(`/cache/convert-ambiguous?imdbId=${encodeURIComponent(imdb)}`)
+              alert('Convert ambiguous rows started: ' + JSON.stringify(res.data))
+              await statsQuery.refetch()
+              await listQuery.refetch()
+            } finally {
+              setWorking(false)
+            }
+          }}
+        >Convert ambiguous rows</button>
         {working && <span style={{ color: '#94a3b8' }}>Working…</span>}
       </div>
 

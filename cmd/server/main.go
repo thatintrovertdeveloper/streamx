@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -715,6 +716,42 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 	// Apply Search configuration
 	if search, ok := yamlCfg["search"].(map[string]interface{}); ok {
 		add.SetDefaultSearchSettings(search)
+		// If pruneTopN provided in YAML, set cache service default
+		if v, ok := search["pruneTopN"].(string); ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
+				add.GetCacheService().SetDefaultPruneTopN(n)
+				log.Infof("Applied pruneTopN=%d from YAML to CacheService", n)
+			}
+		}
+		// If minScore provided in YAML, export to env as fallback for filtering
+		if v, ok := search["minScore"].(string); ok && v != "" {
+			os.Setenv("FILTER_MIN_SCORE", v)
+			log.Infof("Applied minScore=%s from YAML (env FILTER_MIN_SCORE)", v)
+		}
+
+		// If minSeeders provided in YAML, set cache service default min seeders
+		if v, ok := search["minSeeders"].(string); ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
+				add.GetCacheService().SetDefaultMinSeeders(n)
+				log.Infof("Applied minSeeders=%d from YAML to CacheService", n)
+			}
+		}
+
+		// If forcedDiscoverySeasons provided in YAML, apply to episode discovery service
+		if v, ok := search["forcedDiscoverySeasons"].(string); ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				// Try to reach the episode discovery service via CacheService to avoid
+				// referencing unexported addon fields directly.
+				if cs := add.GetCacheService(); cs != nil {
+					cs.SetEpisodeDiscoveryForcedSeasons(n)
+					log.Infof("Applied forcedDiscoverySeasons=%d from YAML to EpisodeDiscoveryService", n)
+				}
+			}
+		}
+
+		// Register FilteringService provider for global minSeeders to ensure
+		// request-time filtering reads the same runtime default as CacheService.
+		add.RegisterFilteringGlobalProviders()
 		log.Infof("Applied Search configuration from YAML")
 	}
 
@@ -1325,6 +1362,35 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/cache/cleanup", add.HandleManualCleanup)
 	app.Post("/cache/precache", add.HandleManualPreCache)
 	app.Post("/cache/optimize", add.HandleManualCacheOptimization)
+
+	// Admin endpoint: reprune single cache key
+	app.Post("/cache/reprune", add.HandleRepruneCacheKey)
+
+	// Admin endpoint: run unified prune across all DB entries (uses CacheService pruning)
+	app.Post("/cache/prune-apply", add.HandleApplyPruneAll)
+
+	// Admin endpoint: convert ambiguous series cache entries into per-episode rows
+	// Example: POST /cache/convert-ambiguous?imdbId=tt5875444
+	app.Post("/cache/convert-ambiguous", func(c *fiber.Ctx) error {
+		imdb := c.Query("imdbId")
+		if imdb == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "imdbId query parameter is required"})
+		}
+		if add == nil || add.GetDatabase() == nil {
+			return c.Status(503).JSON(fiber.Map{"error": "addon or database unavailable"})
+		}
+
+		// Create an EpisodeDiscoveryService instance (use DB + Prowlarr + CacheService)
+		eds := services.NewEpisodeDiscoveryService(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), nil)
+
+		stats, err := eds.ConvertAmbiguousCacheEntries(imdb)
+		if err != nil {
+			log.Warnf("Convert ambiguous failed for %s: %v", imdb, err)
+			return c.Status(500).JSON(fiber.Map{"status": "error", "error": err.Error()})
+		}
+
+		return c.JSON(fiber.Map{"status": "ok", "imdb_id": imdb, "stats": stats})
+	})
 
 	// Logging configuration routes
 	app.Get("/api/logging/level", add.HandleGetLogLevel)

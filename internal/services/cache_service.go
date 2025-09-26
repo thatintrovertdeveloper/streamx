@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/cache"
 	"gitlab.com/dx616b/streamx/internal/database"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
@@ -27,6 +31,11 @@ type CacheService struct {
 	episodeDiscoveryService *EpisodeDiscoveryService
 	episodeCoverageService  *EpisodeCoverageService
 
+	// defaultPruneTopN used when no per-entry override exists
+	defaultPruneTopN int
+	// defaultMinSeeders used when no per-entry override exists
+	defaultMinSeeders int
+
 	// Cache hit/miss tracking
 	torrentCacheHits    int64
 	torrentCacheMisses  int64
@@ -39,7 +48,7 @@ type CacheService struct {
 // streamRecord interface to avoid circular imports - will be cast from addon.streamRecord
 type streamRecord interface{}
 
-// MetaInfo interface to avoid circular imports - will be cast from model.MetaInfo  
+// MetaInfo interface to avoid circular imports - will be cast from model.MetaInfo
 type MetaInfo interface{}
 
 // cachedResults represents cached torrent results
@@ -67,24 +76,26 @@ type UserDataInterface interface {
 	GetMinSeeders() string
 	GetExcludedQualities() string
 	GetSearchTimeout() string
+	GetPruneTopN() string
+	GetMinScore() string
 }
 
 // CacheStats represents comprehensive cache statistics
 type CacheStats struct {
 	// SQLite Database Overview
-	DatabaseStats      map[string]interface{} `json:"database_stats"`
-	
+	DatabaseStats map[string]interface{} `json:"database_stats"`
+
 	// Detailed Cache Breakdown
 	TorrentCacheStats  map[string]interface{} `json:"torrent_cache_stats"`
 	MetadataCacheStats map[string]interface{} `json:"metadata_cache_stats"`
 	TraktCacheStats    map[string]interface{} `json:"trakt_cache_stats"`
-	
+
 	// Legacy File Cache (still in use for primary torrents)
-	FileCacheStats     map[string]interface{} `json:"file_cache_stats"`
-	
+	FileCacheStats map[string]interface{} `json:"file_cache_stats"`
+
 	// System Performance
-	CacheHitRates      map[string]float64     `json:"cache_hit_rates"`
-	SystemHealth       map[string]interface{} `json:"system_health"`
+	CacheHitRates map[string]float64     `json:"cache_hit_rates"`
+	SystemHealth  map[string]interface{} `json:"system_health"`
 }
 
 // NewCacheService creates a new cache service
@@ -93,6 +104,141 @@ func NewCacheService(primaryCache *cache.PersistentCache, database *database.Dat
 		primaryCache: primaryCache,
 		database:     database,
 	}
+}
+
+// SetDefaultPruneTopN sets the global default number of torrents to keep per cache entry
+func (cs *CacheService) SetDefaultPruneTopN(n int) {
+	if n <= 0 {
+		n = 5
+	}
+	cs.defaultPruneTopN = n
+}
+
+// SetDefaultMinSeeders sets a global default minimum seeders requirement used during pruning
+func (cs *CacheService) SetDefaultMinSeeders(n int) {
+	if n < 0 {
+		n = 0
+	}
+	cs.defaultMinSeeders = n
+}
+
+// GetDefaultMinSeeders returns the configured global default minimum seeders
+func (cs *CacheService) GetDefaultMinSeeders() int {
+	if cs == nil {
+		return 1
+	}
+	return cs.defaultMinSeedersOrDefault()
+}
+
+func (cs *CacheService) defaultMinSeedersOrDefault() int {
+	if cs.defaultMinSeeders > 0 {
+		return cs.defaultMinSeeders
+	}
+	return 1
+}
+
+// SetPruneConfig stores a per-cacheKey prune configuration in metadata
+func (cs *CacheService) SetPruneConfig(cacheKey string, topN int) error {
+	if cs.database == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	m := map[string]int{"pruneTopN": topN}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return cs.database.SetMetadata(fmt.Sprintf("prune_cfg_%s", cacheKey), "prune_cfg", data)
+}
+
+// getPruneTopNForCacheKey returns per-entry pruneTopN if present, otherwise default
+func (cs *CacheService) getPruneTopNForCacheKey(cacheKey string) int {
+	// Backwards compatible helper that reads per-entry prune config
+	if cs.database == nil {
+		return cs.defaultPruneTopNOrDefault()
+	}
+	key := fmt.Sprintf("prune_cfg_%s", cacheKey)
+	data, err := cs.database.GetMetadata(key)
+	if err != nil {
+		return cs.defaultPruneTopNOrDefault()
+	}
+	// Support flexible JSON shape: { "pruneTopN": 5 } or strings
+	var m map[string]interface{}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return cs.defaultPruneTopNOrDefault()
+	}
+	if v, ok := m["pruneTopN"]; ok {
+		switch t := v.(type) {
+		case float64:
+			if int(t) > 0 {
+				return int(t)
+			}
+		case string:
+			if n, err := strconv.Atoi(t); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return cs.defaultPruneTopNOrDefault()
+}
+
+// getPruneConfigForCacheKey returns per-entry pruneTopN, minScore and minSeeders.
+// minScore returns -1 if unset. minSeeders returns -1 if unset.
+func (cs *CacheService) getPruneConfigForCacheKey(cacheKey string) (int, float64, int) {
+	defaultMin := -1.0
+	if cs.database == nil {
+		return cs.defaultPruneTopNOrDefault(), defaultMin, -1
+	}
+	key := fmt.Sprintf("prune_cfg_%s", cacheKey)
+	data, err := cs.database.GetMetadata(key)
+	if err != nil {
+		return cs.defaultPruneTopNOrDefault(), defaultMin, -1
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return cs.defaultPruneTopNOrDefault(), defaultMin, -1
+	}
+	top := cs.defaultPruneTopNOrDefault()
+	if v, ok := m["pruneTopN"]; ok {
+		switch t := v.(type) {
+		case float64:
+			if int(t) > 0 {
+				top = int(t)
+			}
+		case string:
+			if n, err := strconv.Atoi(t); err == nil && n > 0 {
+				top = n
+			}
+		}
+	}
+	minScore := -1.0
+	if v, ok := m["minScore"]; ok {
+		switch t := v.(type) {
+		case float64:
+			minScore = t
+		case string:
+			if f, err := strconv.ParseFloat(t, 64); err == nil {
+				minScore = f
+			}
+		}
+	}
+	// Note: Per-entry minSeeders is ignored; return -1 for per-entry value so callers
+	// can rely on the CacheService global default instead.
+	return top, minScore, -1
+}
+
+func (cs *CacheService) defaultPruneTopNOrDefault() int {
+	if cs.defaultPruneTopN > 0 {
+		return cs.defaultPruneTopN
+	}
+	return 5
+}
+
+// GetDefaultPruneTopN returns the configured global default prune top N
+func (cs *CacheService) GetDefaultPruneTopN() int {
+	if cs == nil {
+		return 5
+	}
+	return cs.defaultPruneTopNOrDefault()
 }
 
 // SetTraktService sets the Trakt service (to avoid circular dependencies)
@@ -104,6 +250,16 @@ func (cs *CacheService) SetTraktService(traktService *TraktService) {
 func (cs *CacheService) SetEpisodeDiscoveryServices(episodeDiscoveryService *EpisodeDiscoveryService, episodeCoverageService *EpisodeCoverageService) {
 	cs.episodeDiscoveryService = episodeDiscoveryService
 	cs.episodeCoverageService = episodeCoverageService
+}
+
+// SetEpisodeDiscoveryForcedSeasons configures how many seasons the episode discovery
+// service should try when running forced-discovery fallback. This provides a
+// public accessor so callers outside the services package can tune the value.
+func (cs *CacheService) SetEpisodeDiscoveryForcedSeasons(n int) {
+	if cs == nil || cs.episodeDiscoveryService == nil {
+		return
+	}
+	cs.episodeDiscoveryService.SetForcedDiscoverySeasons(n)
 }
 
 // Cache Hit/Miss Tracking Methods
@@ -183,16 +339,16 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 	hitRates := cs.GetCacheHitRates()
 
 	return map[string]interface{}{
-		"torrent_cache_hit_rate":   hitRates["torrent_cache"],
-		"metadata_cache_hit_rate":  hitRates["metadata_cache"],
-		"trakt_cache_hit_rate":     hitRates["trakt_cache"],
-		"overall_hit_rate":         hitRates["overall"],
-		"torrent_cache_hits":        cs.torrentCacheHits,
-		"torrent_cache_misses":      cs.torrentCacheMisses,
-		"metadata_cache_hits":       cs.metadataCacheHits,
-		"metadata_cache_misses":     cs.metadataCacheMisses,
-		"trakt_cache_hits":          cs.traktCacheHits,
-		"trakt_cache_misses":        cs.traktCacheMisses,
+		"torrent_cache_hit_rate":  hitRates["torrent_cache"],
+		"metadata_cache_hit_rate": hitRates["metadata_cache"],
+		"trakt_cache_hit_rate":    hitRates["trakt_cache"],
+		"overall_hit_rate":        hitRates["overall"],
+		"torrent_cache_hits":      cs.torrentCacheHits,
+		"torrent_cache_misses":    cs.torrentCacheMisses,
+		"metadata_cache_hits":     cs.metadataCacheHits,
+		"metadata_cache_misses":   cs.metadataCacheMisses,
+		"trakt_cache_hits":        cs.traktCacheHits,
+		"trakt_cache_misses":      cs.traktCacheMisses,
 	}
 }
 
@@ -202,15 +358,15 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 func (cs *CacheService) GetCacheKey(contentType, contentID string, userData UserDataInterface) string {
 	// For unfiltered results, we want maximum cache reuse
 	// Only include settings that affect the search itself, not filtering
-	searchSettings := fmt.Sprintf("%s-%s", 
-		userData.GetProwlarrTags(),     // Affects which indexers are used
-		userData.GetSearchTimeout())   // Affects search duration
-	
+	searchSettings := fmt.Sprintf("%s-%s",
+		userData.GetProwlarrTags(),  // Affects which indexers are used
+		userData.GetSearchTimeout()) // Affects search duration
+
 	// Create hash of search settings for shorter keys
 	hasher := sha1.New()
 	hasher.Write([]byte(searchSettings))
 	settingsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:8] // Use first 8 chars
-	
+
 	key := fmt.Sprintf("unfiltered_%s_%s_%s", contentType, contentID, settingsHash)
 	return key
 }
@@ -224,16 +380,16 @@ func (cs *CacheService) GetGlobalCacheKey(contentType, contentID string) string 
 // GetUserSpecificCacheKey generates a user-specific cache key including all filtering preferences
 func (cs *CacheService) GetUserSpecificCacheKey(contentType, contentID string, userData UserDataInterface) string {
 	// User-specific cache including all filtering preferences
-	prefs := fmt.Sprintf("%s-%s-%s-%s-%s-%s-%s-%s", 
-		userData.GetMinResolution(), userData.GetMaxResolution(), 
-		userData.GetMinSize(), userData.GetMaxSize(), 
+	prefs := fmt.Sprintf("%s-%s-%s-%s-%s-%s-%s-%s",
+		userData.GetMinResolution(), userData.GetMaxResolution(),
+		userData.GetMinSize(), userData.GetMaxSize(),
 		userData.GetMinSeeders(), userData.GetExcludedQualities(),
 		userData.GetProwlarrTags(), userData.GetSearchTimeout())
-	
+
 	hasher := sha1.New()
 	hasher.Write([]byte(prefs))
 	prefsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:12] // Use first 12 chars
-	
+
 	return fmt.Sprintf("user_%s_%s_%s", contentType, contentID, prefsHash)
 }
 
@@ -244,29 +400,29 @@ func (cs *CacheService) CacheUnfilteredResults(key string, records []interface{}
 	if len(records) == 0 {
 		return
 	}
-    if cs.database == nil {
-        log.Warn("Cache: database unavailable, skipping CacheUnfilteredResults")
-        return
-    }
-	
+	if cs.database == nil {
+		log.Warn("Cache: database unavailable, skipping CacheUnfilteredResults")
+		return
+	}
+
 	cached := cachedResults{
 		Records:   records,
 		Timestamp: time.Now().Unix(),
 	}
-	
+
 	data, err := json.Marshal(cached)
 	if err != nil {
 		log.Errorf("Failed to marshal cached results: %v", err)
 		return
 	}
-	
+
 	// Extract metadata from first record for database storage
 	imdbID := "unknown"
 	title := "unknown"
 	contentType := "unknown"
 	// TODO: Implement proper metadata extraction without circular imports
-	
-    err = cs.database.SetTorrentResults(key, imdbID, title, contentType, data)
+
+	err = cs.database.SetTorrentResults(key, imdbID, title, contentType, data)
 	if err != nil {
 		log.Errorf("Failed to cache unfiltered results: %v", err)
 	} else {
@@ -276,11 +432,11 @@ func (cs *CacheService) CacheUnfilteredResults(key string, records []interface{}
 
 // GetCachedUnfilteredResults retrieves cached unfiltered results
 func (cs *CacheService) GetCachedUnfilteredResults(key string) []interface{} {
-    if cs.database == nil {
-        cs.RecordTorrentCacheMiss()
-        return nil
-    }
-    data, err := cs.database.GetTorrentResults(key)
+	if cs.database == nil {
+		cs.RecordTorrentCacheMiss()
+		return nil
+	}
+	data, err := cs.database.GetTorrentResults(key)
 	if err != nil {
 		cs.RecordTorrentCacheMiss()
 		return nil
@@ -341,21 +497,21 @@ func (cs *CacheService) CacheIndexers(indexers []*prowlarr.Indexer) {
 	if len(indexers) == 0 {
 		return
 	}
-	
+
 	signature := cs.generateIndexerSignature(indexers)
 	cached := cachedIndexers{
 		Indexers:  indexers,
 		Signature: signature,
 		Timestamp: time.Now().Unix(),
 	}
-	
+
 	cacheKey := "prowlarr_indexers"
 	data, err := json.Marshal(cached)
 	if err != nil {
 		log.Errorf("Failed to marshal indexers: %v", err)
 		return
 	}
-	
+
 	if cs.database != nil {
 		err = cs.database.SetMetadata(cacheKey, "indexers", data)
 		if err != nil {
@@ -399,14 +555,14 @@ func (cs *CacheService) CacheTags(tags []*prowlarr.Tag) {
 	if len(tags) == 0 {
 		return
 	}
-	
+
 	cacheKey := "prowlarr_tags"
 	data, err := json.Marshal(tags)
 	if err != nil {
 		log.Errorf("Failed to marshal tags: %v", err)
 		return
 	}
-	
+
 	if cs.database != nil {
 		err = cs.database.SetMetadata(cacheKey, "tags", data)
 		if err != nil {
@@ -443,13 +599,13 @@ func (cs *CacheService) WarmCache(prowlarrClient *prowlarr.Prowlarr) {
 		log.Debug("Cache warming: Prowlarr client not available, skipping cache warming")
 		return
 	}
-	
+
 	log.Debug("Cache warming: Starting background cache warming process")
 	go cs.WarmProwlarrCache(prowlarrClient)
 	if cs.traktService != nil {
 		go cs.traktService.WarmTraktCache()
 	}
-	
+
 	// Warm episode discovery cache for popular series
 	if cs.episodeDiscoveryService != nil && cs.episodeCoverageService != nil {
 		go cs.WarmEpisodeDiscoveryCache()
@@ -467,7 +623,7 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 		cs.CacheIndexers(indexers)
 		log.Infof("Cache warming: Successfully cached %d indexers", len(indexers))
 	}
-	
+
 	// Warm tags cache
 	log.Info("Cache warming: Loading tags...")
 	tags, err := prowlarrClient.GetAllTags()
@@ -477,13 +633,295 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 		cs.CacheTags(tags)
 		log.Infof("Cache warming: Successfully cached %d tags", len(tags))
 	}
-	
+
 	log.Info("Cache warming: Background cache warming completed")
 }
 
-	// Cache Maintenance Methods
-	// Note: ALL cache entries are now kept forever (refresh-only strategy)
-	// No automatic deletion of any cache types (torrent, metadata, trakt, episode_discovery)
+// OptimizeTorrentCache iterates torrent cache entries and keeps only the top N
+// torrents per cache entry based on quality score. This helps limit DB size
+// while retaining best streams.
+func (cs *CacheService) OptimizeTorrentCache(topN int) {
+	if cs.database == nil {
+		log.Warn("Cache optimization: database unavailable, skipping optimization")
+		return
+	}
+
+	log.Infof("Cache optimization: pruning torrent lists to top %d entries", topN)
+
+	// Limit how many ambiguous-series conversions we perform per run to avoid
+	// overwhelming the DB on large deployments. This can be made configurable.
+	convertLimit := 50
+	convertCount := 0
+
+	// Iterate all torrent cache entries
+	rows, err := cs.database.Query("SELECT cache_key, torrents FROM torrent_cache")
+	if err != nil {
+		log.Errorf("Cache optimization: failed to query torrent_cache: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cacheKey string
+		var data []byte
+		if err := rows.Scan(&cacheKey, &data); err != nil {
+			log.Warnf("Cache optimization: scan error for %s: %v", cacheKey, err)
+			continue
+		}
+
+		// Unmarshal into []appmodel.CachedStreamRecord or generic wrapper
+		var wrapper struct {
+			Records []appmodel.CachedStreamRecord `json:"records"`
+		}
+		var entries []appmodel.CachedStreamRecord
+		if err := json.Unmarshal(data, &wrapper); err == nil && len(wrapper.Records) > 0 {
+			entries = wrapper.Records
+		} else {
+			// Try direct array
+			if err := json.Unmarshal(data, &entries); err != nil {
+				log.Debugf("Cache optimization: malformed torrents payload for %s: %v", cacheKey, err)
+				continue
+			}
+		}
+
+		if len(entries) == 0 {
+			continue
+		}
+
+		// Detect ambiguous series-level cache rows (season==0 && episode==0)
+		// and attempt to convert them into per-episode rows using the
+		// EpisodeDiscoveryService. Run only a limited number per optimize pass.
+		if cs.episodeDiscoveryService != nil && convertCount < convertLimit {
+			var season, episode int
+			var imdbID, contentType string
+			if err := cs.database.QueryRow("SELECT season, episode, imdb_id, content_type FROM torrent_cache WHERE cache_key = ? LIMIT 1", cacheKey).Scan(&season, &episode, &imdbID, &contentType); err == nil {
+				if contentType == "series" && season == 0 && episode == 0 && imdbID != "" {
+					// Convert ambiguous entries for this series; this may delete or
+					// create per-episode rows. We continue so the optimizer will
+					// pick up the new rows on the next run rather than race with
+					// current mutation.
+					stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
+					if err != nil {
+						log.Warnf("Cache optimization: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
+					} else {
+						log.Infof("Cache optimization: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
+					}
+					convertCount++
+					// Skip further processing of this original ambiguous row in this pass
+					continue
+				}
+			}
+		}
+
+		// Apply centralized filtering per-record (resolution/size/quality/playability)
+		fs := NewFilteringService()
+		f := fs.CreateExcludeFilter(nil)
+		filteredEntries := make([]appmodel.CachedStreamRecord, 0, len(entries))
+		for _, e := range entries {
+			// adapt to FilterRecord by using cacheRecordAdapter
+			adapter := &cacheRecordAdapter{&e}
+			if f(adapter) {
+				// excluded by filter
+				continue
+			}
+			// also drop explicit zero-seeder torrents here
+			if e.Torrent == nil || int(e.Torrent.Seeders) <= 0 {
+				continue
+			}
+			filteredEntries = append(filteredEntries, e)
+		}
+		if len(filteredEntries) == 0 {
+			// nothing left after filtering -> delete row
+			if err := cs.database.ClearTorrentCache(cacheKey); err != nil {
+				log.Warnf("Cache optimization: failed to delete empty cache row for %s: %v", cacheKey, err)
+			} else {
+				log.Infof("Cache optimization: deleted empty cache row for %s (all records excluded)", cacheKey)
+			}
+			continue
+		}
+		entries = filteredEntries
+
+		// Determine per-entry pruneTopN and per-entry minScore.
+		// NOTE: minSeeders is intentionally ignored here; the system uses a single
+		// global minSeeders configured via YAML/UI and available at runtime via
+		// CacheService.GetDefaultMinSeeders().
+		entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
+		if entryTopN <= 0 {
+			entryTopN = topN
+		}
+
+		// Adapt to SortByQualityScore expectations
+		typed := make([]utils.StreamRecordForSorting, 0, len(entries))
+		for i := range entries {
+			// Create lightweight adapter implementing GetTorrent/GetTitleInfo
+			typed = append(typed, &cacheRecordAdapter{&entries[i]})
+		}
+
+		sorted := utils.SortByQualityScore(typed)
+
+		// Convert back to canonical slice while applying entryMinScore and minSeeders gating
+		pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
+		for i := 0; i < len(sorted) && len(pruned) < entryTopN; i++ {
+			if ada, ok := sorted[i].(*cacheRecordAdapter); ok {
+				// Apply global minSeeders gating enforced by CacheService
+				if cs.defaultMinSeedersOrDefault() > 0 {
+					if int(ada.r.Torrent.Seeders) < cs.defaultMinSeedersOrDefault() {
+						continue
+					}
+				}
+				// If entryMinScore is set, compute score and skip if below
+				if entryMinScore >= 0 {
+					score := utils.CalculateQualityScore(ada)
+					if score < entryMinScore {
+						continue
+					}
+				}
+				pruned = append(pruned, *ada.r)
+			}
+		}
+
+		if len(pruned) == 0 {
+			// If pruning removed all torrents for this cacheKey, delete the row to avoid keeping empty entries
+			if err := cs.database.ClearTorrentCache(cacheKey); err != nil {
+				log.Warnf("Cache optimization: failed to delete empty cache row for %s: %v", cacheKey, err)
+			} else {
+				log.Infof("Cache optimization: deleted empty cache row for %s", cacheKey)
+			}
+			continue
+		}
+
+		// Marshal and persist
+		out, err := json.Marshal(pruned)
+		if err != nil {
+			log.Warnf("Cache optimization: failed to marshal pruned list for %s: %v", cacheKey, err)
+			continue
+		}
+
+		// Extract metadata for SetTorrentResults
+		imdbID := "0"
+		title := ""
+		contentType := "movie"
+		if len(pruned) > 0 {
+			imdbID = pruned[0].ID
+			title = pruned[0].MetaInfo.Name
+			if pruned[0].ContentType == "series" {
+				contentType = "series"
+			}
+		}
+
+		if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
+			log.Warnf("Cache optimization: failed to persist pruned results for %s: %v", cacheKey, err)
+			continue
+		}
+
+		log.Debugf("Cache optimization: pruned %d -> %d for %s", len(entries), len(pruned), cacheKey)
+	}
+}
+
+// RepruneCacheKey applies pruning to a single cache entry identified by cacheKey.
+// It returns prunedCount, originalCount, error
+func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
+	if cs.database == nil {
+		return 0, 0, fmt.Errorf("database unavailable")
+	}
+
+	data, err := cs.database.GetTorrentResults(cacheKey)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to load cache entry: %v", err)
+	}
+
+	var wrapper struct {
+		Records []appmodel.CachedStreamRecord `json:"records"`
+	}
+	var entries []appmodel.CachedStreamRecord
+	if err := json.Unmarshal(data, &wrapper); err == nil && len(wrapper.Records) > 0 {
+		entries = wrapper.Records
+	} else {
+		if err := json.Unmarshal(data, &entries); err != nil {
+			return 0, 0, fmt.Errorf("malformed torrents payload: %v", err)
+		}
+	}
+	orig := len(entries)
+	if orig == 0 {
+		return 0, 0, nil
+	}
+
+	// Get per-entry config
+	entryTopN, entryMinScore, entryMinSeeders := cs.getPruneConfigForCacheKey(cacheKey)
+	if entryTopN <= 0 {
+		entryTopN = cs.defaultPruneTopNOrDefault()
+	}
+
+	// Adapt and sort
+	typed := make([]utils.StreamRecordForSorting, 0, len(entries))
+	for i := range entries {
+		typed = append(typed, &cacheRecordAdapter{&entries[i]})
+	}
+	sorted := utils.SortByQualityScore(typed)
+
+	// Build pruned list
+	pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
+	for i := 0; i < len(sorted) && len(pruned) < entryTopN; i++ {
+		if ada, ok := sorted[i].(*cacheRecordAdapter); ok {
+			if entryMinSeeders > 0 && int(ada.r.Torrent.Seeders) < entryMinSeeders {
+				continue
+			}
+			if entryMinScore >= 0 {
+				score := utils.CalculateQualityScore(ada)
+				if score < entryMinScore {
+					continue
+				}
+			}
+			pruned = append(pruned, *ada.r)
+		}
+	}
+
+	if len(pruned) == 0 {
+		return 0, orig, nil
+	}
+
+	out, err := json.Marshal(pruned)
+	if err != nil {
+		return 0, orig, fmt.Errorf("failed to marshal pruned list: %v", err)
+	}
+
+	// Extract metadata
+	imdbID := "0"
+	title := ""
+	contentType := "movie"
+	if len(pruned) > 0 {
+		imdbID = pruned[0].ID
+		title = pruned[0].MetaInfo.Name
+		if pruned[0].ContentType == "series" {
+			contentType = "series"
+		}
+	}
+
+	if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
+		return 0, orig, fmt.Errorf("failed to persist pruned results: %v", err)
+	}
+
+	return len(pruned), orig, nil
+}
+
+// cacheRecordAdapter adapts appmodel.CachedStreamRecord to StreamRecordForSorting
+type cacheRecordAdapter struct{ r *appmodel.CachedStreamRecord }
+
+func (c *cacheRecordAdapter) GetTorrent() *prowlarr.Torrent       { return c.r.Torrent }
+func (c *cacheRecordAdapter) GetTitleInfo() *titleparser.MetaInfo { return c.r.TitleInfo }
+func (c *cacheRecordAdapter) GetContentType() string              { return c.r.ContentType }
+func (c *cacheRecordAdapter) GetMetaInfoIMDB() uint {
+	if c.r.MetaInfo == nil {
+		return 0
+	}
+	return c.r.MetaInfo.IMDBID
+}
+func (c *cacheRecordAdapter) GetRequestedSeason() int  { return c.r.Season }
+func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
+
+// Cache Maintenance Methods
+// Note: ALL cache entries are now kept forever (refresh-only strategy)
+// No automatic deletion of any cache types (torrent, metadata, trakt, episode_discovery)
 
 // StartCacheCleanup starts periodic cache maintenance service
 func (cs *CacheService) StartCacheCleanup() {
@@ -517,18 +955,22 @@ func (cs *CacheService) CleanupCaches() {
 		log.Info("Cache cleanup: File cache cleanup completed")
 	}
 
-    // Database cleanup disabled - keeping all cache entries forever (refresh-only strategy)
-    // All cache types (torrent, metadata, trakt) are now kept forever and only refreshed when needed
-    if cs.database != nil {
-        err = cs.database.Cleanup(30) // This now does nothing (all cleanup logic disabled)
-        if err != nil {
-            log.Errorf("Cache cleanup: Database cleanup error: %v", err)
-        } else {
-            log.Info("Cache cleanup: Database maintenance completed (keeping all cache forever)")
-        }
-    } else {
-        log.Warn("Cache cleanup: database unavailable, skipping maintenance")
-    }
+	// Database cleanup disabled - keeping all cache entries forever (refresh-only strategy)
+	// All cache types (torrent, metadata, trakt) are now kept forever and only refreshed when needed
+	if cs.database != nil {
+		err = cs.database.Cleanup(30) // This now does nothing (all cleanup logic disabled)
+		if err != nil {
+			log.Errorf("Cache cleanup: Database cleanup error: %v", err)
+		} else {
+			log.Info("Cache cleanup: Database maintenance completed (keeping all cache forever)")
+		}
+	} else {
+		log.Warn("Cache cleanup: database unavailable, skipping maintenance")
+	}
+
+	// Run cache optimization to prune torrent lists to top N per entry
+	// Use configured defaultPruneTopN when available (keeps "up to N" best torrents)
+	cs.OptimizeTorrentCache(cs.defaultPruneTopNOrDefault())
 
 	log.Info("Cache cleanup: Daily maintenance completed (keeping all cache forever, refresh-only strategy)")
 }
@@ -543,7 +985,7 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 		log.Errorf("Failed to get database stats: %v", err)
 		dbStats = make(map[string]interface{})
 	}
-	
+
 	// Get detailed metadata stats from metadata service
 	metadataStats := make(map[string]interface{})
 	if metadataService != nil {
@@ -554,16 +996,16 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 			metadataStats = make(map[string]interface{})
 		}
 	}
-	
+
 	// Get Trakt cache stats from SQLite
 	traktStats := make(map[string]interface{})
 	if traktCache != nil {
 		traktStats = traktCache.GetCacheStats()
 	}
-	
+
 	// Get file cache stats (still used for primary torrents)
 	fileCacheStats := cs.primaryCache.GetStats()
-	
+
 	// Calculate torrent cache specific stats
 	torrentStats := make(map[string]interface{})
 	if torrentEntries, ok := dbStats["torrent_cache_entries"].(int); ok {
@@ -571,7 +1013,7 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 		torrentStats["storage"] = "sqlite"
 		torrentStats["persistent"] = true
 	}
-	
+
 	// Enhanced database overview
 	enhancedDbStats := make(map[string]interface{})
 	for k, v := range dbStats {
@@ -580,16 +1022,16 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 	enhancedDbStats["storage_engine"] = "SQLite with WAL mode"
 	enhancedDbStats["cache_strategy"] = "Unified persistent database"
 	enhancedDbStats["retention_policy"] = "30 days rolling window"
-	
+
 	// System health indicators
 	systemHealth := make(map[string]interface{})
 	systemHealth["database_healthy"] = err == nil
 	systemHealth["cache_migration"] = "completed"
 	systemHealth["storage_type"] = "persistent"
-	
+
 	// Get real cache hit rates from tracking data
 	hitRates := cs.GetCacheHitRates()
-	
+
 	return &CacheStats{
 		DatabaseStats:      enhancedDbStats,
 		TorrentCacheStats:  torrentStats,
@@ -608,18 +1050,18 @@ func (cs *CacheService) generateIndexerSignature(indexers []*prowlarr.Indexer) s
 	if len(indexers) == 0 {
 		return "empty"
 	}
-	
+
 	// Create a signature based on indexer IDs, names, and enabled status
 	var parts []string
 	for _, indexer := range indexers {
 		part := fmt.Sprintf("%d:%s:%t", indexer.ID, indexer.Name, indexer.Enable)
 		parts = append(parts, part)
 	}
-	
+
 	// Sort to ensure consistent signature regardless of order
 	slices.Sort(parts)
 	combined := strings.Join(parts, "|")
-	
+
 	// Create SHA1 hash for compact signature
 	hasher := sha1.New()
 	hasher.Write([]byte(combined))
@@ -629,46 +1071,46 @@ func (cs *CacheService) generateIndexerSignature(indexers []*prowlarr.Indexer) s
 // WarmEpisodeDiscoveryCache warms the episode discovery cache for popular series
 func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 	log.Info("Cache warming: Starting episode discovery cache warming")
-	
-    // Get popular series from Trakt cache
-    if cs.traktService == nil || cs.database == nil || cs.episodeDiscoveryService == nil {
+
+	// Get popular series from Trakt cache
+	if cs.traktService == nil || cs.database == nil || cs.episodeDiscoveryService == nil {
 		log.Warn("Cache warming: Trakt service not available, skipping episode discovery warming")
 		return
 	}
-	
+
 	// Get a small set of popular shows for initial warming
 	popularShows, err := cs.traktService.traktCache.GetPopularShows(5) // Start with just 5 shows
 	if err != nil {
 		log.Warnf("Cache warming: Failed to get popular shows for episode discovery: %v", err)
 		return
 	}
-	
+
 	log.Infof("Cache warming: Warming episode discovery for %d popular shows", len(popularShows))
-	
+
 	for _, show := range popularShows {
 		// Discover episodes for the first 2 seasons of each popular show
 		for season := 1; season <= 2; season++ {
 			log.Debugf("Cache warming: Discovering episodes for %s Season %d", show.IDs.IMDB, season)
-			
+
 			// Trigger episode discovery
 			_, err := cs.episodeDiscoveryService.DiscoverEpisodes(show.IDs.IMDB, season)
 			if err != nil {
 				log.Warnf("Cache warming: Failed to discover episodes for %s S%d: %v", show.IDs.IMDB, season, err)
 				continue
 			}
-			
+
 			// Also trigger coverage analysis
 			_, err = cs.episodeCoverageService.AnalyzeCoverage(show.IDs.IMDB, season)
 			if err != nil {
 				log.Warnf("Cache warming: Failed to analyze coverage for %s S%d: %v", show.IDs.IMDB, season, err)
 			}
-			
+
 			// Convert discovered episodes to torrent cache entries
 			if err := cs.episodeDiscoveryService.convertEpisodesToTorrentCache(show.IDs.IMDB, season); err != nil {
 				log.Warnf("Cache warming: Failed to convert episodes to torrent cache for %s S%d: %v", show.IDs.IMDB, season, err)
 			}
 		}
 	}
-	
+
 	log.Info("Cache warming: Episode discovery cache warming completed")
 }

@@ -12,6 +12,8 @@ type UserData struct {
 	ExcludedQualities string `json:"excludedQualities"`
 	SearchTimeout     string `json:"searchTimeout"`
 	SortMethod        string `json:"sortMethod"`
+	PruneTopN         string `json:"pruneTopN"`
+	MinScore          string `json:"minScore"`
 }
 
 // Interface methods for torrent service compatibility
@@ -25,26 +27,30 @@ func (ud *UserData) GetMaxSize() string           { return ud.MaxSize }
 func (ud *UserData) GetMinSeeders() string        { return ud.MinSeeders }
 func (ud *UserData) GetExcludedQualities() string { return ud.ExcludedQualities }
 func (ud *UserData) GetSearchTimeout() string     { return ud.SearchTimeout }
+func (ud *UserData) GetPruneTopN() string         { return ud.PruneTopN }
+func (ud *UserData) GetMinScore() string          { return ud.MinScore }
 
 // NewUserDataWithDefaults creates UserData with sensible defaults
 func NewUserDataWithDefaults() *UserData {
 	return &UserData{
-		ProwlarrTags:      "",         // Empty = use all indexers
-		MinResolution:     "720",      // 720p minimum for good quality
-		MaxResolution:     "2160",     // 4K maximum
-		MinSize:           "0.5",      // 0.5GB minimum to avoid low quality
-		MaxSize:           "25",       // 25GB maximum to avoid oversized files
-		MinSeeders:        "10",        // 5 seeders minimum for reliability
+		ProwlarrTags:      "",                                                    // Empty = use all indexers
+		MinResolution:     "720",                                                 // 720p minimum for good quality
+		MaxResolution:     "2160",                                                // 4K maximum
+		MinSize:           "0.5",                                                 // 0.5GB minimum to avoid low quality
+		MaxSize:           "25",                                                  // 25GB maximum to avoid oversized files
+		MinSeeders:        "10",                                                  // 5 seeders minimum for reliability
 		ExcludedQualities: "cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr", // Exclude poor quality
-		SearchTimeout:     "60",       // 45 seconds for good balance
-		SortMethod:        "quality",  // Quality score method
+		SearchTimeout:     "60",                                                  // 45 seconds for good balance
+		SortMethod:        "quality",                                             // Quality score method
+		PruneTopN:         "5",
+		MinScore:          "30",
 	}
 }
 
 // ApplyDefaults fills in any missing values with defaults
 func (u *UserData) ApplyDefaults() {
 	defaults := NewUserDataWithDefaults()
-	
+
 	if u.ProwlarrTags == "" {
 		u.ProwlarrTags = defaults.ProwlarrTags
 	}
@@ -71,5 +77,11 @@ func (u *UserData) ApplyDefaults() {
 	}
 	if u.SortMethod == "" {
 		u.SortMethod = defaults.SortMethod
+	}
+	if u.PruneTopN == "" {
+		u.PruneTopN = defaults.PruneTopN
+	}
+	if u.MinScore == "" {
+		u.MinScore = defaults.MinScore
 	}
 }

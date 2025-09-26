@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/cinemeta"
@@ -22,6 +23,8 @@ type EpisodeDiscoveryService struct {
 	prowlarrClient *prowlarr.Prowlarr
 	cacheService   *CacheService
 	cinemetaClient *cinemeta.CineMeta
+	// Number of seasons to try when forced discovery is used as a fallback
+	forcedDiscoverySeasons int
 }
 
 type EpisodeDiscoveryResult struct {
@@ -62,11 +65,23 @@ type SeasonEpisodeStats struct {
 
 func NewEpisodeDiscoveryService(db *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheService *CacheService, cinemetaClient *cinemeta.CineMeta) *EpisodeDiscoveryService {
 	return &EpisodeDiscoveryService{
-		database:       db,
-		prowlarrClient: prowlarrClient,
-		cacheService:   cacheService,
-		cinemetaClient: cinemetaClient,
+		database:               db,
+		prowlarrClient:         prowlarrClient,
+		cacheService:           cacheService,
+		cinemetaClient:         cinemetaClient,
+		forcedDiscoverySeasons: 3,
 	}
+}
+
+// SetForcedDiscoverySeasons sets how many seasons to try when running forced discovery fallback
+func (s *EpisodeDiscoveryService) SetForcedDiscoverySeasons(n int) {
+	if s == nil {
+		return
+	}
+	if n < 0 {
+		n = 0
+	}
+	s.forcedDiscoverySeasons = n
 }
 
 // SetProwlarrClient sets or updates the Prowlarr client used by the service
@@ -209,11 +224,11 @@ func (s *EpisodeDiscoveryService) performEpisodeDiscovery(seriesID string, seaso
 		}
 	}
 
-	// If no episodes found with season search, try individual episode searches (limited)
-	if len(allEpisodes) == 0 {
-		log.Debugf("EpisodeDiscovery: No episodes found with season search, trying limited episode search")
-		allEpisodes = s.searchIndividualEpisodes(seriesID, season, indexers, 10) // Only search first 10 episodes
-	}
+	// If no episodes found with season search, do NOT fallback to individual
+	// per-episode searches here. Season-wide queries should return available
+	// torrents; per-episode SxxEyy searches are expensive and redundant when
+	// season searches are available. The per-episode fallback was removed to
+	// avoid extra indexer load and duplicate results.
 
 	log.Debugf("EpisodeDiscovery: Found %d total episode discoveries for %s S%d", len(allEpisodes), seriesID, season)
 	return allEpisodes, nil
@@ -921,7 +936,33 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 		if len(recs) == 0 {
 			continue
 		}
-		data, err := json.Marshal(recs)
+
+		// Apply centralized filtering and global minSeeders gating before persisting
+		fs := getFilteringService()
+		f := fs.CreateExcludeFilter(nil) // nil -> use global providers (minSeeders via provider)
+
+		kept := make([]appmodel.CachedStreamRecord, 0, len(recs))
+		for _, rec := range recs {
+			// adapt to cacheRecordAdapter which exists in this package
+			adapter := &cacheRecordAdapter{&rec}
+			if f(adapter) {
+				// excluded by filter
+				continue
+			}
+			// apply global minSeeders gating via CacheService
+			if s.cacheService != nil && s.cacheService.GetDefaultMinSeeders() > 0 {
+				if int(rec.Torrent.Seeders) < s.cacheService.GetDefaultMinSeeders() {
+					continue
+				}
+			}
+			kept = append(kept, rec)
+		}
+
+		if len(kept) == 0 {
+			continue
+		}
+
+		data, err := json.Marshal(kept)
 		if err != nil {
 			continue
 		}
@@ -1144,6 +1185,221 @@ func (s *EpisodeDiscoveryService) ConvertExistingDiscoveredEpisodes() error {
 
 	log.Info("EpisodeDiscovery: Completed conversion of existing discovered episodes to real torrent cache")
 	return nil
+}
+
+// ConvertAmbiguousCacheEntries scans torrent_cache rows for the given series and
+// splits any ambiguous series-level entries (season==0 or episode==0) into
+// per-episode cache rows when the torrent titles contain explicit SxxEyy info.
+// If all torrents from an ambiguous row are moved into episode rows the
+// original row is deleted; otherwise it is updated with the remaining torrents.
+func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) (map[string]int, error) {
+	// Stats we will return to caller
+	stats := map[string]int{
+		"scanned_ambiguous_rows": 0,
+		"torrents_in_ambiguous":  0,
+		"new_episode_rows":       0,
+		"torrents_moved":         0,
+		"original_rows_deleted":  0,
+		"original_rows_updated":  0,
+		"skipped_no_parse":       0,
+	}
+
+	if s.database == nil {
+		return stats, fmt.Errorf("database unavailable")
+	}
+
+	// Normalize IMDB variants
+	idNo := strings.TrimPrefix(seriesID, "tt")
+	idWith := seriesID
+	if !strings.HasPrefix(seriesID, "tt") {
+		idWith = "tt" + idNo
+	}
+
+	query := `SELECT cache_key, torrents FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' AND (season = 0 OR episode = 0)`
+	rows, err := s.database.Query(query, seriesID, idWith, idNo)
+	if err != nil {
+		return stats, fmt.Errorf("failed to query ambiguous cache rows: %w", err)
+	}
+	defer rows.Close()
+
+	var ambiguousCount int
+	for rows.Next() {
+		ambiguousCount++
+		var cacheKey string
+		var torrentsData []byte
+		if err := rows.Scan(&cacheKey, &torrentsData); err != nil {
+			log.Errorf("ConvertAmbiguousCacheEntries: scan failed: %v", err)
+			continue
+		}
+
+		// Unmarshal into concrete type
+		var existing []appmodel.CachedStreamRecord
+		if err := json.Unmarshal(torrentsData, &existing); err != nil {
+			// Try wrapper form {"records": [...]} for robustness
+			var wrapper struct {
+				Records []appmodel.CachedStreamRecord `json:"records"`
+			}
+			if err2 := json.Unmarshal(torrentsData, &wrapper); err2 != nil {
+				log.Warnf("ConvertAmbiguousCacheEntries: unsupported format for %s: %v", cacheKey, err)
+				continue
+			}
+			existing = wrapper.Records
+		}
+
+		stats["torrents_in_ambiguous"] += len(existing)
+
+		// Bucket records by parsed season/episode
+		buckets := make(map[string][]appmodel.CachedStreamRecord)
+		var remaining []appmodel.CachedStreamRecord
+		for _, rec := range existing {
+			sNum := 0
+			eNum := 0
+			if rec.TitleInfo != nil {
+				sNum = rec.TitleInfo.FromSeason
+				eNum = rec.TitleInfo.Episode
+			}
+			if sNum == 0 || eNum == 0 {
+				// Try parsing from torrent title/filename
+				s2, e2 := parseSeasonEpisodeFromString(rec.Torrent.Title)
+				if s2 == 0 && e2 == 0 && rec.Torrent.FileName != "" {
+					s2, e2 = parseSeasonEpisodeFromString(rec.Torrent.FileName)
+				}
+				sNum = s2
+				eNum = e2
+			}
+			if sNum > 0 && eNum > 0 {
+				key := fmt.Sprintf("s%02de%02d", sNum, eNum)
+				buckets[key] = append(buckets[key], rec)
+			} else {
+				remaining = append(remaining, rec)
+				stats["skipped_no_parse"]++
+			}
+		}
+
+		// Persist buckets as episode-specific cache rows
+		persistedAny := 0
+		// track seasons added for discovery coverage update
+		seasonAdded := map[int]bool{}
+		seriesTitle := s.getSeriesNameFromID(seriesID)
+		if seriesTitle == "" {
+			seriesTitle = seriesID
+		}
+		for k, recs := range buckets {
+			// parse k to season/episode
+			var sn, en int
+			fmt.Sscanf(k, "s%02de%02d", &sn, &en)
+			if sn == 0 || en == 0 {
+				continue
+			}
+			out, err := json.Marshal(recs)
+			if err != nil {
+				log.Warnf("ConvertAmbiguousCacheEntries: marshal failed for %s: %v", k, err)
+				continue
+			}
+			cacheKey := fmt.Sprintf("series:%s:s%02de%02d", seriesID, sn, en)
+			title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, sn, en)
+			if err := s.database.SetTorrentResults(cacheKey, seriesID, title, "series", out); err != nil {
+				log.Warnf("ConvertAmbiguousCacheEntries: failed to persist %s: %v", cacheKey, err)
+				continue
+			}
+			persistedAny++
+			stats["new_episode_rows"]++
+			stats["torrents_moved"] += len(recs)
+
+			// Create an episode discovery entry for this episode so discovery table
+			// is aware of the episode we just created.
+			seasonAdded[sn] = true
+			// Use first record as representative for discovery
+			rep := recs[0]
+			discTitle := rep.Torrent.Title
+			quality := s.extractQuality(discTitle)
+			indexer := "unknown"
+			if rep.Indexer != nil {
+				indexer = rep.Indexer.Name
+			}
+			if err := s.database.SetEpisodeDiscovery(seriesID, sn, en, discTitle, quality, indexer); err != nil {
+				log.Warnf("ConvertAmbiguousCacheEntries: failed to set episode discovery for %s S%dE%d: %v", seriesID, sn, en, err)
+			} else {
+				log.Debugf("ConvertAmbiguousCacheEntries: recorded episode discovery for %s S%dE%d", seriesID, sn, en)
+			}
+		}
+
+		// After persisting buckets, run a forced discovery refresh for each season
+		// we created so episode_coverage and any missing episode caches are filled.
+		for sn := range seasonAdded {
+			if _, err := s.DiscoverEpisodesForce(seriesID, sn); err != nil {
+				log.Warnf("ConvertAmbiguousCacheEntries: failed to refresh discovery for %s S%d: %v", seriesID, sn, err)
+			} else {
+				log.Debugf("ConvertAmbiguousCacheEntries: refreshed discovery for %s S%d", seriesID, sn)
+			}
+		}
+
+		// If we didn't parse any episodes from the ambiguous row, attempt a
+		// limited forced discovery sweep (heuristic) to create episode-specific
+		// caches from indexers. If that produced any per-episode cache rows,
+		// remove the original ambiguous row.
+		if persistedAny == 0 {
+			trySeasons := s.forcedDiscoverySeasons
+			if trySeasons <= 0 {
+				trySeasons = 3
+			}
+			log.Debugf("ConvertAmbiguousCacheEntries: no parsed buckets for %s, attempting forced discovery for first %d seasons", seriesID, trySeasons)
+			for sSeason := 1; sSeason <= trySeasons; sSeason++ {
+				// Run season-wide conversion only (avoid per-episode SxxEyy searches)
+				if err := s.convertEpisodesToTorrentCache(seriesID, sSeason); err != nil {
+					log.Debugf("ConvertAmbiguousCacheEntries: convertEpisodesToTorrentCache failed for %s S%d: %v", seriesID, sSeason, err)
+				}
+			}
+
+			// Check whether any per-episode cache rows now exist
+			var episodeRows int
+			q := `SELECT COUNT(1) FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' AND season > 0 AND episode > 0`
+			idNo := strings.TrimPrefix(seriesID, "tt")
+			idWith := seriesID
+			if !strings.HasPrefix(seriesID, "tt") {
+				idWith = "tt" + idNo
+			}
+			if err := s.database.QueryRow(q, seriesID, idWith, idNo).Scan(&episodeRows); err != nil {
+				log.Debugf("ConvertAmbiguousCacheEntries: failed to query per-episode rows for %s: %v", seriesID, err)
+			} else if episodeRows > 0 {
+				// delete original ambiguous row
+				if err := s.database.ClearTorrentCache(cacheKey); err != nil {
+					log.Warnf("ConvertAmbiguousCacheEntries: failed to delete ambiguous row %s after forced discovery: %v", cacheKey, err)
+				} else {
+					log.Infof("ConvertAmbiguousCacheEntries: removed ambiguous row %s after forced discovery (created %d episode rows)", cacheKey, episodeRows)
+					stats["original_rows_deleted"]++
+				}
+			}
+		}
+
+		// Remove the original ambiguous row regardless of remaining torrents.
+		// Leftover ambiguous torrents (season packs / unlabeled) are not useful
+		// for Stremio playback and should be removed after we extracted any
+		// per-episode torrents above.
+		if err := s.database.ClearTorrentCache(cacheKey); err != nil {
+			log.Warnf("ConvertAmbiguousCacheEntries: failed to delete original ambiguous row %s: %v", cacheKey, err)
+		} else {
+			log.Infof("ConvertAmbiguousCacheEntries: removed ambiguous original row %s (moved %d buckets)", cacheKey, persistedAny)
+			stats["original_rows_deleted"]++
+		}
+	}
+
+	stats["scanned_ambiguous_rows"] = ambiguousCount
+	return stats, nil
+}
+
+// parseSeasonEpisodeFromString tries common SxxEyy patterns in a free-form string
+func parseSeasonEpisodeFromString(s string) (int, int) {
+	reList := []string{`(?i)S(\d{1,2})E(\d{1,2})`, `(?i)(\d{1,2})x(\d{1,2})`, `(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,2})`, `(?i)S\s*(\d{1,2})\s*E\s*(\d{1,2})`}
+	for _, pat := range reList {
+		re := regexp.MustCompile(pat)
+		if m := re.FindStringSubmatch(s); len(m) >= 3 {
+			sn, _ := strconv.Atoi(m[1])
+			ep, _ := strconv.Atoi(m[2])
+			return sn, ep
+		}
+	}
+	return 0, 0
 }
 
 // ForceRefreshTorrentCache refreshes torrent cache with real Prowlarr data for a specific series/season

@@ -62,6 +62,9 @@ type Addon struct {
 	torrentService           *services.TorrentService           // Torrent search and processing service
 	cacheOptimizationService *services.CacheOptimizationService // Cache optimization service
 
+	// Cache request service for full pipeline caching (parse->filter->persist)
+	cacheRequestService *services.CacheRequestService
+
 	// Episode discovery and coverage services
 	episodeDiscoveryService *services.EpisodeDiscoveryService
 	episodeCoverageService  *services.EpisodeCoverageService
@@ -143,6 +146,9 @@ func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 	add.prowlarrAPIKey = apiKey
 	add.prowlarrTags = strings.TrimSpace(tags)
 	log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
+
+	// Propagate the new client to services that hold a reference
+	add.PropagateProwlarr()
 }
 
 // PropagateProwlarr propagates the current prowlarr client to services that
@@ -163,6 +169,9 @@ func (add *Addon) PropagateProwlarr() {
 	}
 	if add.cacheService != nil {
 		// Cache service warm routines accept a client param; keep for compatibility
+	}
+	if add.cacheRequestService != nil {
+		add.cacheRequestService.SetProwlarrClient(add.prowlarrClient)
 	}
 }
 
@@ -251,6 +260,22 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 	// Store as default user data (this could be used by services that need default search settings)
 	add.defaultUserData = defaults
 	log.Infof("Addon: Default search settings loaded from YAML config")
+}
+
+// RegisterFilteringGlobalProviders wires runtime providers for FilteringService.
+// This must be called after CacheService is created so FilteringService can
+// query runtime defaults (like minSeeders) without using environment variables.
+func (add *Addon) RegisterFilteringGlobalProviders() {
+	if add == nil {
+		return
+	}
+	// Provide CacheService default min seeders
+	services.SetGlobalMinSeedersProvider(func() int {
+		if add.cacheService == nil {
+			return 1
+		}
+		return add.cacheService.GetDefaultMinSeeders()
+	})
 }
 
 // Log level API expected by main.go
@@ -585,6 +610,23 @@ func (sr *streamRecord) GetTitleInfo() *titleparser.MetaInfo {
 	return sr.TitleInfo
 }
 
+// addonFilterAdapter adapts addon.streamRecord to services.FilterRecord
+type addonFilterAdapter struct {
+	r *streamRecord
+}
+
+func (a *addonFilterAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
+func (a *addonFilterAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
+func (a *addonFilterAdapter) GetContentType() string              { return string(a.r.ContentType) }
+func (a *addonFilterAdapter) GetMetaInfoIMDB() uint {
+	if a.r.MetaInfo == nil {
+		return 0
+	}
+	return a.r.MetaInfo.IMDBID
+}
+func (a *addonFilterAdapter) GetRequestedSeason() int  { return a.r.Season }
+func (a *addonFilterAdapter) GetRequestedEpisode() int { return a.r.Episode }
+
 // Cache adapter methods for proper type handling
 func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	// Get raw data from cache service
@@ -602,6 +644,48 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	var cached cachedStreamResults
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
+		// Try legacy format: an array of streamRecord (precaching wrote raw arrays)
+		var legacy []*streamRecord
+		if err2 := json.Unmarshal(data, &legacy); err2 == nil {
+			log.Infof("Retrieved %d cached stream records (legacy array format) for key: %s", len(legacy), cacheKey)
+
+			// Migrate legacy array format into new wrapper { records, timestamp }
+			wrapped := struct {
+				Records   []*streamRecord `json:"records"`
+				Timestamp int64           `json:"timestamp"`
+			}{
+				Records:   legacy,
+				Timestamp: time.Now().Unix(),
+			}
+			if out, err3 := json.Marshal(wrapped); err3 == nil {
+				// Derive metadata from first record if available
+				imdbID := "unknown"
+				title := "unknown"
+				contentType := "series"
+				if len(legacy) > 0 {
+					if legacy[0].MetaInfo != nil {
+						imdbID = fmt.Sprintf("%d", legacy[0].MetaInfo.IMDBID)
+						if legacy[0].MetaInfo.Name != "" {
+							title = legacy[0].MetaInfo.Name
+						}
+					}
+					if legacy[0].ContentType == ContentTypeMovie {
+						contentType = "movie"
+					}
+				}
+
+				if errSet := add.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); errSet != nil {
+					log.Warnf("Cache: Legacy migration write failed for key %s: %v", cacheKey, errSet)
+				} else {
+					log.Infof("Cache: Migrated legacy cached entry to wrapped format for key: %s", cacheKey)
+				}
+			} else {
+				log.Debugf("Cache: Failed to marshal migrated wrapper for key %s: %v", cacheKey, err3)
+			}
+
+			return legacy
+		}
+
 		log.Errorf("Failed to unmarshal cached stream records: %v", err)
 		return nil
 	}
@@ -633,17 +717,33 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 		if len(parts) >= 3 {
 			if season, err := strconv.Atoi(parts[1]); err == nil {
 				if episode, err := strconv.Atoi(parts[2]); err == nil {
-					// Try episode-specific cache key (format: precache_series_tt123456_s01e01)
+					// Try episode-specific cache keys. We support both legacy precache
+					// naming and the canonical persistent keys used by PersistResultsByEpisode.
 					imdbID := parts[0]
-					episodeCacheKey := fmt.Sprintf("precache_series_%s_s%02de%02d", imdbID, season, episode)
-
-					episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
-					if len(episodeRecords) > 0 {
-						log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
-						return episodeRecords
+					// Support both tt-prefixed and numeric-only IMDB IDs because
+					// persisted cache keys may use either form depending on
+					// where they were created. Try both variants when looking up
+					// episode-specific cache rows.
+					idNo := strings.TrimPrefix(imdbID, "tt")
+					idWith := imdbID
+					if !strings.HasPrefix(imdbID, "tt") {
+						idWith = "tt" + imdbID
 					}
 
-					log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
+					candidates := []string{
+						fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
+						fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
+						fmt.Sprintf("series:%s:s%02de%02d", idWith, season, episode),
+						fmt.Sprintf("series:%s:s%02de%02d", idNo, season, episode),
+					}
+					for _, episodeCacheKey := range candidates {
+						episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
+						if len(episodeRecords) > 0 {
+							log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
+							return episodeRecords
+						}
+						log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
+					}
 				}
 			}
 		}
@@ -653,6 +753,10 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 	return nil
 }
 
+// cacheStreamRecords marshals and persists raw stream records. It deliberately
+// avoids applying runtime filters: cached records represent the unfiltered
+// dataset and filtering is applied at request-time (or during explicit cache
+// requests where userData is provided).
 func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	// Don't cache empty or very small result sets to avoid caching failures
 	if len(records) == 0 {
@@ -693,6 +797,23 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	} else {
 		log.Infof("Cached %d stream records for key: %s", len(records), cacheKey)
 	}
+
+	// If this is a series search, also enqueue a full cache request that runs the
+	// full pipeline (parse -> filter -> group -> persist). This ensures series
+	// searches normalize and populate episode-specific cache rows automatically.
+	if contentType == "series" && add.cacheRequestService != nil {
+		// Fire-and-forget: ProcessCacheRequest runs asynchronously
+		go func() {
+			_, err := add.cacheRequestService.ProcessCacheRequest(services.CacheRequest{
+				IMDBID:      imdbID,
+				Title:       title,
+				ContentType: "series",
+			})
+			if err != nil {
+				log.Warnf("Cache: failed to enqueue full pipeline cache request for %s: %v", imdbID, err)
+			}
+		}()
+	}
 }
 
 func New(opts ...Option) *Addon {
@@ -729,6 +850,24 @@ func New(opts ...Option) *Addon {
 	// Initialize services after configuration is applied
 	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
+
+	// Cache request service for full caching pipeline (uses existing services)
+	addon.cacheRequestService = services.NewCacheRequestService(addon.database, addon.prowlarrClient, addon.cacheService, addon.torrentService)
+
+	// Ensure cacheRequestService has a valid Prowlarr client reference
+	if addon.cacheRequestService != nil && addon.prowlarrClient != nil {
+		addon.cacheRequestService.SetProwlarrClient(addon.prowlarrClient)
+	}
+
+	// Apply pruneTopN from YAML defaultUserData into CacheService
+	if addon.defaultUserData != nil && addon.cacheService != nil {
+		if v := addon.defaultUserData.PruneTopN; v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				addon.cacheService.SetDefaultPruneTopN(n)
+				log.Infof("CacheService: Set default pruneTopN=%d from YAML", n)
+			}
+		}
+	}
 
 	// Initialize episode discovery/coverage services and series service
 	addon.episodeDiscoveryService = services.NewEpisodeDiscoveryService(addon.database, addon.prowlarrClient, addon.cacheService, addon.cinemetaClient)
@@ -1033,6 +1172,50 @@ func (add *Addon) HandleManualCacheOptimization(c *fiber.Ctx) error {
 	})
 }
 
+// HandleApplyPruneAll triggers the unified prune (uses CacheService.OptimizeTorrentCache)
+// Runs the pruning in background and returns acceptance immediately.
+func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
+	if add.cacheService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "cache service unavailable"})
+	}
+
+	// Run in background to avoid blocking the HTTP response
+	go func() {
+		defer func() { _ = recover() }()
+		topN := add.cacheService.GetDefaultPruneTopN()
+		log.Infof("Admin: Starting full prune with topN=%d (background)", topN)
+		add.cacheService.OptimizeTorrentCache(topN)
+		log.Infof("Admin: Full prune completed (background)")
+	}()
+
+	return c.Status(202).JSON(fiber.Map{"status": "accepted", "message": "Full prune started"})
+}
+
+// HandleRepruneCacheKey triggers pruning for a single cache entry identified by cacheKey
+// Accepts JSON body { "cacheKey": "<key>" } or query param cacheKey
+func (add *Addon) HandleRepruneCacheKey(c *fiber.Ctx) error {
+	var body struct {
+		CacheKey string `json:"cacheKey"`
+	}
+	if err := c.BodyParser(&body); err != nil {
+		body.CacheKey = c.Query("cacheKey", body.CacheKey)
+	}
+	if body.CacheKey == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "cacheKey is required"})
+	}
+	if add.cacheService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "cache service unavailable"})
+	}
+
+	pruned, orig, err := add.cacheService.RepruneCacheKey(body.CacheKey)
+	if err != nil {
+		log.Warnf("Reprune failed for %s: %v", body.CacheKey, err)
+		return c.Status(500).JSON(fiber.Map{"status": "error", "error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"status": "ok", "cacheKey": body.CacheKey, "pruned": pruned, "original": orig})
+}
+
 // HandleGetDownloadTags returns the current download tag configuration
 func (add *Addon) HandleGetDownloadTags(c *fiber.Ctx) error {
 	enabled, tags, mode := add.transmissionService.GetDownloadConfig()
@@ -1302,10 +1485,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		records = unfilteredRecords
 	}
 
-	// Now apply filtering to the records using torrent service
+	// Now apply filtering to the records using centralized FilteringService
 	log.Infof("Pipeline: Applying filtering to %d unfiltered records", len(records))
 	filteredRecords := make([]*streamRecord, 0, len(records))
-	excludeFilter := add.torrentService.CreateExcludeTorrentsFilter(userData)
+	fs := services.NewFilteringService()
+	excludeFilter := fs.CreateExcludeFilter(userData)
 
 	// SeriesService already handles episode matching intelligently, so we don't need additional exact episode filtering
 	// The SeriesService can handle season packs, episode variations, and other edge cases better than a rigid filter
@@ -1317,50 +1501,66 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			continue
 		}
 
-		// Convert to torrent service format for filtering
-		torrentRecord := &services.StreamRecord{
-			ContentType: string(record.ContentType),
-			ID:          record.ID,
-			Season:      record.Season,
-			Episode:     record.Episode,
-			MetaInfo:    record.MetaInfo,
-			TitleInfo:   record.TitleInfo,
-			Torrent:     record.Torrent,
-			UserData:    userData, // Use current userData from request, not cached data
-		}
-
-		// Apply standard filtering (user preferences for resolution, size, seeders, etc.)
-		if !excludeFilter(torrentRecord) {
+		// Adapt to FilterRecord and apply standard filtering
+		adapter := &addonFilterAdapter{record}
+		if !excludeFilter(adapter) {
 			filteredRecords = append(filteredRecords, record)
 		}
 	}
 
 	log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
 
-	// For series, if no results found after filtering, return empty results
-	if len(filteredRecords) == 0 && contentType == "series" {
-		log.Infof("Pipeline: No results found for series after filtering - returning empty results")
-		return c.JSON(fiber.Map{
-			"streams": []StreamItem{},
-		})
-	}
-
-	// For movies or if we have filtered results, continue with normal processing
+	// If no records passed filters, fall back to best unfiltered results using the centralized service
 	if len(filteredRecords) == 0 && len(records) > 0 {
-		log.Infof("Pipeline: No results passed filters, returning top 5 from unfiltered results")
-
-		// Sort unfiltered results by quality and take top 5
-		sortedUnfiltered := utils.SortByQualityScore(records)
-		if len(sortedUnfiltered) > 5 {
-			filteredRecords = sortedUnfiltered[:5]
-		} else {
-			filteredRecords = sortedUnfiltered
+		// Build adapters slice
+		adapters := make([]services.FilterRecord, 0, len(records))
+		for _, r := range records {
+			adapters = append(adapters, &addonFilterAdapter{r})
 		}
 
+		fb := fs.FallbackTop(adapters, contentType, contentID, 5)
+		// Convert back to addon records
+		for _, fr := range fb {
+			if ada, ok := fr.(*addonFilterAdapter); ok {
+				filteredRecords = append(filteredRecords, ada.r)
+			}
+		}
 		log.Infof("Pipeline: Returning %d fallback results from unfiltered cache", len(filteredRecords))
 	}
 
-	records = filteredRecords
+	// For series requests enforce strict same-episode-only behavior:
+	// - If any filtered record explicitly matches the requested SxxEyy, return
+	//   only those (lower-quality variants of that same episode are allowed).
+	// - If none match the requested episode, return no results (no cross-episode fallback).
+	if contentType == "series" {
+		parts := strings.Split(contentID, ":")
+		if len(parts) >= 3 {
+			season, _ := strconv.Atoi(parts[1])
+			episode, _ := strconv.Atoi(parts[2])
+
+			sameEpisode := make([]*streamRecord, 0)
+			for _, r := range filteredRecords {
+				if r == nil || r.TitleInfo == nil {
+					continue
+				}
+				if r.TitleInfo.FromSeason == season && r.TitleInfo.Episode == episode {
+					sameEpisode = append(sameEpisode, r)
+				}
+			}
+
+			if len(sameEpisode) > 0 {
+				records = sameEpisode
+			} else {
+				// No same-episode torrents after filtering — do not return other episodes.
+				records = []*streamRecord{}
+			}
+		} else {
+			// No season/episode provided in contentID: keep filtered records
+			records = filteredRecords
+		}
+	} else {
+		records = filteredRecords
+	}
 
 	// Apply user-selected sorting method
 	sortMethod := userData.SortMethod
@@ -1509,8 +1709,13 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			r.Torrent.Subs,
 		)
 
-		// Add StreamX branding to the stream title
-		brandedTitle := fmt.Sprintf("StreamX • %s", enhancedTitle)
+		// Add StreamX branding to the stream title. For series include SxxEyy
+		var brandedTitle string
+		if contentType == "series" && behaviorHints.Season > 0 && behaviorHints.Episode > 0 {
+			brandedTitle = fmt.Sprintf("S%02dE%02d • StreamX • %s", behaviorHints.Season, behaviorHints.Episode, enhancedTitle)
+		} else {
+			brandedTitle = fmt.Sprintf("StreamX • %s", enhancedTitle)
+		}
 
 		streamItem = StreamItem{
 			Name:          displayName,
@@ -1523,6 +1728,26 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Created stream %d - %s [%s] %s",
 			i+1, r.TitleInfo.Title, utils.FormatResolution(r.TitleInfo.Resolution), utils.BytesConvert(uint64(r.Torrent.Size)))
 
+		// Log whether this returned stream is an exact SxxEyy match (helps debugging)
+		requestedSeason := 0
+		requestedEpisode := 0
+		if contentType == "series" {
+			parts := strings.Split(contentID, ":")
+			if len(parts) >= 3 {
+				if s, err := strconv.Atoi(parts[1]); err == nil {
+					requestedSeason = s
+				}
+				if e, err := strconv.Atoi(parts[2]); err == nil {
+					requestedEpisode = e
+				}
+			}
+		}
+		exactEpisode := false
+		if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 && behaviorHints.Season == requestedSeason && behaviorHints.Episode == requestedEpisode {
+			exactEpisode = true
+		}
+		log.Infof("Pipeline: Stream %d exact_episode=%v requested=S%02dE%02d actual=S%02dE%02d title=%s seeders=%v",
+			i+1, exactEpisode, requestedSeason, requestedEpisode, behaviorHints.Season, behaviorHints.Episode, r.TitleInfo.Title, r.Torrent.Seeders)
 		results = append(results, streamItem)
 
 		if len(results) == maxStreamsResult {

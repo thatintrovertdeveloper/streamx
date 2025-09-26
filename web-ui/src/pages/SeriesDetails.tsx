@@ -14,6 +14,7 @@ type Episode = {
   created_at: string
   season?: number
   episode?: number
+  seeders?: number
 }
 
 export default function SeriesDetails() {
@@ -82,9 +83,11 @@ export default function SeriesDetails() {
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead style={{ background: '#111827' }}>
                 <tr>
+                  <Th></Th>
                   <Th>Episode</Th>
                   <Th>Title</Th>
                   <Th>Torrents</Th>
+                  <Th>Seeders</Th>
                   <Th>Created</Th>
                   {/* actions at top; per-row menu removed */}
                 </tr>
@@ -116,11 +119,12 @@ export default function SeriesDetails() {
                         </span>
                       </Td>
                       <Td>{ep.torrent_count}</Td>
+                      <Td>{ep.seeders ?? 0}</Td>
                       <Td>{new Date(ep.created_at).toLocaleString()}</Td>
                     </tr>
                     {openRows[ep.cache_key] && (
                       <tr>
-                        <td colSpan={5} style={{ padding: 0 }}>
+                        <td colSpan={6} style={{ padding: 0 }}>
                           <TorrentsInline cacheKey={ep.cache_key} />
                         </td>
                       </tr>

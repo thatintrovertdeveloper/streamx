@@ -83,8 +83,12 @@ export default function Settings() {
       flat.minSize = d.search.minSize ?? ''
       flat.maxSize = d.search.maxSize ?? ''
       flat.minSeeders = d.search.minSeeders ?? ''
+      flat.minSeeders = d.search.minSeeders ?? ''
       flat.excludedQualities = d.search.excludedQualities ?? ''
       flat.searchTimeout = d.search.searchTimeout ?? ''
+      flat.pruneTopN = d.search.pruneTopN ?? ''
+      flat.minScore = d.search.minScore ?? ''
+      flat.forcedDiscoverySeasons = d.search.forcedDiscoverySeasons ?? ''
     }
     
     // Log level
@@ -153,6 +157,9 @@ export default function Settings() {
         excludedQualities: flat.excludedQualities || '',
         searchTimeout: flat.searchTimeout || ''
       }
+      if (flat.pruneTopN) nested.search.pruneTopN = flat.pruneTopN
+      if (flat.minScore) nested.search.minScore = flat.minScore
+      if (flat.forcedDiscoverySeasons) nested.search.forcedDiscoverySeasons = flat.forcedDiscoverySeasons
     }
     
     // Log level
@@ -284,6 +291,8 @@ export default function Settings() {
       ['maxSize','Max Size (GB)',0,10000],
       ['minSeeders','Min Seeders',0,100000],
       ['searchTimeout','Search Timeout (s)',1,600],
+      ['pruneTopN','Prune Top N',1,100],
+      ['minScore','Min Score',0,1000],
       ['SEED_RATIO_LIMIT','Seed Ratio Limit',0,100],
       ['SEED_IDLE_LIMIT_MINUTES','Seed Idle Limit (minutes)',0,525600],
       ['CLEANUP_INTERVAL_MINUTES','Cleanup Interval (minutes)',0,525600],
@@ -353,9 +362,17 @@ export default function Settings() {
             </Row>
             <Row label="Min Size (GB)"><Input value={form.minSize||''} onChange={e=>set('minSize', e.target.value)} placeholder="0.5"/></Row>
             <Row label="Max Size (GB)"><Input value={form.maxSize||''} onChange={e=>set('maxSize', e.target.value)} placeholder="25"/></Row>
-            <Row label="Min Seeders"><Input value={form.minSeeders||''} onChange={e=>set('minSeeders', e.target.value)} placeholder="10"/></Row>
+            <Row label="Min Seeders (global)"><div style={{display:'grid'}}>
+              <Input value={form.minSeeders||''} onChange={e=>set('minSeeders', e.target.value)} placeholder="10"/>
+              <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 6 }}>
+                Global-only: applies to pruning and request-time filtering. Per-entry overrides are ignored.
+              </div>
+            </div></Row>
             <Row label="Exclude Qualities (comma)"><Input value={form.excludedQualities||''} onChange={e=>set('excludedQualities', e.target.value)} placeholder="cam,camrip,..."/></Row>
             <Row label="Search Timeout (s)"><Input value={form.searchTimeout||''} onChange={e=>set('searchTimeout', e.target.value)} placeholder="60"/></Row>
+            <Row label="Prune Top N"><Input value={form.pruneTopN||'5'} onChange={e=>set('pruneTopN', e.target.value)} placeholder="5"/></Row>
+            <Row label="Min Score"><Input value={form.minScore||'30'} onChange={e=>set('minScore', e.target.value)} placeholder="30"/></Row>
+            <Row label="Forced discovery seasons"><Input value={form.forcedDiscoverySeasons||'3'} onChange={e=>set('forcedDiscoverySeasons', e.target.value)} placeholder="3"/></Row>
           </Section>
 
           <Section title="SSL">
