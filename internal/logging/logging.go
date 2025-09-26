@@ -3,7 +3,10 @@ package log
 import (
 	"fmt"
 	"io"
+	stdlog "log"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	fiblog "github.com/gofiber/fiber/v2/log"
@@ -22,27 +25,34 @@ const (
 
 // SetLevel sets the underlying fiber log level
 func SetLevel(l Level) {
+	// Set both fiber logger level and our local threshold
 	fiblog.SetLevel(l)
+	minLevel = l
 }
 
 // SetLevelFromString sets the underlying fiber log level from a string like "debug"/"info"/"warn".
 func SetLevelFromString(level string) {
+	// Use SetLevel to ensure both fiber and our threshold are updated
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug", "0":
-		fiblog.SetLevel(fiblog.LevelDebug)
+		SetLevel(LevelDebug)
 	case "info", "1":
-		fiblog.SetLevel(fiblog.LevelInfo)
+		SetLevel(LevelInfo)
 	case "warn", "warning", "2":
-		fiblog.SetLevel(fiblog.LevelWarn)
+		SetLevel(LevelWarn)
 	case "error", "3":
-		fiblog.SetLevel(fiblog.LevelError)
+		SetLevel(LevelError)
 	case "fatal", "4":
-		fiblog.SetLevel(fiblog.LevelFatal)
+		SetLevel(LevelFatal)
 	default:
 		// default to info
-		fiblog.SetLevel(fiblog.LevelInfo)
+		SetLevel(LevelInfo)
 	}
 }
+
+// minLevel is the minimum log level that will be emitted by this package.
+// Messages with a level lower than minLevel are suppressed.
+var minLevel Level = LevelInfo
 
 // SetOutput forwards output destination when needed
 func SetOutput(w io.Writer) {
@@ -64,12 +74,51 @@ func fmtMsg(format string, args ...interface{}) string {
 	return strings.TrimSpace(fmt.Sprintf(format, args...))
 }
 
+// ANSI color codes for terminal output
+const (
+	colorReset  = "\x1b[0m"
+	colorRed    = "\x1b[31m"
+	colorGreen  = "\x1b[32m"
+	colorYellow = "\x1b[33m"
+	colorCyan   = "\x1b[36m"
+)
+
+func colorForLevel(level string) string {
+	switch strings.ToLower(level) {
+	case "debug":
+		return colorCyan
+	case "warn", "warning":
+		return colorYellow
+	case "error", "fatal":
+		return colorRed
+	default:
+		return colorGreen
+	}
+}
+
+func init() {
+	// Force standard logger to use date + time (seconds precision) and short file
+	// This ensures container logs show timestamps up to seconds (no microseconds)
+	stdlog.SetFlags(stdlog.Ldate | stdlog.Ltime | stdlog.Lshortfile)
+}
+
+// derive a short source tag from the original caller file name (without extension)
+func sourceTag() string {
+	// skip 2 frames: this function + logging wrapper -> caller is the original caller
+	_, file, _, ok := runtime.Caller(2)
+	if !ok || file == "" {
+		return "unknown"
+	}
+	base := filepath.Base(file)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
 func Infof(format string, args ...interface{}) {
 	msg := fmtMsg(format, args...)
 	if msg == "" {
 		return
 	}
-	fiblog.Infof("%s", msg)
+	stdlog.Printf("%s %s %s", colorForLevel("info")+"[INFO]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Warnf(format string, args ...interface{}) {
@@ -77,15 +126,19 @@ func Warnf(format string, args ...interface{}) {
 	if msg == "" {
 		return
 	}
-	fiblog.Warnf("%s", msg)
+	stdlog.Printf("%s %s %s", colorForLevel("warn")+"[WARN]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Debugf(format string, args ...interface{}) {
+	// Respect configured minimum level: skip debug messages unless explicitly enabled
+	if minLevel > LevelDebug {
+		return
+	}
 	msg := fmtMsg(format, args...)
 	if msg == "" {
 		return
 	}
-	fiblog.Debugf("%s", msg)
+	stdlog.Printf("%s %s %s", colorForLevel("debug")+"[DEBUG]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Errorf(format string, args ...interface{}) {
@@ -93,7 +146,7 @@ func Errorf(format string, args ...interface{}) {
 	if msg == "" {
 		return
 	}
-	fiblog.Errorf("%s", msg)
+	stdlog.Printf("%s %s %s", colorForLevel("error")+"[ERROR]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Fatalf(format string, args ...interface{}) {
@@ -101,7 +154,7 @@ func Fatalf(format string, args ...interface{}) {
 	if msg == "" {
 		return
 	}
-	fiblog.Fatalf("%s", msg)
+	stdlog.Fatalf("%s %s %s", colorForLevel("fatal")+"[FATAL]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Info(args ...interface{}) {
@@ -109,7 +162,7 @@ func Info(args ...interface{}) {
 	if msg == "" {
 		return
 	}
-	fiblog.Info(msg)
+	stdlog.Printf("%s %s %s", colorForLevel("info")+"[INFO]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Warn(args ...interface{}) {
@@ -117,15 +170,19 @@ func Warn(args ...interface{}) {
 	if msg == "" {
 		return
 	}
-	fiblog.Warn(msg)
+	stdlog.Printf("%s %s %s", colorForLevel("warn")+"[WARN]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Debug(args ...interface{}) {
+	// Respect configured minimum level: skip debug messages unless explicitly enabled
+	if minLevel > LevelDebug {
+		return
+	}
 	msg := strings.TrimSpace(fmt.Sprint(args...))
 	if msg == "" {
 		return
 	}
-	fiblog.Debug(msg)
+	stdlog.Printf("%s %s %s", colorForLevel("debug")+"[DEBUG]"+colorReset, "["+sourceTag()+"]", msg)
 }
 
 func Error(args ...interface{}) {
@@ -133,5 +190,5 @@ func Error(args ...interface{}) {
 	if msg == "" {
 		return
 	}
-	fiblog.Error(msg)
+	stdlog.Printf("%s %s %s", colorForLevel("error")+"[ERROR]"+colorReset, "["+sourceTag()+"]", msg)
 }

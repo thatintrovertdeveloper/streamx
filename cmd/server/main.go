@@ -749,12 +749,15 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 					}
 				},
 			},
-			Format:        "${time} | ${status} | ${latency} | ${ip} | ${method} | ${maskedPath} | ${error}\n",
-			TimeFormat:    "15:04:05",
-			TimeZone:      "Local",
-			TimeInterval:  500 * time.Millisecond,
-			Output:        os.Stdout,
-			DisableColors: false,
+			// Minimal format: omit time/level so central logger controls the level token
+			Format: "${status} | ${latency} | ${ip} | ${method} | ${maskedPath} | ${error}\n",
+			// Keep time formatting options but not included in output
+			TimeFormat:   "15:04:05",
+			TimeZone:     "Local",
+			TimeInterval: 500 * time.Millisecond,
+			Output:       os.Stdout,
+			// Disable fiber's own colors so our central logger handles colorization
+			DisableColors: true,
 		}))
 	}
 
@@ -812,12 +815,14 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 					}
 				},
 			},
-			Format:        "${time} | ${status} | ${latency} | ${ip} | ${method} | ${maskedPath} | ${error} [HTTPS]\n",
-			TimeFormat:    "15:04:05",
-			TimeZone:      "Local",
-			TimeInterval:  500 * time.Millisecond,
-			Output:        os.Stdout,
-			DisableColors: false,
+			// Minimal format for HTTPS: omit time/level so central logger controls the level token
+			Format:       "${status} | ${latency} | ${ip} | ${method} | ${maskedPath} | ${error} [HTTPS]\n",
+			TimeFormat:   "15:04:05",
+			TimeZone:     "Local",
+			TimeInterval: 500 * time.Millisecond,
+			Output:       os.Stdout,
+			// Disable fiber's own colors to avoid double-coloring
+			DisableColors: true,
 		}))
 	}
 
