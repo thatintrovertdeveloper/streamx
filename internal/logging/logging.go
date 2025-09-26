@@ -99,7 +99,9 @@ func colorForLevel(level string) string {
 func init() {
 	// Force standard logger to use date + time (seconds precision) and short file
 	// This ensures container logs show timestamps up to seconds (no microseconds)
-	stdlog.SetFlags(stdlog.Ldate | stdlog.Ltime | stdlog.Lshortfile)
+	// Do not include file:line in the std log prefix; we show the service name
+	// via our own formatted message (sourceTag) instead.
+	stdlog.SetFlags(stdlog.Ldate | stdlog.Ltime)
 }
 
 // derive a short source tag from the original caller file name (without extension)
