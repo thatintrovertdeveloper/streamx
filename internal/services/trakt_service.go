@@ -3,7 +3,6 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +31,7 @@ type TraktService struct {
 	cinemetaClient           *cinemeta.CineMeta
 	backgroundOnce           sync.Once
 	backgroundStopFn         func()
+	defaultProwlarrTags      []int
 }
 
 type TraktSearchItem struct {
@@ -325,6 +325,7 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		cacheOptimizationService: cacheOptimizationService,
 		seriesService:            NewSeriesService(), // Will be updated with episode discovery services
 		cinemetaClient:           cinemetaClient,
+		defaultProwlarrTags:      []int{},
 	}
 }
 
@@ -340,6 +341,22 @@ func (ts *TraktService) SetTraktCache(cache *database.TraktCache) {
 		return
 	}
 	ts.traktCache = cache
+}
+
+func (ts *TraktService) SetDefaultProwlarrTags(tags []int) {
+	if ts == nil {
+		return
+	}
+	ts.defaultProwlarrTags = tags
+}
+
+func (ts *TraktService) resolveProwlarrTags() []int {
+	if len(ts.defaultProwlarrTags) > 0 {
+		return append([]int(nil), ts.defaultProwlarrTags...)
+	}
+
+	log.Debugf("Trakt Service: No default Prowlarr tags configured")
+	return []int{}
 }
 
 func (ts *TraktService) StopBackgroundTasks() {
@@ -708,39 +725,7 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 
 	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
 
-	// Get environment tags for pre-caching
-	prowlarrTags := os.Getenv("PROWLARR_TAGS")
-	if prowlarrTags == "" {
-		log.Debugf("Trakt Service: No PROWLARR_TAGS environment variable set")
-	}
-
-	// Parse user tags for Prowlarr search
-	var requestedTags []int
-	if prowlarrTags != "" {
-		tagStrings := strings.Split(prowlarrTags, ",")
-		for _, tagStr := range tagStrings {
-			tagStr = strings.TrimSpace(tagStr)
-			if tagStr == "" {
-				continue
-			}
-
-			// Try to parse as number first
-			if tagID, err := strconv.Atoi(tagStr); err == nil {
-				requestedTags = append(requestedTags, tagID)
-			} else {
-				// Resolve tag name to ID
-				allTags, err := ts.prowlarrClient.GetAllTags()
-				if err == nil {
-					for _, tag := range allTags {
-						if strings.EqualFold(tag.Label, tagStr) {
-							requestedTags = append(requestedTags, tag.ID)
-							break
-						}
-					}
-				}
-			}
-		}
-	}
+	requestedTags := ts.resolveProwlarrTags()
 
 	// Search for torrents using Prowlarr
 	torrents, err := ts.prowlarrClient.SearchMoviesByTags(title, requestedTags)
@@ -812,39 +797,7 @@ func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
 
 	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
 
-	// Get environment tags for pre-caching
-	prowlarrTags := os.Getenv("PROWLARR_TAGS")
-	if prowlarrTags == "" {
-		log.Debugf("Trakt Service: No PROWLARR_TAGS environment variable set")
-	}
-
-	// Parse user tags for Prowlarr search
-	var requestedTags []int
-	if prowlarrTags != "" {
-		tagStrings := strings.Split(prowlarrTags, ",")
-		for _, tagStr := range tagStrings {
-			tagStr = strings.TrimSpace(tagStr)
-			if tagStr == "" {
-				continue
-			}
-
-			// Try to parse as number first
-			if tagID, err := strconv.Atoi(tagStr); err == nil {
-				requestedTags = append(requestedTags, tagID)
-			} else {
-				// Resolve tag name to ID
-				allTags, err := ts.prowlarrClient.GetAllTags()
-				if err == nil {
-					for _, tag := range allTags {
-						if strings.EqualFold(tag.Label, tagStr) {
-							requestedTags = append(requestedTags, tag.ID)
-							break
-						}
-					}
-				}
-			}
-		}
-	}
+	requestedTags := ts.resolveProwlarrTags()
 
 	// Search for show torrents using Prowlarr
 	torrents, err := ts.prowlarrClient.SearchSeriesByTags(title, requestedTags)
@@ -1213,39 +1166,7 @@ func (ts *TraktService) preCacheShowSeasonEpisodes(imdbID, title string, season 
 
 	log.Infof("Trakt Service: Pre-caching episode-specific torrents for %s Season %d (%s)", title, season, imdbID)
 
-	// Get environment tags for pre-caching
-	prowlarrTags := os.Getenv("PROWLARR_TAGS")
-	if prowlarrTags == "" {
-		log.Debugf("Trakt Service: No PROWLARR_TAGS environment variable set")
-	}
-
-	// Parse user tags for Prowlarr search
-	var requestedTags []int
-	if prowlarrTags != "" {
-		tagStrings := strings.Split(prowlarrTags, ",")
-		for _, tagStr := range tagStrings {
-			tagStr = strings.TrimSpace(tagStr)
-			if tagStr == "" {
-				continue
-			}
-
-			// Try to parse as number first
-			if tagID, err := strconv.Atoi(tagStr); err == nil {
-				requestedTags = append(requestedTags, tagID)
-			} else {
-				// Resolve tag name to ID
-				allTags, err := ts.prowlarrClient.GetAllTags()
-				if err == nil {
-					for _, tag := range allTags {
-						if strings.EqualFold(tag.Label, tagStr) {
-							requestedTags = append(requestedTags, tag.ID)
-							break
-						}
-					}
-				}
-			}
-		}
-	}
+	requestedTags := ts.resolveProwlarrTags()
 
 	// Search for season-specific torrents using Prowlarr
 	torrents := ts.searchSeasonTorrents(imdbID, title, season, requestedTags)

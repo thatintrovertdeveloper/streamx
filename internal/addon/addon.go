@@ -1950,3 +1950,5 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 // Cache warming methods
 
 // startCacheCleanup starts periodic cache cleanup service
+
+func (add *Addon) GetSeriesService() *services.SeriesService { return add.seriesService }

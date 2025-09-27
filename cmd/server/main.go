@@ -712,6 +712,30 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		}
 		transmissionService.UpdateDownloadConfig(enabled, tags, mode)
 		log.Infof("Applied Downloads configuration from YAML")
+
+		if torrentSvc := add.GetTorrentService(); torrentSvc != nil {
+			if v, ok := downloads["autoDeleteCompleted"].(bool); ok {
+				torrentSvc.SetAutoDelete(v)
+			}
+			if v, ok := downloads["cleanupIntervalMinutes"].(string); ok && v != "" {
+				if mins, err := strconv.Atoi(v); err == nil && mins > 0 {
+					torrentSvc.SetCleanupInterval(time.Duration(mins) * time.Minute)
+				}
+			}
+		}
+		if v, ok := downloads["seriesDebug"].(bool); ok {
+			if seriesSvc := add.GetSeriesService(); seriesSvc != nil {
+				seriesSvc.SetVerboseDebug(v)
+			}
+		}
+		if traktSvc := add.GetTraktService(); traktSvc != nil {
+			if tagsValue, ok := downloads["tags"].(string); ok && tagsValue != "" {
+				ids := resolveProwlarrTagIDs(tagsValue, add.GetProwlarrClient())
+				if len(ids) > 0 {
+					traktSvc.SetDefaultProwlarrTags(ids)
+				}
+			}
+		}
 	}
 
 	// Apply Search configuration
@@ -1495,4 +1519,43 @@ func certsDebugHandler(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"status": "success", "data": info})
+}
+
+func resolveProwlarrTagIDs(tagString string, client *prowlarr.Prowlarr) []int {
+	if client == nil {
+		return []int{}
+	}
+	var ids []int
+	parts := strings.Split(tagString, ",")
+	for _, raw := range parts {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		if tagID, err := strconv.Atoi(value); err == nil {
+			ids = append(ids, tagID)
+			continue
+		}
+	}
+	if len(ids) > 0 {
+		return ids
+	}
+	tags, err := client.GetAllTags()
+	if err != nil {
+		log.Warnf("Failed to resolve Prowlarr tags from YAML: %v", err)
+		return []int{}
+	}
+	for _, raw := range parts {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		for _, tag := range tags {
+			if strings.EqualFold(tag.Label, value) {
+				ids = append(ids, tag.ID)
+				break
+			}
+		}
+	}
+	return ids
 }

@@ -18,12 +18,14 @@ type SeriesService struct {
 	diffThreshold    int
 	episodeDiscovery *EpisodeDiscoveryService
 	coverageService  *EpisodeCoverageService
+	verboseDebug     bool
 }
 
 // NewSeriesService creates a new SeriesService with sane defaults
 func NewSeriesService() *SeriesService {
 	return &SeriesService{
 		diffThreshold: 6,
+		verboseDebug:  false,
 	}
 }
 
@@ -33,6 +35,7 @@ func NewSeriesServiceWithDiscovery(episodeDiscovery *EpisodeDiscoveryService, co
 		diffThreshold:    6,
 		episodeDiscovery: episodeDiscovery,
 		coverageService:  coverageService,
+		verboseDebug:     false,
 	}
 }
 
@@ -111,10 +114,7 @@ func tokenMatch(metaName, title string) bool {
 // It expects r.TitleInfo and r.MetaInfo to be populated.
 func (s *SeriesService) MatchesRequest(r *StreamRecord) (bool, string) {
 	// Verbose debug controlled by env var STREAMX_SERIES_DEBUG
-	verbose := false
-	if v := strings.ToLower(strings.TrimSpace(getenv("STREAMX_SERIES_DEBUG"))); v == "1" || v == "true" || v == "yes" {
-		verbose = true
-	}
+	verbose := s.verboseDebug
 	if r.ContentType != "series" {
 		return true, "not a series"
 	}
@@ -349,6 +349,24 @@ func (s *SeriesService) GetCoverageRecommendations(seriesID string, season int) 
 	}
 
 	return s.coverageService.GetCoverageRecommendations(seriesID, season)
+}
+
+// SetVerboseDebug sets the verbose debug flag for the SeriesService.
+func (s *SeriesService) SetVerboseDebug(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.verboseDebug = enabled
+}
+
+func (s *SeriesService) SetVerboseDebugFromString(val string) {
+	if s == nil {
+		return
+	}
+	s.verboseDebug = false
+	if v := strings.ToLower(strings.TrimSpace(val)); v == "1" || v == "true" || v == "yes" {
+		s.verboseDebug = true
+	}
 }
 
 // Episode Discovery Types

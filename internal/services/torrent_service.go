@@ -1056,6 +1056,50 @@ func (ts *TorrentService) getIndexerTagLabels(record *StreamRecord) []string {
 	}
 	indexer := record.Indexer
 	if indexer == nil || len(indexer.Tags) == 0 {
+		indexerID := 0
+		if indexer != nil {
+			indexerID = indexer.ID
+		} else if record.Torrent != nil {
+			indexerID = record.Torrent.IndexerId
+		}
+		if indexerID != 0 {
+			if ts.cacheService != nil {
+				if cached := ts.cacheService.GetCachedIndexers(); len(cached) > 0 {
+					for _, idx := range cached {
+						if idx != nil && idx.ID == indexerID && len(idx.Tags) > 0 {
+							indexer = idx
+							record.Indexer = idx
+							break
+						}
+					}
+				}
+			}
+			if indexer == nil || len(indexer.Tags) == 0 {
+				client := record.Prowlarr
+				if client == nil {
+					client = ts.prowlarrClient
+				}
+				if client != nil {
+					liveIndexers, err := client.GetAllIndexers()
+					if err != nil {
+						log.Warnf("Failed to refresh indexer info for tag labels: %v", err)
+					} else {
+						if ts.cacheService != nil {
+							ts.cacheService.CacheIndexers(liveIndexers)
+						}
+						for _, idx := range liveIndexers {
+							if idx != nil && idx.ID == indexerID {
+								indexer = idx
+								record.Indexer = idx
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if indexer == nil || len(indexer.Tags) == 0 {
 		return []string{}
 	}
 
@@ -1075,6 +1119,9 @@ func (ts *TorrentService) getIndexerTagLabels(record *StreamRecord) []string {
 	if err != nil {
 		log.Warnf("Failed to get tags for filtering: %v", err)
 		return []string{}
+	}
+	if ts.cacheService != nil {
+		ts.cacheService.CacheTags(allTags)
 	}
 
 	// Convert tag IDs to labels
@@ -1146,7 +1193,7 @@ func (ts *TorrentService) cleanupCompletedTorrents() {
 	// Get list of all torrents using the service
 	torrents, err := ts.transmissionService.GetTorrents()
 	if err != nil {
-		log.Errorf("Failed to get torrents from Transmission service: %v", err)
+		log.Warnf("Failed to get torrents from Transmission service: %v", err)
 		return
 	}
 

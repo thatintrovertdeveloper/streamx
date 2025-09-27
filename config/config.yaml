@@ -1,13 +1,14 @@
 downloads:
     autoDeleteCompleted: true
     cleanupIntervalMinutes: "10"
-    enabled: true
+    enabled: false
     mode: whitelist
+    seriesDebug: false
     tags: private
-logLevel: debug
+logLevel: info
 prowlarr:
     apiKey: 6e407275cb874407a8b3f3c9fe81792e
-    tags: private
+    tags: ""
     url: http://prowlarr:9696
 search:
     excludedQualities: cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr
