@@ -245,8 +245,16 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 				// Need to resolve name to ID - fetch tags only when needed
 				allTags := ts.cacheService.GetCachedTags()
 				if allTags == nil {
-					log.Warnf("Pipeline: Failed to load tags for name resolution: %v", err)
-					continue
+					log.Debugf("Pipeline: Tag cache miss, fetching tags from Prowlarr for name resolution")
+					fetchedTags, fetchErr := r.Prowlarr.GetAllTags()
+					if fetchErr != nil {
+						log.Warnf("Pipeline: Failed to load tags from Prowlarr: %v", fetchErr)
+						continue
+					}
+					allTags = fetchedTags
+					if ts.cacheService != nil {
+						ts.cacheService.CacheTags(allTags)
+					}
 				}
 
 				// Find tag by name
@@ -292,6 +300,48 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 
 	log.Debugf("Pipeline: Found %d torrents from Prowlarr", len(torrents))
 
+	indexersByID := make(map[int]*prowlarr.Indexer)
+	if ts.cacheService != nil {
+		if cached := ts.cacheService.GetCachedIndexers(); len(cached) > 0 {
+			for _, idx := range cached {
+				if idx != nil {
+					indexersByID[idx.ID] = idx
+				}
+			}
+		}
+	}
+	var attemptedLiveIndexerFetch bool
+	resolveIndexer := func(indexerID int) *prowlarr.Indexer {
+		if indexerID <= 0 {
+			return nil
+		}
+		if idx, ok := indexersByID[indexerID]; ok {
+			if len(idx.Tags) > 0 || attemptedLiveIndexerFetch {
+				return idx
+			}
+		}
+		if !attemptedLiveIndexerFetch && r != nil && r.Prowlarr != nil {
+			attemptedLiveIndexerFetch = true
+			liveIndexers, fetchErr := r.Prowlarr.GetAllIndexers()
+			if fetchErr != nil {
+				log.Warnf("Pipeline: Failed to refresh indexers for tag search: %v", fetchErr)
+				return nil
+			}
+			for _, idx := range liveIndexers {
+				if idx != nil {
+					indexersByID[idx.ID] = idx
+				}
+			}
+			if ts.cacheService != nil {
+				ts.cacheService.CacheIndexers(liveIndexers)
+			}
+			if idx, ok := indexersByID[indexerID]; ok {
+				return idx
+			}
+		}
+		return nil
+	}
+
 	// Convert torrents to stream records
 	var records []*StreamRecord
 	for _, torrent := range torrents {
@@ -307,6 +357,35 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 			SearchBySeason: r.SearchBySeason,
 			Prowlarr:       r.Prowlarr,
 			UserData:       r.UserData,
+		}
+		matchedIndexer := resolveIndexer(torrent.IndexerId)
+		if matchedIndexer != nil {
+			if len(requestedTags) > 0 {
+				hasMatch := false
+				for _, idxTag := range matchedIndexer.Tags {
+					for _, reqTag := range requestedTags {
+						if idxTag == reqTag {
+							hasMatch = true
+							break
+						}
+					}
+					if hasMatch {
+						break
+					}
+				}
+				if !hasMatch {
+					log.Debugf("Pipeline: Skipping torrent %s - indexer %s lacks required tags %v", torrent.Title, matchedIndexer.Name, requestedTags)
+					continue
+				}
+			}
+			newRecord.Indexer = matchedIndexer
+		} else {
+			log.Debugf("Pipeline: Unable to resolve indexer for torrent %s (indexerId=%d)", torrent.Title, torrent.IndexerId)
+			if len(requestedTags) > 0 {
+				// Without indexer metadata we cannot satisfy the tag filter, so skip
+				log.Debugf("Pipeline: Skipping torrent %s due to missing indexer metadata for requested tags", torrent.Title)
+				continue
+			}
 		}
 		records = append(records, newRecord)
 	}
@@ -945,7 +1024,7 @@ func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	log.Infof("Downloading torrent: %s", record.Torrent.Title)
 
 	// Get indexer tags as labels
-	indexerTags := ts.getIndexerTagLabels(record.Indexer)
+	indexerTags := ts.getIndexerTagLabels(record)
 
 	// Use the Transmission service with tag filtering
 	err := ts.transmissionService.SendTorrentWithTags(magnetURL, record.Torrent.Title, indexerTags)
@@ -971,13 +1050,28 @@ func (ts *TorrentService) DownloadBestTorrentWithMagnet(magnetURL, name string) 
 }
 
 // getIndexerTagLabels converts indexer tag IDs to tag labels
-func (ts *TorrentService) getIndexerTagLabels(indexer *prowlarr.Indexer) []string {
+func (ts *TorrentService) getIndexerTagLabels(record *StreamRecord) []string {
+	if record == nil {
+		return []string{}
+	}
+	indexer := record.Indexer
 	if indexer == nil || len(indexer.Tags) == 0 {
 		return []string{}
 	}
 
-	// Get all tags from Prowlarr
-	allTags, err := ts.prowlarrClient.GetAllTags()
+	var tagSource *prowlarr.Prowlarr
+	if record.Prowlarr != nil {
+		tagSource = record.Prowlarr
+	} else {
+		tagSource = ts.prowlarrClient
+	}
+
+	if tagSource == nil {
+		log.Warnf("Failed to get tags for filtering: no prowlarr client available")
+		return []string{}
+	}
+
+	allTags, err := tagSource.GetAllTags()
 	if err != nil {
 		log.Warnf("Failed to get tags for filtering: %v", err)
 		return []string{}

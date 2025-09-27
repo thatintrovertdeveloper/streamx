@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"time"
 
+	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/trakt"
-    "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
-	defaultLimit = 50          // Default number of items to fetch
+	defaultLimit     = 50             // Default number of items to fetch
 	refreshThreshold = 48 * time.Hour // Only refresh if cache is older than 48 hours (never delete cache entries)
 	// Cache Strategy: Keep data forever, only refresh when needed (browser cache style)
 )
@@ -19,7 +19,7 @@ const (
 type TraktCache struct {
 	client       *trakt.Trakt
 	database     *Database
-    cacheService CacheService // Reference to cache service for hit/miss tracking
+	cacheService CacheService // Reference to cache service for hit/miss tracking
 }
 
 type cachedTraktData struct {
@@ -31,8 +31,8 @@ type cachedTraktData struct {
 
 // CacheService is a minimal interface for hit/miss tracking to avoid import cycles
 type CacheService interface {
-    RecordTraktCacheHit()
-    RecordTraktCacheMiss()
+	RecordTraktCacheHit()
+	RecordTraktCacheMiss()
 }
 
 // NewTraktCache creates a new SQLite-backed Trakt cache
@@ -64,28 +64,28 @@ func (tc *TraktCache) GetTrendingMovies(limit int) ([]*trakt.TraktMovie, error) 
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	category := "trending_movies"
-	
+
 	// Try cache first
 	if movies := tc.getCachedMovies(category); movies != nil {
 		log.Debugf("Trakt Cache: Using %d cached trending movies", len(movies))
 		deduplicated := tc.deduplicateMovies(movies)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
 	log.Debugf("Trakt Cache: Fetching %d trending movies from API", fetchLimit)
-	
+
 	movies, err := tc.client.GetTrendingMovies(fetchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch trending movies: %v", err)
 	}
-	
+
 	// Cache the results
 	tc.cacheMovies(category, movies, "trending")
-	
+
 	// Deduplicate and return requested limit
 	deduplicated := tc.deduplicateMovies(movies)
 	return deduplicated[:min(len(deduplicated), limit)], nil
@@ -96,28 +96,28 @@ func (tc *TraktCache) GetPopularMovies(limit int) ([]*trakt.TraktMovie, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	category := "popular_movies"
-	
+
 	// Try cache first
 	if movies := tc.getCachedMovies(category); movies != nil {
 		log.Debugf("Trakt Cache: Using %d cached popular movies", len(movies))
 		deduplicated := tc.deduplicateMovies(movies)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
 	log.Debugf("Trakt Cache: Fetching %d popular movies from API", fetchLimit)
-	
+
 	movies, err := tc.client.GetPopularMovies(fetchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch popular movies: %v", err)
 	}
-	
+
 	// Cache the results
 	tc.cacheMovies(category, movies, "popular")
-	
+
 	// Deduplicate and return requested limit
 	deduplicated := tc.deduplicateMovies(movies)
 	return deduplicated[:min(len(deduplicated), limit)], nil
@@ -128,28 +128,28 @@ func (tc *TraktCache) GetTrendingShows(limit int) ([]*trakt.TraktShow, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	category := "trending_shows"
-	
+
 	// Try cache first
 	if shows := tc.getCachedShows(category); shows != nil {
 		log.Debugf("Trakt Cache: Using %d cached trending shows", len(shows))
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
 	log.Debugf("Trakt Cache: Fetching %d trending shows from API", fetchLimit)
-	
+
 	shows, err := tc.client.GetTrendingShows(fetchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch trending shows: %v", err)
 	}
-	
+
 	// Cache the results
 	tc.cacheShows(category, shows, "trending")
-	
+
 	// Deduplicate and return requested limit
 	deduplicated := tc.deduplicateShows(shows)
 	return deduplicated[:min(len(deduplicated), limit)], nil
@@ -160,29 +160,149 @@ func (tc *TraktCache) GetPopularShows(limit int) ([]*trakt.TraktShow, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	
+
 	category := "popular_shows"
-	
+
 	// Try cache first
 	if shows := tc.getCachedShows(category); shows != nil {
 		log.Debugf("Trakt Cache: Using %d cached popular shows", len(shows))
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}
-	
+
 	// Fetch from API with double limit for deduplication
 	fetchLimit := limit * 2
 	log.Debugf("Trakt Cache: Fetching %d popular shows from API", fetchLimit)
-	
+
 	shows, err := tc.client.GetPopularShows(fetchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch popular shows: %v", err)
 	}
-	
+
 	// Cache the results
 	tc.cacheShows(category, shows, "popular")
-	
+
 	// Deduplicate and return requested limit
+	deduplicated := tc.deduplicateShows(shows)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetAnticipatedMovies returns anticipated movies
+func (tc *TraktCache) GetAnticipatedMovies(limit int) ([]*trakt.TraktMovie, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := "anticipated_movies"
+
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached anticipated movies", len(movies))
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d anticipated movies from API", limit)
+	movies, err := tc.client.GetAnticipatedMovies(limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch anticipated movies: %v", err)
+	}
+
+	tc.cacheMovies(category, movies, "anticipated")
+	deduplicated := tc.deduplicateMovies(movies)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetAnticipatedShows returns anticipated shows
+func (tc *TraktCache) GetAnticipatedShows(limit int) ([]*trakt.TraktShow, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := "anticipated_shows"
+
+	if shows := tc.getCachedShows(category); shows != nil {
+		log.Debugf("Trakt Cache: Using %d cached anticipated shows", len(shows))
+		deduplicated := tc.deduplicateShows(shows)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d anticipated shows from API", limit)
+	shows, err := tc.client.GetAnticipatedShows(limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch anticipated shows: %v", err)
+	}
+
+	tc.cacheShows(category, shows, "anticipated")
+	deduplicated := tc.deduplicateShows(shows)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetBoxOfficeMovies returns current box office movies
+func (tc *TraktCache) GetBoxOfficeMovies() ([]*trakt.TraktMovie, error) {
+	category := "boxoffice_movies"
+
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached box office movies", len(movies))
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated, nil
+	}
+
+	movies, err := tc.client.GetBoxOfficeMovies()
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch box office movies: %v", err)
+	}
+
+	tc.cacheMovies(category, movies, "boxoffice")
+	deduplicated := tc.deduplicateMovies(movies)
+	return deduplicated, nil
+}
+
+// GetMostWatchedMovies returns most watched movies for given period
+func (tc *TraktCache) GetMostWatchedMovies(period string, limit int) ([]*trakt.TraktMovie, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("watched_movies_%s", period)
+
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached most watched movies (%s)", len(movies), period)
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d most watched movies (%s) from API", limit, period)
+	movies, err := tc.client.GetMostWatchedMovies(period, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch most watched movies: %v", err)
+	}
+
+	tc.cacheMovies(category, movies, "most_watched")
+	deduplicated := tc.deduplicateMovies(movies)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetMostWatchedShows returns most watched shows for given period
+func (tc *TraktCache) GetMostWatchedShows(period string, limit int) ([]*trakt.TraktShow, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("watched_shows_%s", period)
+
+	if shows := tc.getCachedShows(category); shows != nil {
+		log.Debugf("Trakt Cache: Using %d cached most watched shows (%s)", len(shows), period)
+		deduplicated := tc.deduplicateShows(shows)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d most watched shows (%s) from API", limit, period)
+	shows, err := tc.client.GetMostWatchedShows(period, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch most watched shows: %v", err)
+	}
+
+	tc.cacheShows(category, shows, "most_watched")
 	deduplicated := tc.deduplicateShows(shows)
 	return deduplicated[:min(len(deduplicated), limit)], nil
 }
@@ -192,7 +312,6 @@ func (tc *TraktCache) ClearCache() error {
 	log.Info("Trakt Cache: Clearing all cached data for manual refresh (will be repopulated automatically)")
 	return tc.database.ClearTraktCache()
 }
-
 
 // GetCacheAge returns how old the cache is for a category
 func (tc *TraktCache) GetCacheAge(category string) (time.Duration, error) {
@@ -261,11 +380,11 @@ func (tc *TraktCache) ForceRefresh(category string) error {
 // GetCacheStrategyInfo returns information about the current cache strategy
 func (tc *TraktCache) GetCacheStrategyInfo() map[string]interface{} {
 	return map[string]interface{}{
-		"strategy": "persistent_cache",
-		"description": "Keep cache forever, refresh when needed (browser cache style)",
+		"strategy":          "persistent_cache",
+		"description":       "Keep cache forever, refresh when needed (browser cache style)",
 		"refresh_threshold": refreshThreshold.String(),
-		"default_limit": defaultLimit,
-		"never_delete": true,
+		"default_limit":     defaultLimit,
+		"never_delete":      true,
 		"benefits": []string{
 			"No data loss on refresh failures",
 			"Better performance with persistent data",
@@ -389,19 +508,19 @@ func (tc *TraktCache) cacheMovies(category string, movies []*trakt.TraktMovie, d
 	if tc.database == nil {
 		return
 	}
-	
+
 	cached := cachedTraktData{
 		Movies:    movies,
 		Timestamp: time.Now().Unix(),
 		Type:      dataType,
 	}
-	
+
 	data, err := json.Marshal(cached)
 	if err != nil {
 		log.Errorf("Failed to marshal movies for caching: %v", err)
 		return
 	}
-	
+
 	err = tc.database.SetTraktContent(category, data)
 	if err != nil {
 		log.Errorf("Failed to cache movies: %v", err)
@@ -414,19 +533,19 @@ func (tc *TraktCache) cacheShows(category string, shows []*trakt.TraktShow, data
 	if tc.database == nil {
 		return
 	}
-	
+
 	cached := cachedTraktData{
 		Shows:     shows,
 		Timestamp: time.Now().Unix(),
 		Type:      dataType,
 	}
-	
+
 	data, err := json.Marshal(cached)
 	if err != nil {
 		log.Errorf("Failed to marshal shows for caching: %v", err)
 		return
 	}
-	
+
 	err = tc.database.SetTraktContent(category, data)
 	if err != nil {
 		log.Errorf("Failed to cache shows: %v", err)
@@ -439,7 +558,7 @@ func (tc *TraktCache) cacheShows(category string, shows []*trakt.TraktShow, data
 func (tc *TraktCache) deduplicateMovies(movies []*trakt.TraktMovie) []*trakt.TraktMovie {
 	seen := make(map[string]bool)
 	var unique []*trakt.TraktMovie
-	
+
 	for _, movie := range movies {
 		var key string
 		if movie.IDs.IMDB != "" {
@@ -447,20 +566,20 @@ func (tc *TraktCache) deduplicateMovies(movies []*trakt.TraktMovie) []*trakt.Tra
 		} else {
 			key = fmt.Sprintf("trakt_%d", movie.IDs.Trakt)
 		}
-		
+
 		if !seen[key] {
 			seen[key] = true
 			unique = append(unique, movie)
 		}
 	}
-	
+
 	return unique
 }
 
 func (tc *TraktCache) deduplicateShows(shows []*trakt.TraktShow) []*trakt.TraktShow {
 	seen := make(map[string]bool)
 	var unique []*trakt.TraktShow
-	
+
 	for _, show := range shows {
 		var key string
 		if show.IDs.IMDB != "" {
@@ -468,13 +587,13 @@ func (tc *TraktCache) deduplicateShows(shows []*trakt.TraktShow) []*trakt.TraktS
 		} else {
 			key = fmt.Sprintf("trakt_%d", show.IDs.Trakt)
 		}
-		
+
 		if !seen[key] {
 			seen[key] = true
 			unique = append(unique, show)
 		}
 	}
-	
+
 	return unique
 }
 

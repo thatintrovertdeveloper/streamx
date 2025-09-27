@@ -121,7 +121,7 @@ func (s *CacheRequestService) processCacheRequestAsync(result *CacheRequestResul
 	torrentCount, err := s.performCaching(result.IMDBID, result.Title, result.ContentType, result.Year)
 
 	if err != nil {
-		log.Errorf("Cache Request: Failed to cache %s: %v", result.RequestID, err)
+		log.Warnf("Cache Request: Failed to cache %s: %v", result.RequestID, err)
 		result.Status = "failed"
 		result.Error = err.Error()
 	} else {

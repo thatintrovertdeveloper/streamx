@@ -2,6 +2,8 @@ package trakt
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -27,6 +29,23 @@ type TraktMovie struct {
 		IMDB  string `json:"imdb"`
 		TMDB  int    `json:"tmdb"`
 	} `json:"ids"`
+	Overview      string   `json:"overview"`
+	Released      string   `json:"released"`
+	Runtime       int      `json:"runtime"`
+	Country       string   `json:"country"`
+	Trailer       string   `json:"trailer"`
+	Homepage      string   `json:"homepage"`
+	Language      string   `json:"language"`
+	Genres        []string `json:"genres"`
+	Certification string   `json:"certification"`
+	Images        *struct {
+		Poster *struct {
+			Full string `json:"full"`
+		} `json:"poster"`
+		Fanart *struct {
+			Full string `json:"full"`
+		} `json:"fanart"`
+	} `json:"images"`
 }
 
 type TraktShow struct {
@@ -39,9 +58,40 @@ type TraktShow struct {
 		TMDB  int    `json:"tmdb"`
 		TVDB  int    `json:"tvdb"`
 	} `json:"ids"`
+	Overview   string `json:"overview"`
+	FirstAired string `json:"first_aired"`
+	Airs       *struct {
+		Day      string `json:"day"`
+		Time     string `json:"time"`
+		Timezone string `json:"timezone"`
+	} `json:"airs"`
+	Runtime       int      `json:"runtime"`
+	Certification string   `json:"certification"`
+	Network       string   `json:"network"`
+	Country       string   `json:"country"`
+	Trailer       string   `json:"trailer"`
+	Homepage      string   `json:"homepage"`
+	Status        string   `json:"status"`
+	Language      string   `json:"language"`
+	Genres        []string `json:"genres"`
+	Images        *struct {
+		Poster *struct {
+			Full string `json:"full"`
+		} `json:"poster"`
+		Fanart *struct {
+			Full string `json:"full"`
+		} `json:"fanart"`
+	} `json:"images"`
 }
 
 type TraktResponse struct {
+	Movie *TraktMovie `json:"movie,omitempty"`
+	Show  *TraktShow  `json:"show,omitempty"`
+}
+
+type SearchResult struct {
+	Type  string      `json:"type"`
+	Score float64     `json:"score"`
 	Movie *TraktMovie `json:"movie,omitempty"`
 	Show  *TraktShow  `json:"show,omitempty"`
 }
@@ -195,5 +245,233 @@ func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 	}
 
 	log.Infof("Trakt: Successfully fetched %d popular shows", len(shows))
+	return shows, nil
+}
+
+// Search looks up movies/shows matching the provided query.
+func (t *Trakt) Search(query string, types []string, limit int, page int, extended string) ([]SearchResult, error) {
+	if t == nil {
+		return nil, fmt.Errorf("trakt client not initialized")
+	}
+
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+
+	if len(types) == 0 {
+		types = []string{"movie", "show"}
+	}
+
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if extended == "" {
+		extended = "full"
+	}
+
+	var results []SearchResult
+	path := fmt.Sprintf("/search/%s", strings.Join(types, ","))
+	req := t.client.R().
+		SetQueryParam("query", q).
+		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetQueryParam("extended", extended).
+		SetResult(&results)
+
+	resp, err := req.Get(path)
+
+	if err != nil {
+		log.Errorf("Trakt: Network error searching '%s': %v", q, err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP %d searching '%s': %s", resp.StatusCode(), q, string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	return results, nil
+}
+
+// GetAnticipatedMovies fetches anticipated movies from Trakt
+func (t *Trakt) GetAnticipatedMovies(limit int) ([]*TraktMovie, error) {
+	log.Infof("Trakt: Fetching %d anticipated movies", limit)
+
+	var response []struct {
+		Movie *TraktMovie `json:"movie"`
+	}
+
+	resp, err := t.client.R().
+		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetResult(&response).
+		Get("/movies/anticipated")
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching anticipated movies: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching anticipated movies: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	var movies []*TraktMovie
+	for _, item := range response {
+		if item.Movie != nil {
+			movies = append(movies, item.Movie)
+		}
+	}
+
+	log.Infof("Trakt: Successfully fetched %d anticipated movies", len(movies))
+	return movies, nil
+}
+
+// GetAnticipatedShows fetches anticipated shows from Trakt
+func (t *Trakt) GetAnticipatedShows(limit int) ([]*TraktShow, error) {
+	log.Infof("Trakt: Fetching %d anticipated shows", limit)
+
+	var response []struct {
+		Show *TraktShow `json:"show"`
+	}
+
+	resp, err := t.client.R().
+		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetResult(&response).
+		Get("/shows/anticipated")
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching anticipated shows: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching anticipated shows: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	var shows []*TraktShow
+	for _, item := range response {
+		if item.Show != nil {
+			shows = append(shows, item.Show)
+		}
+	}
+
+	log.Infof("Trakt: Successfully fetched %d anticipated shows", len(shows))
+	return shows, nil
+}
+
+// GetBoxOfficeMovies fetches weekend box office movies from Trakt
+func (t *Trakt) GetBoxOfficeMovies() ([]*TraktMovie, error) {
+	log.Infof("Trakt: Fetching box office movies")
+
+	var response []struct {
+		Movie   *TraktMovie `json:"movie"`
+		Revenue int         `json:"revenue"`
+	}
+
+	resp, err := t.client.R().
+		SetResult(&response).
+		Get("/movies/boxoffice")
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching box office movies: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching box office movies: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	var movies []*TraktMovie
+	for _, item := range response {
+		if item.Movie != nil {
+			movies = append(movies, item.Movie)
+		}
+	}
+
+	log.Infof("Trakt: Successfully fetched %d box office movies", len(movies))
+	return movies, nil
+}
+
+// GetMostWatchedMovies fetches most-watched movies for a given period (daily, weekly, monthly, all)
+func (t *Trakt) GetMostWatchedMovies(period string, limit int) ([]*TraktMovie, error) {
+	if period == "" {
+		period = "weekly"
+	}
+	log.Infof("Trakt: Fetching %d most watched movies (%s)", limit, period)
+
+	var response []struct {
+		Movie *TraktMovie `json:"movie"`
+	}
+
+	resp, err := t.client.R().
+		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetResult(&response).
+		Get(fmt.Sprintf("/movies/watched/%s", period))
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching most watched movies: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching most watched movies: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	var movies []*TraktMovie
+	for _, item := range response {
+		if item.Movie != nil {
+			movies = append(movies, item.Movie)
+		}
+	}
+
+	log.Infof("Trakt: Successfully fetched %d most watched movies", len(movies))
+	return movies, nil
+}
+
+// GetMostWatchedShows fetches most-watched shows for a given period
+func (t *Trakt) GetMostWatchedShows(period string, limit int) ([]*TraktShow, error) {
+	if period == "" {
+		period = "weekly"
+	}
+	log.Infof("Trakt: Fetching %d most watched shows (%s)", limit, period)
+
+	var response []struct {
+		Show *TraktShow `json:"show"`
+	}
+
+	resp, err := t.client.R().
+		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetResult(&response).
+		Get(fmt.Sprintf("/shows/watched/%s", period))
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching most watched shows: %v", err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching most watched shows: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	var shows []*TraktShow
+	for _, item := range response {
+		if item.Show != nil {
+			shows = append(shows, item.Show)
+		}
+	}
+
+	log.Infof("Trakt: Successfully fetched %d most watched shows", len(shows))
 	return shows, nil
 }

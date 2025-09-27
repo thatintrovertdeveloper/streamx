@@ -190,6 +190,11 @@ func (ts *TransmissionService) IsTagFilteringEnabled() bool {
 	return enabled
 }
 
+// DownloadsEnabled reports whether downloads are allowed through Transmission.
+func (ts *TransmissionService) DownloadsEnabled() bool {
+	return ts.isEnabled()
+}
+
 // persistDownloadConfig writes the current download config to YAML downloads section
 func (ts *TransmissionService) persistDownloadConfig() {
 	ts.persistMutex.Lock()

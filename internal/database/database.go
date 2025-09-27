@@ -69,8 +69,8 @@ func (d *Database) initialize() error {
 		return fmt.Errorf("failed to validate torrent_cache schema: %v", err)
 	}
 
-    // Create tables with optimized schema
-    schemas := []string{
+	// Create tables with optimized schema
+	schemas := []string{
 		// Torrent search results (normalized columns + payload)
 		`CREATE TABLE IF NOT EXISTS torrent_cache (
             cache_key TEXT NOT NULL,
@@ -106,8 +106,8 @@ func (d *Database) initialize() error {
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`,
 
-        // Episode discovery tracking
-        `CREATE TABLE IF NOT EXISTS episode_discovery (
+		// Episode discovery tracking
+		`CREATE TABLE IF NOT EXISTS episode_discovery (
             series_id TEXT NOT NULL,
             season_number INTEGER NOT NULL,
             episode_number INTEGER NOT NULL,
@@ -118,8 +118,8 @@ func (d *Database) initialize() error {
             PRIMARY KEY (series_id, season_number, episode_number, torrent_title)
         )`,
 
-        // Conversion task queue for prioritized conversion of discoveries to torrent_cache
-        `CREATE TABLE IF NOT EXISTS conversion_tasks (
+		// Conversion task queue for prioritized conversion of discoveries to torrent_cache
+		`CREATE TABLE IF NOT EXISTS conversion_tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             series_id TEXT NOT NULL,
             season_number INTEGER NOT NULL,
@@ -481,6 +481,22 @@ func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
 	}()
 	d.memSet(cacheKey, data)
 	return data, nil
+}
+
+// HasTorrentResults reports whether a cache entry exists for the given key.
+func (d *Database) HasTorrentResults(cacheKey string) bool {
+	if d.db == nil {
+		return false
+	}
+	if v := d.memGet(cacheKey); v != nil {
+		return true
+	}
+	var exists int
+	err := d.db.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = ? AND scope = 'global' LIMIT 1`, cacheKey).Scan(&exists)
+	if err != nil {
+		return false
+	}
+	return exists == 1
 }
 
 // ClearTorrentCache removes a specific cache entry
@@ -905,6 +921,23 @@ func (d *Database) GetMetadata(cacheKey string) ([]byte, error) {
 	return d.Get("metadata_cache", cacheKey)
 }
 
+// GetMetadataWithTimestamp retrieves cached metadata along with its creation time.
+func (d *Database) GetMetadataWithTimestamp(cacheKey string) ([]byte, time.Time, error) {
+	if d.db == nil {
+		return nil, time.Time{}, fmt.Errorf("database unavailable")
+	}
+	var content []byte
+	var createdAt time.Time
+	err := d.db.QueryRow(`SELECT content, created_at FROM metadata_cache WHERE cache_key = ?`, cacheKey).Scan(&content, &createdAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, time.Time{}, fmt.Errorf("cache miss")
+		}
+		return nil, time.Time{}, fmt.Errorf("failed to get metadata %s: %v", cacheKey, err)
+	}
+	return content, createdAt, nil
+}
+
 // DeleteMetadata removes a specific metadata entry
 func (d *Database) DeleteMetadata(cacheKey string) error {
 	query := `DELETE FROM metadata_cache WHERE cache_key = ?`
@@ -1203,108 +1236,108 @@ type EpisodeDiscovery struct {
 
 // ConversionTask represents a queued conversion job
 type ConversionTask struct {
-    ID           int       `json:"id"`
-    SeriesID     string    `json:"series_id"`
-    SeasonNumber int       `json:"season_number"`
-    EpisodeNumber int      `json:"episode_number"`
-    Priority     int       `json:"priority"`
-    State        string    `json:"state"`
-    Attempts     int       `json:"attempts"`
-    LastError    string    `json:"last_error"`
-    RunAfter     time.Time `json:"run_after"`
-    CreatedAt    time.Time `json:"created_at"`
-    UpdatedAt    time.Time `json:"updated_at"`
+	ID            int       `json:"id"`
+	SeriesID      string    `json:"series_id"`
+	SeasonNumber  int       `json:"season_number"`
+	EpisodeNumber int       `json:"episode_number"`
+	Priority      int       `json:"priority"`
+	State         string    `json:"state"`
+	Attempts      int       `json:"attempts"`
+	LastError     string    `json:"last_error"`
+	RunAfter      time.Time `json:"run_after"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // CreateConversionTask inserts a new conversion task (idempotent check not performed)
 func (d *Database) CreateConversionTask(seriesID string, season, episode, priority int) error {
-    if d.db == nil {
-        return fmt.Errorf("database unavailable")
-    }
-    query := `INSERT INTO conversion_tasks (series_id, season_number, episode_number, priority, state, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-    _, err := d.db.Exec(query, seriesID, season, episode, priority)
-    if err != nil {
-        return fmt.Errorf("failed to create conversion task: %v", err)
-    }
-    return nil
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	query := `INSERT INTO conversion_tasks (series_id, season_number, episode_number, priority, state, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	_, err := d.db.Exec(query, seriesID, season, episode, priority)
+	if err != nil {
+		return fmt.Errorf("failed to create conversion task: %v", err)
+	}
+	return nil
 }
 
 // ClaimNextConversionTask atomically claims the next pending task and returns it.
 func (d *Database) ClaimNextConversionTask() (*ConversionTask, error) {
-    if d.db == nil {
-        return nil, fmt.Errorf("database unavailable")
-    }
+	if d.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
 
-    // Find id of next pending task
-    var id int
-    row := d.db.QueryRow(`SELECT id FROM conversion_tasks WHERE state = 'pending' AND run_after <= CURRENT_TIMESTAMP ORDER BY priority DESC, created_at ASC LIMIT 1`)
-    if err := row.Scan(&id); err != nil {
-        if err == sql.ErrNoRows {
-            return nil, nil
-        }
-        return nil, fmt.Errorf("failed to query next conversion task: %v", err)
-    }
+	// Find id of next pending task
+	var id int
+	row := d.db.QueryRow(`SELECT id FROM conversion_tasks WHERE state = 'pending' AND run_after <= CURRENT_TIMESTAMP ORDER BY priority DESC, created_at ASC LIMIT 1`)
+	if err := row.Scan(&id); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to query next conversion task: %v", err)
+	}
 
-    // Claim it by setting state=in_progress and increment attempts
-    if _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'in_progress', attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'pending'`, id); err != nil {
-        return nil, fmt.Errorf("failed to claim conversion task: %v", err)
-    }
+	// Claim it by setting state=in_progress and increment attempts
+	if _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'in_progress', attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'pending'`, id); err != nil {
+		return nil, fmt.Errorf("failed to claim conversion task: %v", err)
+	}
 
-    // Read full task
-    var t ConversionTask
-    var lastError sql.NullString
-    var runAfterStr sql.NullString
-    err := d.db.QueryRow(`SELECT id, series_id, season_number, episode_number, priority, state, attempts, last_error, run_after, created_at, updated_at FROM conversion_tasks WHERE id = ?`, id).
-        Scan(&t.ID, &t.SeriesID, &t.SeasonNumber, &t.EpisodeNumber, &t.Priority, &t.State, &t.Attempts, &lastError, &runAfterStr, &t.CreatedAt, &t.UpdatedAt)
-    if err != nil {
-        return nil, fmt.Errorf("failed to fetch claimed task: %v", err)
-    }
-    if lastError.Valid {
-        t.LastError = lastError.String
-    }
-    if runAfterStr.Valid {
-        if ts, err := time.Parse("2006-01-02 15:04:05", runAfterStr.String); err == nil {
-            t.RunAfter = ts
-        }
-    }
-    return &t, nil
+	// Read full task
+	var t ConversionTask
+	var lastError sql.NullString
+	var runAfterStr sql.NullString
+	err := d.db.QueryRow(`SELECT id, series_id, season_number, episode_number, priority, state, attempts, last_error, run_after, created_at, updated_at FROM conversion_tasks WHERE id = ?`, id).
+		Scan(&t.ID, &t.SeriesID, &t.SeasonNumber, &t.EpisodeNumber, &t.Priority, &t.State, &t.Attempts, &lastError, &runAfterStr, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch claimed task: %v", err)
+	}
+	if lastError.Valid {
+		t.LastError = lastError.String
+	}
+	if runAfterStr.Valid {
+		if ts, err := time.Parse("2006-01-02 15:04:05", runAfterStr.String); err == nil {
+			t.RunAfter = ts
+		}
+	}
+	return &t, nil
 }
 
 // MarkConversionTaskDone marks a task as done and sets updated_at
 func (d *Database) MarkConversionTaskDone(id int) error {
-    if d.db == nil {
-        return fmt.Errorf("database unavailable")
-    }
-    _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
-    if err != nil {
-        return fmt.Errorf("failed to mark conversion task done: %v", err)
-    }
-    return nil
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("failed to mark conversion task done: %v", err)
+	}
+	return nil
 }
 
 // MarkConversionTaskFailed marks a task failed, records the error and schedules retry
 func (d *Database) MarkConversionTaskFailed(id int, errMsg string, nextRunAfter time.Time) error {
-    if d.db == nil {
-        return fmt.Errorf("database unavailable")
-    }
-    _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'failed', last_error = ?, run_after = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, errMsg, nextRunAfter, id)
-    if err != nil {
-        return fmt.Errorf("failed to mark conversion task failed: %v", err)
-    }
-    return nil
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'failed', last_error = ?, run_after = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, errMsg, nextRunAfter, id)
+	if err != nil {
+		return fmt.Errorf("failed to mark conversion task failed: %v", err)
+	}
+	return nil
 }
 
 // RequeueConversionTask sets task back to pending with optional delay
 func (d *Database) RequeueConversionTask(id int, delay time.Duration) error {
-    if d.db == nil {
-        return fmt.Errorf("database unavailable")
-    }
-    runAfter := time.Now().Add(delay)
-    _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'pending', run_after = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, runAfter, id)
-    if err != nil {
-        return fmt.Errorf("failed to requeue conversion task: %v", err)
-    }
-    return nil
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	runAfter := time.Now().Add(delay)
+	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'pending', run_after = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, runAfter, id)
+	if err != nil {
+		return fmt.Errorf("failed to requeue conversion task: %v", err)
+	}
+	return nil
 }
 
 type EpisodeCoverage struct {

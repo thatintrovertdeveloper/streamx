@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/cinemeta"
@@ -26,9 +27,20 @@ type EpisodeDiscoveryService struct {
 	// Number of seasons to try when forced discovery is used as a fallback
 	forcedDiscoverySeasons int
 	// Local indexer cache to avoid repeated GetAllIndexers calls
-	indexersCached   []*prowlarr.Indexer
-	indexersCachedAt time.Time
-	indexersCacheTTL time.Duration
+	indexersCached       []*prowlarr.Indexer
+	indexersCachedAt     time.Time
+	indexersCachedExpiry time.Time
+	indexersCacheTTL     time.Duration
+	indexersCacheLock    sync.RWMutex
+	// Series name cache to reduce CineMeta lookups/log noise
+	seriesNameCache     map[string]*cachedSeriesName
+	seriesNameCacheLock sync.RWMutex
+	seriesNameCacheTTL  time.Duration
+}
+
+type cachedSeriesName struct {
+	Name    string
+	Expires time.Time
 }
 
 type EpisodeDiscoveryResult struct {
@@ -74,6 +86,9 @@ func NewEpisodeDiscoveryService(db *database.Database, prowlarrClient *prowlarr.
 		cacheService:           cacheService,
 		cinemetaClient:         cinemetaClient,
 		forcedDiscoverySeasons: 3,
+		indexersCacheTTL:       5 * time.Minute,
+		seriesNameCache:        make(map[string]*cachedSeriesName),
+		seriesNameCacheTTL:     10 * time.Minute,
 	}
 }
 
@@ -184,20 +199,9 @@ func (s *EpisodeDiscoveryService) performEpisodeDiscovery(seriesID string, seaso
 	}
 
 	// Get all enabled indexers once (cached locally to avoid repeated calls)
-	var indexers []*prowlarr.Indexer
-	if s.indexersCached != nil && time.Since(s.indexersCachedAt) < s.indexersCacheTTL {
-		indexers = s.indexersCached
-	} else {
-		var err error
-		indexers, err = s.prowlarrClient.GetAllIndexers()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get indexers: %w", err)
-		}
-		s.indexersCached = indexers
-		s.indexersCachedAt = time.Now()
-		if s.indexersCacheTTL == 0 {
-			s.indexersCacheTTL = 10 * time.Minute
-		}
+	indexers, err := s.getCachedIndexers()
+	if err != nil {
+		return nil, err
 	}
 
 	var allEpisodes []database.EpisodeDiscovery
@@ -390,7 +394,7 @@ func (s *EpisodeDiscoveryService) searchAlternativePatterns(seriesID string, sea
 
 	for _, pattern := range patterns {
 		// Get all indexers and search each one
-		indexers, err := s.prowlarrClient.GetAllIndexers()
+		indexers, err := s.getCachedIndexers()
 		if err != nil {
 			continue
 		}
@@ -889,6 +893,19 @@ type ProactiveShow struct {
 
 // getSeriesNameFromID converts IMDB ID to series name using CineMeta
 func (s *EpisodeDiscoveryService) getSeriesNameFromID(seriesID string) string {
+	if seriesID == "" {
+		return ""
+	}
+
+	s.seriesNameCacheLock.RLock()
+	entry, ok := s.seriesNameCache[seriesID]
+	if ok && entry != nil && time.Now().Before(entry.Expires) {
+		name := entry.Name
+		s.seriesNameCacheLock.RUnlock()
+		return name
+	}
+	s.seriesNameCacheLock.RUnlock()
+
 	// Check if it's an IMDB ID (starts with tt)
 	if len(seriesID) > 2 && seriesID[:2] == "tt" {
 		// Try to get series name from CineMeta (cache the last lookup to avoid hammering CineMeta)
@@ -897,13 +914,21 @@ func (s *EpisodeDiscoveryService) getSeriesNameFromID(seriesID string) string {
 			metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
 			if err == nil && metaInfo != nil && metaInfo.Name != "" {
 				log.Debugf("EpisodeDiscovery: Got series name from CineMeta: %s -> %s", seriesID, metaInfo.Name)
+				s.seriesNameCacheLock.Lock()
+				s.seriesNameCache[seriesID] = &cachedSeriesName{Name: metaInfo.Name, Expires: time.Now().Add(s.seriesNameCacheTTL)}
+				s.seriesNameCacheLock.Unlock()
 				return metaInfo.Name
 			}
 			// don't log repeatedly at Debug level
 		}
 
 		// Fallback to hardcoded mapping for common series
-		return s.getCommonSeriesName(seriesID)
+		if name := s.getCommonSeriesName(seriesID); name != "" {
+			s.seriesNameCacheLock.Lock()
+			s.seriesNameCache[seriesID] = &cachedSeriesName{Name: name, Expires: time.Now().Add(s.seriesNameCacheTTL)}
+			s.seriesNameCacheLock.Unlock()
+			return name
+		}
 	}
 
 	return seriesID // Return as-is if not an IMDB ID
@@ -1055,7 +1080,7 @@ func (s *EpisodeDiscoveryService) buildEpisodeRecordsFromProwlarr(seriesID strin
 	query := fmt.Sprintf("%s S%02dE%02d", title, season, episode)
 	log.Debugf("EpisodeDiscovery: Searching Prowlarr for %s S%dE%d with query: %s", seriesID, season, episode, query)
 
-	indexers, err := s.prowlarrClient.GetAllIndexers()
+	indexers, err := s.getCachedIndexers()
 	if err != nil {
 		log.Errorf("EpisodeDiscovery: Failed to get indexers for %s S%dE%d: %v", seriesID, season, episode, err)
 		return nil
@@ -1128,7 +1153,7 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 	if title == "" {
 		title = seriesID
 	}
-	indexers, err := s.prowlarrClient.GetAllIndexers()
+	indexers, err := s.getCachedIndexers()
 	if err != nil {
 		return results
 	}
@@ -1497,4 +1522,65 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func (s *EpisodeDiscoveryService) getCachedIndexers() ([]*prowlarr.Indexer, error) {
+	if s.prowlarrClient == nil {
+		return nil, fmt.Errorf("prowlarr client not configured")
+	}
+
+	if s.indexersCacheTTL <= 0 {
+		s.indexersCacheTTL = 5 * time.Minute
+	}
+
+	now := time.Now()
+
+	// Read lock first for fast-path
+	s.indexersCacheLock.RLock()
+	cached := s.indexersCached
+	expires := s.indexersCachedExpiry
+	s.indexersCacheLock.RUnlock()
+
+	if cached != nil && now.Before(expires) {
+		return cached, nil
+	}
+
+	s.indexersCacheLock.Lock()
+	defer s.indexersCacheLock.Unlock()
+
+	// Double-check after acquiring write lock
+	if s.indexersCached != nil && time.Now().Before(s.indexersCachedExpiry) {
+		return s.indexersCached, nil
+	}
+
+	indexers, err := s.prowlarrClient.GetAllIndexers()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get indexers: %w", err)
+	}
+
+	s.indexersCached = indexers
+	s.indexersCachedAt = now
+	s.indexersCachedExpiry = now.Add(s.indexersCacheTTL)
+	return indexers, nil
+}
+
+func (s *EpisodeDiscoveryService) pruneSeriesNameCache() {
+	if len(s.seriesNameCache) == 0 {
+		return
+	}
+
+	now := time.Now()
+	s.seriesNameCacheLock.Lock()
+	for id, entry := range s.seriesNameCache {
+		if entry == nil || now.After(entry.Expires) {
+			delete(s.seriesNameCache, id)
+		}
+	}
+	s.seriesNameCacheLock.Unlock()
+}
+
+func (s *EpisodeDiscoveryService) shouldRefreshIndexers() bool {
+	s.indexersCacheLock.RLock()
+	defer s.indexersCacheLock.RUnlock()
+	return s.indexersCached == nil || time.Now().After(s.indexersCachedExpiry)
 }

@@ -74,8 +74,9 @@ type Addon struct {
 	conversionWorker *services.ConversionWorkerService
 
 	// Hooks and callbacks
-	configChangeHooks  []func(map[string]interface{})
-	cacheUISetUserData func(services.UserDataInterface)
+	configChangeHooks        []func(map[string]interface{})
+	cacheUISetUserData       func(services.UserDataInterface)
+	prowlarrPropagationHooks []func(*prowlarr.Prowlarr)
 
 	// Default configuration
 	defaultUserData *UserData // Default search settings from YAML config
@@ -138,6 +139,17 @@ func (add *Addon) RegisterCacheUISetUserData(cb func(services.UserDataInterface)
 	add.cacheUISetUserData = cb
 }
 
+// RegisterProwlarrPropagation allows external components to receive callbacks when the Prowlarr client updates.
+func (add *Addon) RegisterProwlarrPropagation(cb func(*prowlarr.Prowlarr)) {
+	if cb == nil {
+		return
+	}
+	add.prowlarrPropagationHooks = append(add.prowlarrPropagationHooks, cb)
+	if add.prowlarrClient != nil {
+		cb(add.prowlarrClient)
+	}
+}
+
 // SetProwlarr updates the Prowlarr client and related fields
 func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 	if url == "" || apiKey == "" {
@@ -176,6 +188,9 @@ func (add *Addon) PropagateProwlarr() {
 	if add.cacheRequestService != nil {
 		add.cacheRequestService.SetProwlarrClient(add.prowlarrClient)
 	}
+	for _, hook := range add.prowlarrPropagationHooks {
+		hook(add.prowlarrClient)
+	}
 }
 
 // SetTraktAPIKey updates Trakt client and associated cache
@@ -184,12 +199,29 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		log.Warn("Addon: SetTraktAPIKey called with empty client ID; ignoring")
 		return
 	}
-	add.traktClient = trakt.New(clientID)
-	add.traktCache = database.NewTraktCache(add.database, clientID)
+	newClient := trakt.New(clientID)
+	newCache := database.NewTraktCache(add.database, clientID)
+
+	add.traktClient = newClient
+	add.traktCache = newCache
+
 	if add.traktService != nil {
-		// Recreate service to ensure new client/cache propagate
-		add.traktService = services.NewTraktService(add.traktClient, add.traktCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
+		add.traktService.SetTraktClient(newClient)
+		add.traktService.SetTraktCache(newCache)
+		add.traktService.StopNightlyPreCaching()
+		add.traktService.StartNightlyPreCaching()
+	} else {
+		add.traktService = services.NewTraktService(newClient, newCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
 	}
+
+	if add.cacheService != nil {
+		add.cacheService.SetTraktService(add.traktService)
+	}
+
+	if newCache != nil {
+		newCache.ClearCache()
+	}
+
 	log.Infof("Addon: Trakt API key updated")
 }
 
@@ -849,7 +881,7 @@ func New(opts ...Option) *Addon {
 
 	addon := &Addon{
 		description:              "Advanced torrent streaming addon with Prowlarr integration",
-		cinemetaClient:           cinemeta.New(),
+		cinemetaClient:           cinemeta.NewWithDatabase(db),
 		primaryCache:             primaryCache,
 		traktCache:               database.NewTraktCache(db, ""), // SQLite-backed Trakt cache
 		database:                 db,
@@ -1022,6 +1054,10 @@ func (add *Addon) HandleTraktTrending(c *fiber.Ctx) error {
 
 func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {
 	return add.traktService.HandleTraktDebug(c)
+}
+
+func (add *Addon) HandleTraktSearch(c *fiber.Ctx) error {
+	return add.traktService.HandleTraktSearch(c)
 }
 
 func (add *Addon) HandleMetadataDebug(c *fiber.Ctx) error {
@@ -1784,8 +1820,13 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
 	}
 
+	downloadsEnabled := os.Getenv("ENABLE_DOWNLOADS") == "true"
+	if !downloadsEnabled && add.transmissionService != nil {
+		downloadsEnabled = add.transmissionService.DownloadsEnabled()
+	}
+
 	// Download the best (top) filtered torrent if downloads are enabled
-	if os.Getenv("ENABLE_DOWNLOADS") == "true" && len(results) > 0 && len(records) > 0 {
+	if downloadsEnabled && len(results) > 0 && len(records) > 0 {
 		bestStream := results[0]
 		bestRecord := records[0] // Get the original streamRecord for tag information
 		if bestStream.InfoHash != "" {
@@ -1857,6 +1898,12 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s",
 		userData.ProwlarrURL,
 		userData.ProwlarrAPIKey)
+
+	// If tags were not supplied via user data, fall back to environment/YAML tags
+	if strings.TrimSpace(userData.ProwlarrTags) == "" && strings.TrimSpace(add.prowlarrTags) != "" {
+		userData.ProwlarrTags = add.prowlarrTags
+		log.Infof("Using fallback Prowlarr tags from configuration: %s", add.prowlarrTags)
+	}
 
 	// Determine final configuration (environment variables + UI overrides)
 	finalProwlarrURL := userData.ProwlarrURL

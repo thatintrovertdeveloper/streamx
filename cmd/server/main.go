@@ -22,6 +22,7 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	_ "github.com/joho/godotenv/autoload"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/prowlarr"
 
 	"gitlab.com/dx616b/streamx/internal/addon"
 	cfgfile "gitlab.com/dx616b/streamx/internal/config"
@@ -803,6 +804,11 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 		cacheUIHandler.SetUserData(ud)
 	})
 
+	// Allow addon to propagate updated Prowlarr clients to the cache UI handler services
+	add.RegisterProwlarrPropagation(func(p *prowlarr.Prowlarr) {
+		cacheUIHandler.SetProwlarrClient(p)
+	})
+
 	// Register all routes
 	setupRoutes(app, add, cacheUIHandler)
 
@@ -1353,6 +1359,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// Trakt routes
 	app.Get("/trakt/trending", add.HandleTraktTrending)
 	app.Get("/trakt/debug", add.HandleTraktDebug)
+	app.Get("/trakt/search", add.HandleTraktSearch)
 
 	// Debug routes
 	app.Get("/metadata/debug", add.HandleMetadataDebug)

@@ -21,7 +21,7 @@ type MetadataService struct {
 // NewMetadataService creates a new metadata service instance
 func NewMetadataService(db *database.Database) *MetadataService {
 	return &MetadataService{
-		cinemetaClient: cinemeta.New(),
+		cinemetaClient: cinemeta.NewWithDatabase(db),
 		database:       db,
 	}
 }

@@ -23,14 +23,14 @@ type SeriesService struct {
 // NewSeriesService creates a new SeriesService with sane defaults
 func NewSeriesService() *SeriesService {
 	return &SeriesService{
-		diffThreshold: 3,
+		diffThreshold: 6,
 	}
 }
 
 // NewSeriesServiceWithDiscovery creates a new SeriesService with episode discovery capabilities
 func NewSeriesServiceWithDiscovery(episodeDiscovery *EpisodeDiscoveryService, coverageService *EpisodeCoverageService) *SeriesService {
 	return &SeriesService{
-		diffThreshold:    3,
+		diffThreshold:    6,
 		episodeDiscovery: episodeDiscovery,
 		coverageService:  coverageService,
 	}

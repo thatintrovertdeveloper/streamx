@@ -46,6 +46,20 @@ func (h *CacheUIHandler) SetUserData(ud services.UserDataInterface) {
 	}
 }
 
+// SetProwlarrClient updates the prowlarr client references used by the handler and its services.
+func (h *CacheUIHandler) SetProwlarrClient(p *prowlarr.Prowlarr) {
+	if h == nil {
+		return
+	}
+	h.prowlarr = p
+	if h.cacheRequestService != nil {
+		h.cacheRequestService.SetProwlarrClient(p)
+	}
+	if h.episodeDiscoveryService != nil {
+		h.episodeDiscoveryService.SetProwlarrClient(p)
+	}
+}
+
 // unmarshalTorrentArray attempts to parse torrentsData as either a JSON array
 // or a wrapper object {"records": [...]} and returns a slice of interface{}.
 func (h *CacheUIHandler) unmarshalTorrentArray(torrentsData []byte) ([]interface{}, error) {
