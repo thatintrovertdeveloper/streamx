@@ -7,13 +7,13 @@ import (
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/database"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 type EpisodeCoverageService struct {
-	database            *database.Database
-	episodeDiscovery    *EpisodeDiscoveryService
-	cacheService        *CacheService
+	database         *database.Database
+	episodeDiscovery *EpisodeDiscoveryService
+	cacheService     *CacheService
 }
 
 type CoverageGap struct {
@@ -28,27 +28,27 @@ type CoverageGap struct {
 }
 
 type CoverageReport struct {
-	SeriesID           string       `json:"series_id"`
-	SeasonNumber       int          `json:"season_number"`
-	TotalEpisodes      int          `json:"total_episodes"`
-	DiscoveredEpisodes int          `json:"discovered_episodes"`
-	CoveragePercentage float64      `json:"coverage_percentage"`
+	SeriesID            string         `json:"series_id"`
+	SeasonNumber        int            `json:"season_number"`
+	TotalEpisodes       int            `json:"total_episodes"`
+	DiscoveredEpisodes  int            `json:"discovered_episodes"`
+	CoveragePercentage  float64        `json:"coverage_percentage"`
 	QualityDistribution map[string]int `json:"quality_distribution"`
-	Gaps               []CoverageGap `json:"gaps"`
-	GapCount           int          `json:"gap_count"`
-	LastUpdated        time.Time    `json:"last_updated"`
+	Gaps                []CoverageGap  `json:"gaps"`
+	GapCount            int            `json:"gap_count"`
+	LastUpdated         time.Time      `json:"last_updated"`
 }
 
 type SeriesCoverageSummary struct {
-	SeriesID           string          `json:"series_id"`
-	TotalSeasons       int             `json:"total_seasons"`
-	TotalEpisodes      int             `json:"total_episodes"`
-	TotalDiscovered    int             `json:"total_discovered"`
-	OverallCoverage    float64         `json:"overall_coverage"`
-	SeasonReports      []CoverageReport `json:"season_reports"`
-	CriticalGaps       int             `json:"critical_gaps"`
-	HighPriorityGaps   int             `json:"high_priority_gaps"`
-	LastUpdated        time.Time       `json:"last_updated"`
+	SeriesID         string           `json:"series_id"`
+	TotalSeasons     int              `json:"total_seasons"`
+	TotalEpisodes    int              `json:"total_episodes"`
+	TotalDiscovered  int              `json:"total_discovered"`
+	OverallCoverage  float64          `json:"overall_coverage"`
+	SeasonReports    []CoverageReport `json:"season_reports"`
+	CriticalGaps     int              `json:"critical_gaps"`
+	HighPriorityGaps int              `json:"high_priority_gaps"`
+	LastUpdated      time.Time        `json:"last_updated"`
 }
 
 func NewEpisodeCoverageService(db *database.Database, episodeDiscovery *EpisodeDiscoveryService, cacheService *CacheService) *EpisodeCoverageService {
@@ -60,56 +60,71 @@ func NewEpisodeCoverageService(db *database.Database, episodeDiscovery *EpisodeD
 }
 
 // AnalyzeCoverage performs comprehensive coverage analysis for a series/season
-func (s *EpisodeCoverageService) AnalyzeCoverage(seriesID string, season int) (*CoverageReport, error) {
-	log.Debugf("CoverageService: Analyzing coverage for %s S%d", seriesID, season)
-	
-	// Get episode discovery data
-	discovery, err := s.episodeDiscovery.DiscoverEpisodes(seriesID, season)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get episode discovery data: %w", err)
+// AnalyzeCoverageFromDiscovery performs coverage analysis using an existing
+// EpisodeDiscoveryResult (avoids triggering network/indexer calls).
+func (s *EpisodeCoverageService) AnalyzeCoverageWithDiscovery(seriesID string, season int, discovery *EpisodeDiscoveryResult) (*CoverageReport, error) {
+	log.Debugf("CoverageService: Analyzing coverage (from discovery) for %s S%d", seriesID, season)
+	if discovery == nil {
+		return nil, fmt.Errorf("discovery result is required for AnalyzeCoverageWithDiscovery")
 	}
-	
+
 	// Get detailed episode information
 	episodes, err := s.database.GetDiscoveredEpisodes(seriesID, season)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get discovered episodes: %v", err)
 	}
-	
+
 	// Analyze gaps
 	gaps := s.detectCoverageGaps(seriesID, season, episodes, discovery)
-	
+
 	// Calculate quality distribution
 	qualityDistribution := s.calculateQualityDistribution(episodes)
-	
+
 	// Count gaps by severity
 	gapCount := len(gaps)
-	
+
 	// Calculate total episodes from discovered and missing episodes
 	totalEpisodes := len(discovery.DiscoveredEpisodes) + len(discovery.MissingEpisodes)
-	
+
 	return &CoverageReport{
-		SeriesID:           seriesID,
-		SeasonNumber:       season,
-		TotalEpisodes:      totalEpisodes,
-		DiscoveredEpisodes: len(discovery.DiscoveredEpisodes),
-		CoveragePercentage: discovery.CoveragePercentage,
+		SeriesID:            seriesID,
+		SeasonNumber:        season,
+		TotalEpisodes:       totalEpisodes,
+		DiscoveredEpisodes:  len(discovery.DiscoveredEpisodes),
+		CoveragePercentage:  discovery.CoveragePercentage,
 		QualityDistribution: qualityDistribution,
-		Gaps:               gaps,
-		GapCount:           gapCount,
-		LastUpdated:        time.Now(),
+		Gaps:                gaps,
+		GapCount:            gapCount,
+		LastUpdated:         time.Now(),
 	}, nil
+}
+
+// AnalyzeCoverageFresh performs a fresh discovery then runs coverage analysis.
+// AnalyzeCoverage performs a fresh discovery then runs coverage analysis.
+func (s *EpisodeCoverageService) AnalyzeCoverage(seriesID string, season int) (*CoverageReport, error) {
+	log.Debugf("CoverageService: Performing fresh discovery for AnalyzeCoverage %s S%d", seriesID, season)
+	if s.episodeDiscovery == nil {
+		return nil, fmt.Errorf("episode discovery service not configured")
+	}
+
+	discovery, err := s.episodeDiscovery.DiscoverEpisodes(seriesID, season)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get episode discovery data: %w", err)
+	}
+
+	return s.AnalyzeCoverageWithDiscovery(seriesID, season, discovery)
 }
 
 // detectCoverageGaps identifies various types of coverage gaps
 func (s *EpisodeCoverageService) detectCoverageGaps(seriesID string, season int, episodes []database.EpisodeDiscovery, discovery *EpisodeDiscoveryResult) []CoverageGap {
 	var gaps []CoverageGap
-	
+
 	// Group episodes by episode number
 	episodeMap := make(map[int][]database.EpisodeDiscovery)
 	for _, ep := range episodes {
 		episodeMap[ep.EpisodeNumber] = append(episodeMap[ep.EpisodeNumber], ep)
 	}
-	
+
 	// Check for missing episodes
 	for _, missingEpisode := range discovery.MissingEpisodes {
 		gap := CoverageGap{
@@ -117,7 +132,7 @@ func (s *EpisodeCoverageService) detectCoverageGaps(seriesID string, season int,
 			SeasonNumber:  season,
 			EpisodeNumber: missingEpisode,
 			GapType:       "missing",
-			Severity:      s.determineMissingEpisodeSeverity(missingEpisode, len(discovery.DiscoveredEpisodes)+len(discovery.MissingEpisodes)),
+			Severity:      ComputeMissingEpisodeSeverity(missingEpisode, len(discovery.DiscoveredEpisodes)+len(discovery.MissingEpisodes)),
 			Description:   fmt.Sprintf("Episode %d is completely missing from torrent sources", missingEpisode),
 			Recommendations: []string{
 				"Search for alternative episode numbering formats",
@@ -128,13 +143,13 @@ func (s *EpisodeCoverageService) detectCoverageGaps(seriesID string, season int,
 		}
 		gaps = append(gaps, gap)
 	}
-	
+
 	// Check for quality gaps
 	for episodeNum, episodeList := range episodeMap {
 		qualityGaps := s.detectQualityGaps(seriesID, season, episodeNum, episodeList)
 		gaps = append(gaps, qualityGaps...)
 	}
-	
+
 	// Check for single source episodes (reliability risk)
 	for episodeNum, episodeList := range episodeMap {
 		if len(episodeList) == 1 {
@@ -155,33 +170,33 @@ func (s *EpisodeCoverageService) detectCoverageGaps(seriesID string, season int,
 			gaps = append(gaps, gap)
 		}
 	}
-	
+
 	// Sort gaps by severity (critical first)
 	sort.Slice(gaps, func(i, j int) bool {
 		severityOrder := map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
 		return severityOrder[gaps[i].Severity] > severityOrder[gaps[j].Severity]
 	})
-	
+
 	return gaps
 }
 
 // detectQualityGaps identifies episodes with poor quality options
 func (s *EpisodeCoverageService) detectQualityGaps(seriesID string, season, episodeNum int, episodes []database.EpisodeDiscovery) []CoverageGap {
 	var gaps []CoverageGap
-	
+
 	// Check if episode has high quality options
 	hasHighQuality := false
 	hasMediumQuality := false
-	
+
 	for _, ep := range episodes {
-		quality := ep.Quality
-		if quality == "4K" || quality == "2160p" || quality == "1080p" {
+		quality := NormalizeQuality(ep.Quality)
+		if IsHighQuality(quality) {
 			hasHighQuality = true
-		} else if quality == "720p" || quality == "HD" {
+		} else if IsMediumQuality(quality) {
 			hasMediumQuality = true
 		}
 	}
-	
+
 	// Create quality gap if no high quality available
 	if !hasHighQuality && hasMediumQuality {
 		gap := CoverageGap{
@@ -216,59 +231,51 @@ func (s *EpisodeCoverageService) detectQualityGaps(seriesID string, season, epis
 		}
 		gaps = append(gaps, gap)
 	}
-	
+
 	return gaps
 }
 
 // determineMissingEpisodeSeverity determines severity based on episode position
+// determineMissingEpisodeSeverity is deprecated in favor of ComputeMissingEpisodeSeverity
 func (s *EpisodeCoverageService) determineMissingEpisodeSeverity(episodeNum, totalEpisodes int) string {
-	// Early episodes are more critical
-	if episodeNum <= 3 {
-		return "critical"
-	} else if episodeNum <= 6 {
-		return "high"
-	} else if episodeNum <= totalEpisodes/2 {
-		return "medium"
-	} else {
-		return "low"
-	}
+	return ComputeMissingEpisodeSeverity(episodeNum, totalEpisodes)
 }
 
 // calculateQualityDistribution calculates the distribution of quality options
 func (s *EpisodeCoverageService) calculateQualityDistribution(episodes []database.EpisodeDiscovery) map[string]int {
 	distribution := make(map[string]int)
-	
+
 	for _, ep := range episodes {
 		distribution[ep.Quality]++
 	}
-	
+
 	return distribution
 }
 
 // GetSeriesCoverageSummary provides comprehensive coverage summary for a series
 func (s *EpisodeCoverageService) GetSeriesCoverageSummary(seriesID string) (*SeriesCoverageSummary, error) {
 	log.Debugf("CoverageService: Generating coverage summary for series %s", seriesID)
-	
+
 	// Get series stats
 	stats, err := s.episodeDiscovery.GetSeriesEpisodeStats(seriesID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get series stats: %w", err)
 	}
-	
+
 	// Generate coverage reports for each season
 	var seasonReports []CoverageReport
 	criticalGaps := 0
 	highPriorityGaps := 0
-	
+
 	for _, seasonStat := range stats.SeasonStats {
 		report, err := s.AnalyzeCoverage(seriesID, seasonStat.SeasonNumber)
 		if err != nil {
 			log.Errorf("CoverageService: Failed to analyze season %d: %v", seasonStat.SeasonNumber, err)
 			continue
 		}
-		
+
 		seasonReports = append(seasonReports, *report)
-		
+
 		// Count gaps by severity
 		for _, gap := range report.Gaps {
 			if gap.Severity == "critical" {
@@ -278,7 +285,7 @@ func (s *EpisodeCoverageService) GetSeriesCoverageSummary(seriesID string) (*Ser
 			}
 		}
 	}
-	
+
 	return &SeriesCoverageSummary{
 		SeriesID:         seriesID,
 		TotalSeasons:     stats.TotalSeasons,
@@ -298,10 +305,10 @@ func (s *EpisodeCoverageService) ValidateCoverageCompleteness(seriesID string, s
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to analyze coverage: %w", err)
 	}
-	
+
 	// Check coverage percentage
 	coverageMet := report.CoveragePercentage >= minCoveragePercent
-	
+
 	// Check for critical gaps
 	hasCriticalGaps := false
 	for _, gap := range report.Gaps {
@@ -310,10 +317,10 @@ func (s *EpisodeCoverageService) ValidateCoverageCompleteness(seriesID string, s
 			break
 		}
 	}
-	
+
 	// Coverage is complete if percentage is met and no critical gaps
 	complete := coverageMet && !hasCriticalGaps
-	
+
 	return complete, report, nil
 }
 
@@ -323,16 +330,16 @@ func (s *EpisodeCoverageService) GetCoverageRecommendations(seriesID string, sea
 	if err != nil {
 		return nil, fmt.Errorf("failed to analyze coverage: %w", err)
 	}
-	
+
 	var recommendations []string
-	
+
 	// Coverage percentage recommendations
 	if report.CoveragePercentage < 80 {
-		recommendations = append(recommendations, 
-			fmt.Sprintf("Coverage is low (%.1f%%). Consider expanding search criteria or adding more indexers.", 
+		recommendations = append(recommendations,
+			fmt.Sprintf("Coverage is low (%.1f%%). Consider expanding search criteria or adding more indexers.",
 				report.CoveragePercentage))
 	}
-	
+
 	// Quality distribution recommendations
 	highQualityCount := 0
 	for quality, count := range report.QualityDistribution {
@@ -340,19 +347,19 @@ func (s *EpisodeCoverageService) GetCoverageRecommendations(seriesID string, sea
 			highQualityCount += count
 		}
 	}
-	
+
 	if highQualityCount == 0 {
-		recommendations = append(recommendations, 
+		recommendations = append(recommendations,
 			"No high quality (1080p+) episodes found. Focus on Blu-ray and WEB-DL sources.")
 	}
-	
+
 	// Gap-specific recommendations
 	for _, gap := range report.Gaps {
 		if gap.Severity == "critical" || gap.Severity == "high" {
 			recommendations = append(recommendations, gap.Recommendations...)
 		}
 	}
-	
+
 	// Remove duplicates
 	uniqueRecommendations := make(map[string]bool)
 	var finalRecommendations []string
@@ -362,7 +369,7 @@ func (s *EpisodeCoverageService) GetCoverageRecommendations(seriesID string, sea
 			finalRecommendations = append(finalRecommendations, rec)
 		}
 	}
-	
+
 	return finalRecommendations, nil
 }
 
@@ -372,7 +379,7 @@ func (s *EpisodeCoverageService) ExportCoverageReport(seriesID string, format st
 	if err != nil {
 		return nil, fmt.Errorf("failed to get coverage summary: %w", err)
 	}
-	
+
 	switch format {
 	case "json":
 		return json.MarshalIndent(summary, "", "  ")
@@ -387,7 +394,7 @@ func (s *EpisodeCoverageService) ExportCoverageReport(seriesID string, format st
 func (s *EpisodeCoverageService) exportCSV(summary *SeriesCoverageSummary) []byte {
 	// Simple CSV export - could be enhanced
 	csv := "Series ID,Season,Total Episodes,Discovered,Coverage %,Critical Gaps,High Priority Gaps\n"
-	
+
 	for _, report := range summary.SeasonReports {
 		criticalGaps := 0
 		highGaps := 0
@@ -398,11 +405,11 @@ func (s *EpisodeCoverageService) exportCSV(summary *SeriesCoverageSummary) []byt
 				highGaps++
 			}
 		}
-		
+
 		csv += fmt.Sprintf("%s,%d,%d,%d,%.1f,%d,%d\n",
 			report.SeriesID, report.SeasonNumber, report.TotalEpisodes,
 			report.DiscoveredEpisodes, report.CoveragePercentage, criticalGaps, highGaps)
 	}
-	
+
 	return []byte(csv)
 }

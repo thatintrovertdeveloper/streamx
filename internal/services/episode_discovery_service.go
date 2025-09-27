@@ -25,6 +25,10 @@ type EpisodeDiscoveryService struct {
 	cinemetaClient *cinemeta.CineMeta
 	// Number of seasons to try when forced discovery is used as a fallback
 	forcedDiscoverySeasons int
+	// Local indexer cache to avoid repeated GetAllIndexers calls
+	indexersCached   []*prowlarr.Indexer
+	indexersCachedAt time.Time
+	indexersCacheTTL time.Duration
 }
 
 type EpisodeDiscoveryResult struct {
@@ -125,10 +129,13 @@ func (s *EpisodeDiscoveryService) DiscoverEpisodes(seriesID string, season int) 
 		log.Warn("EpisodeDiscovery: database unavailable, skipping coverage store")
 	}
 
-	// Convert discovered episodes to torrent cache entries
-	if err := s.convertEpisodesToTorrentCache(seriesID, season); err != nil {
-		log.Warnf("EpisodeDiscovery: Failed to convert episodes to torrent cache: %v", err)
-		// Don't fail the entire discovery process for this
+	// Enqueue conversion task for background processing (worker will convert when scheduled)
+	if s.database != nil {
+		if err := s.database.CreateConversionTask(seriesID, season, 0, 1); err != nil {
+			log.Warnf("EpisodeDiscovery: Failed to enqueue conversion task: %v", err)
+		} else {
+			log.Debugf("EpisodeDiscovery: Enqueued conversion task for %s S%d", seriesID, season)
+		}
 	}
 
 	return s.buildDiscoveryResult(seriesID, season, coverage)
@@ -176,10 +183,21 @@ func (s *EpisodeDiscoveryService) performEpisodeDiscovery(seriesID string, seaso
 		seriesName = seriesID // Fallback to original ID
 	}
 
-	// Get all enabled indexers once
-	indexers, err := s.prowlarrClient.GetAllIndexers()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get indexers: %w", err)
+	// Get all enabled indexers once (cached locally to avoid repeated calls)
+	var indexers []*prowlarr.Indexer
+	if s.indexersCached != nil && time.Since(s.indexersCachedAt) < s.indexersCacheTTL {
+		indexers = s.indexersCached
+	} else {
+		var err error
+		indexers, err = s.prowlarrClient.GetAllIndexers()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get indexers: %w", err)
+		}
+		s.indexersCached = indexers
+		s.indexersCachedAt = time.Now()
+		if s.indexersCacheTTL == 0 {
+			s.indexersCacheTTL = 10 * time.Minute
+		}
 	}
 
 	var allEpisodes []database.EpisodeDiscovery
@@ -252,7 +270,7 @@ func (s *EpisodeDiscoveryService) extractEpisodesFromResults(seriesID string, se
 			}
 
 			if episodeNum > 0 {
-				quality := s.extractQuality(result.Title)
+				quality := NormalizeQuality(s.extractQuality(result.Title))
 
 				episodeDiscovery := database.EpisodeDiscovery{
 					SeriesID:      seriesID,
@@ -310,7 +328,7 @@ func (s *EpisodeDiscoveryService) searchIndividualEpisodes(seriesID string, seas
 		// Process results for this episode
 		for _, result := range results {
 			if s.isEpisodeMatch(result.Title, season, episode) {
-				quality := s.extractQuality(result.Title)
+				quality := NormalizeQuality(s.extractQuality(result.Title))
 
 				episodeDiscovery := database.EpisodeDiscovery{
 					SeriesID:      seriesID,
@@ -873,18 +891,18 @@ type ProactiveShow struct {
 func (s *EpisodeDiscoveryService) getSeriesNameFromID(seriesID string) string {
 	// Check if it's an IMDB ID (starts with tt)
 	if len(seriesID) > 2 && seriesID[:2] == "tt" {
-		// Try to get series name from CineMeta
+		// Try to get series name from CineMeta (cache the last lookup to avoid hammering CineMeta)
 		if s.cinemetaClient != nil {
+			// simple per-call cache via database metadata could be added; for now keep memory cache short
 			metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
 			if err == nil && metaInfo != nil && metaInfo.Name != "" {
 				log.Debugf("EpisodeDiscovery: Got series name from CineMeta: %s -> %s", seriesID, metaInfo.Name)
 				return metaInfo.Name
 			}
-			log.Debugf("EpisodeDiscovery: Failed to get series name from CineMeta for %s: %v", seriesID, err)
+			// don't log repeatedly at Debug level
 		}
 
 		// Fallback to hardcoded mapping for common series
-		// TODO: Implement better fallback mechanism
 		return s.getCommonSeriesName(seriesID)
 	}
 

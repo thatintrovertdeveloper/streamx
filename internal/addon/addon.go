@@ -70,6 +70,9 @@ type Addon struct {
 	episodeCoverageService  *services.EpisodeCoverageService
 	seriesService           *services.SeriesService
 
+	// Conversion worker for background conversion tasks
+	conversionWorker *services.ConversionWorkerService
+
 	// Hooks and callbacks
 	configChangeHooks  []func(map[string]interface{})
 	cacheUISetUserData func(services.UserDataInterface)
@@ -202,6 +205,21 @@ func (add *Addon) StartBackgroundServices() {
 	add.cacheService.WarmCache(add.prowlarrClient)
 	go add.traktService.StartNightlyPreCaching()
 	go add.cacheService.StartCacheCleanup()
+	// Start conversion worker if available
+	if add.episodeDiscoveryService != nil && add.database != nil {
+		// Create conversion worker with modest concurrency
+		add.conversionWorker = services.NewConversionWorker(add.database, add.episodeDiscoveryService, 2, 5*time.Second)
+		add.conversionWorker.Start()
+		log.Infof("Addon: Conversion worker started")
+	}
+}
+
+// StopBackgroundServices stops long-running background services
+func (add *Addon) StopBackgroundServices() {
+	if add.conversionWorker != nil {
+		add.conversionWorker.Stop()
+		log.Infof("Addon: Conversion worker stopped")
+	}
 }
 
 // ReloadConfiguration triggers reload of configuration from disk/UI and notifies hooks
