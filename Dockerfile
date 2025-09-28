@@ -52,10 +52,6 @@ COPY --from=web-build /web-new/dist /bin/web-ui-new
 # Copy logo for web UI
 COPY --from=go-build /src/internal/static/logo.svg /bin/logo.svg
 
-# Remove shell-based startup/renewal scripts; server handles cert refresh and startup
-RUN rm -f /usr/local/bin/renew-certs.sh || true
-RUN rm -f /bin/start-streamx.sh || true
-
 # Set environment variables for web UI directories
 ENV WEB_UI_DIR=/bin/web-ui
 ENV WEB_UI_NEW_DIR=/bin/web-ui-new

@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import React, { useState, useEffect } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
@@ -8,12 +8,28 @@ import { TraktResult } from '../types'
 export default function TraktSearchTab() {
   const { showNotification } = useNotifications()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const [mode, setMode] = useState<'search' | 'trending' | 'popular' | 'anticipated'>('search')
   const [query, setQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [contentType, setContentType] = useState<'movie' | 'series'>('movie')
   const [page, setPage] = useState(1)
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set())
+
+  // Restore mode from URL parameters when returning from details page
+  useEffect(() => {
+    const urlMode = searchParams.get('mode')
+    if (urlMode && ['search', 'trending', 'popular', 'anticipated'].includes(urlMode)) {
+      setMode(urlMode as 'search' | 'trending' | 'popular' | 'anticipated')
+      // Clean up the URL by removing the mode parameter
+      if (urlMode !== 'search') {
+        const newSearchParams = new URLSearchParams(searchParams)
+        newSearchParams.delete('mode')
+        const newUrl = newSearchParams.toString() ? `/?${newSearchParams.toString()}` : '/'
+        navigate(newUrl, { replace: true })
+      }
+    }
+  }, [searchParams, navigate])
   const [showFilters, setShowFilters] = useState(false)
   
   // Advanced filters
@@ -349,6 +365,7 @@ export default function TraktSearchTab() {
           title: encodeURIComponent(item.title),
           imdbId: item.imdb_id,
           type: item.type,
+          mode: mode, // Include current mode (trending/popular/anticipated/search)
           ...(item.tmdb_id && { tmdbId: item.tmdb_id.toString() }),
           ...(item.poster && { poster: item.poster })
         })

@@ -2,11 +2,11 @@ import React, { useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
 import { NotificationProvider } from './components/NotificationProvider'
 import TraktSearchTab from './pages/TraktSearchTab'
-import DashboardTab from './pages/DashboardTab'
+import DatabaseTab from './pages/DatabaseTab'
 import SettingsTab from './pages/SettingsTab'
 import ItemDetailsPage from './pages/ItemDetailsPage'
 
-type TabType = 'trakt' | 'dashboard' | 'settings'
+type TabType = 'trakt' | 'database' | 'settings'
 
 function AppContent() {
   const location = useLocation()
@@ -15,7 +15,7 @@ function AppContent() {
   // Determine active tab based on current route
   const getActiveTab = (): TabType => {
     if (location.pathname.startsWith('/details')) return 'trakt' // Default to trakt when viewing details
-    if (location.pathname === '/dashboard') return 'dashboard'
+    if (location.pathname === '/database') return 'database'
     if (location.pathname === '/settings') return 'settings'
     return 'trakt'
   }
@@ -24,7 +24,7 @@ function AppContent() {
 
   const tabs = [
     { id: 'trakt' as TabType, label: 'Trakt Search', icon: '🔍', path: '/' },
-    { id: 'dashboard' as TabType, label: 'Dashboard', icon: '📊', path: '/dashboard' },
+    { id: 'database' as TabType, label: 'Database', icon: '🗄️', path: '/database' },
     { id: 'settings' as TabType, label: 'Settings', icon: '⚙️', path: '/settings' },
   ]
 
@@ -63,7 +63,7 @@ function AppContent() {
         <div className="tab-content">
           <Routes>
             <Route path="/" element={<TraktSearchTab />} />
-            <Route path="/dashboard" element={<DashboardTab />} />
+            <Route path="/database" element={<DatabaseTab />} />
             <Route path="/settings" element={<SettingsTab />} />
             <Route path="/details" element={<ItemDetailsPage />} />
           </Routes>

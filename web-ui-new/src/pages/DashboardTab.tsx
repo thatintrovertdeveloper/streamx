@@ -8,7 +8,7 @@ import Pagination from '../components/Pagination'
 import ConfirmationDialog from '../components/ConfirmationDialog'
 import { CacheItem, SelectedItem, CombinedRow } from '../types'
 
-export default function DashboardTab() {
+export default function DatabaseTab() {
   const { showNotification } = useNotifications()
   const queryClient = useQueryClient()
   
@@ -283,10 +283,10 @@ export default function DashboardTab() {
   }
 
   return (
-    <div className="dashboard-tab">
+    <div className="database-tab">
       <div className="tab-header">
-        <h2>Dashboard</h2>
-        <p>Manage your cached content</p>
+        <h2>Database</h2>
+        <p>Manage torrent database and cached content</p>
       </div>
 
       {/* Stats */}
@@ -416,4 +416,3 @@ export default function DashboardTab() {
     </div>
   )
 }
-

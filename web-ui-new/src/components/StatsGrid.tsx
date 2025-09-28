@@ -29,4 +29,3 @@ export default function StatsGrid({ movies, series, torrents, dbSize }: StatsGri
     </div>
   )
 }
-

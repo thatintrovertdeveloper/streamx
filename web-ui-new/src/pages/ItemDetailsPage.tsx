@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useMutation } from '@tanstack/react-query'
 import { api } from '../services/api'
 
 interface ItemDetails {
@@ -64,6 +65,29 @@ const ItemDetailsPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
   const [episodesPerPage] = useState(20) // Show 20 episodes per page for series
+  const [returnMode, setReturnMode] = useState<string>('search')
+  const [showNotification, setShowNotification] = useState<{type: 'success' | 'error', message: string} | null>(null)
+
+  // Pre-cache mutation
+  const cacheMutation = useMutation({
+    mutationFn: async (items: Array<{type: string, imdb_id: string, title: string}>) => {
+      const response = await api.post('/api/cache/request', { items })
+      return response.data
+    },
+    onSuccess: () => {
+      setShowNotification({ type: 'success', message: 'Pre-caching started successfully!' })
+      // Reload torrent data after a short delay to show new cached content
+      setTimeout(() => {
+        if (itemDetails) {
+          loadTorrentData(itemDetails.type, itemDetails.imdbId)
+        }
+      }, 2000)
+    },
+    onError: (error: any) => {
+      console.error('Pre-cache failed:', error)
+      setShowNotification({ type: 'error', message: 'Failed to start pre-caching' })
+    }
+  })
 
   useEffect(() => {
     const loadItemDetails = async () => {
@@ -72,6 +96,8 @@ const ItemDetailsPage: React.FC = () => {
         const imdbId = searchParams.get('imdbId')
         const type = searchParams.get('type') as 'movie' | 'series'
         const tmdbId = searchParams.get('tmdbId')
+        const mode = searchParams.get('mode') || 'search'
+        const cacheKey = searchParams.get('cacheKey')
 
         if (!title || !imdbId || !type) {
           setError('Missing required parameters')
@@ -86,11 +112,13 @@ const ItemDetailsPage: React.FC = () => {
           poster: searchParams.get('poster') || undefined
         })
 
+        setReturnMode(mode)
+
         // Load IMDB data
         await loadIMDBData(imdbId)
         
         // Load torrent data
-        await loadTorrentData(type, imdbId)
+        await loadTorrentData(type, imdbId, cacheKey || undefined)
 
       } catch (err) {
         console.error('Failed to load item details:', err)
@@ -116,10 +144,20 @@ const ItemDetailsPage: React.FC = () => {
     }
   }
 
-  const loadTorrentData = async (type: string, imdbId: string) => {
+  const loadTorrentData = async (type: string, imdbId: string, providedCacheKey?: string) => {
     try {
-      const cacheKey = `${type}:${imdbId}`
-      const response = await api.get(`/api/cache/content/${cacheKey}`)
+      let cacheKey: string
+      
+      if (providedCacheKey) {
+        // Use the provided cache key (properly decoded)
+        cacheKey = decodeURIComponent(providedCacheKey)
+      } else {
+        // Fallback to constructing cache key
+        cacheKey = `${type}:${imdbId}`
+      }
+      
+      console.log('Loading torrent data with cache key:', cacheKey)
+      const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)
       
       if (response.data && response.data.data && response.data.data.torrents) {
         setTorrents(response.data.data.torrents)
@@ -153,6 +191,27 @@ const ItemDetailsPage: React.FC = () => {
     return Math.ceil(torrents.length / episodesPerPage)
   }
 
+  const getReturnUrl = () => {
+    // For non-search modes, add the mode as a query parameter to restore the state
+    if (returnMode === 'search') {
+      return '/'
+    } else {
+      return `/?mode=${returnMode}`
+    }
+  }
+
+  const handlePreCache = () => {
+    if (!itemDetails) return
+    
+    const item = {
+      type: itemDetails.type,
+      imdb_id: itemDetails.imdbId,
+      title: itemDetails.title
+    }
+    
+    cacheMutation.mutate([item])
+  }
+
   const groupEpisodesBySeason = () => {
     if (itemDetails?.type !== 'series') return {}
     
@@ -169,6 +228,13 @@ const ItemDetailsPage: React.FC = () => {
       return (
         <div className="no-torrents">
           <p>No cached torrents available for this movie.</p>
+          <button
+            onClick={handlePreCache}
+            disabled={cacheMutation.isPending}
+            className="btn btn-success"
+          >
+            {cacheMutation.isPending ? 'Pre-caching...' : 'Pre-cache Movie'}
+          </button>
         </div>
       )
     }
@@ -214,6 +280,13 @@ const ItemDetailsPage: React.FC = () => {
       return (
         <div className="no-torrents">
           <p>No cached episodes available for this series.</p>
+          <button
+            onClick={handlePreCache}
+            disabled={cacheMutation.isPending}
+            className="btn btn-success"
+          >
+            {cacheMutation.isPending ? 'Pre-caching...' : 'Pre-cache Series'}
+          </button>
         </div>
       )
     }
@@ -267,8 +340,8 @@ const ItemDetailsPage: React.FC = () => {
       <div className="details-page error">
         <h2>Error</h2>
         <p>{error || 'Item not found'}</p>
-        <button onClick={() => navigate(-1)} className="btn btn-primary">
-          Go Back
+        <button onClick={() => navigate(getReturnUrl())} className="btn btn-primary">
+          Close
         </button>
       </div>
     )
@@ -276,9 +349,19 @@ const ItemDetailsPage: React.FC = () => {
 
   return (
     <div className="details-page">
+      {/* Notification */}
+      {showNotification && (
+        <div className={`notification ${showNotification.type}`}>
+          <span>{showNotification.message}</span>
+          <button onClick={() => setShowNotification(null)} className="notification-close">
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className="details-header">
-        <button onClick={() => navigate(-1)} className="btn btn-secondary">
-          ← Back
+        <button onClick={() => navigate(getReturnUrl())} className="btn btn-secondary">
+          ✕ Close
         </button>
         <h1>{itemDetails.title}</h1>
       </div>
@@ -344,4 +427,3 @@ const ItemDetailsPage: React.FC = () => {
 }
 
 export default ItemDetailsPage
-

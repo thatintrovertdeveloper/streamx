@@ -6,6 +6,16 @@ export type CacheItem = {
   content_type: 'movie' | 'series'
   torrent_count: number
   created_at: string
+  last_accessed?: string
+  season?: number
+  episode?: number
+  is_episode?: boolean
+  series_title?: string
+  seeders?: number
+  best_quality?: string
+  max_seeders?: number
+  has_magnet?: boolean
+  dimension?: string
 }
 
 export type SelectedItem = {
@@ -25,11 +35,21 @@ export type CombinedRow = {
   content_type: 'movie' | 'series'
   torrents?: number
   created_at?: string
+  last_accessed?: string
   status: string
   year?: number
   cache_key?: string
   cacheItem?: CacheItem
   traktItem?: TraktResult
+  season?: number
+  episode?: number
+  is_episode?: boolean
+  series_title?: string
+  seeders?: number
+  best_quality?: string
+  max_seeders?: number
+  has_magnet?: boolean
+  dimension?: string
 }
 
 export type TraktResult = {
@@ -71,4 +91,31 @@ export type TraktResult = {
     }>
     overall_coverage_percentage?: number
   }
+}
+
+export type TorrentDetail = {
+  id: string
+  title: string
+  size: number
+  seeders: number
+  leechers: number
+  quality: string
+  resolution?: number
+  indexer: string
+  magnetUrl?: string
+  infoHash?: string
+  downloadUrl?: string
+  publishedAt: string
+}
+
+export type DatabaseStats = {
+  total_movies: number
+  total_series: number
+  total_torrents: number
+  database_size_mb: number
+  total_episodes?: number
+  total_seasons?: number
+  avg_quality?: string
+  oldest_torrent?: string
+  newest_torrent?: string
 }
