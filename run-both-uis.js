@@ -50,3 +50,4 @@ console.log('\n✅ Both UIs are starting...');
 console.log('📊 Original UI: http://localhost:5173');
 console.log('✨ New UI: http://localhost:5174');
 console.log('\nPress Ctrl+C to stop both servers.\n');
+

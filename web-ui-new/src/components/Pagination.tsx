@@ -76,3 +76,4 @@ export default function Pagination({ currentPage, totalPages, onPageChange }: Pa
     </div>
   )
 }
+
