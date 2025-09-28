@@ -65,7 +65,7 @@ func (tc *TraktCache) GetTrendingMovies(limit int) ([]*trakt.TraktMovie, error) 
 		limit = defaultLimit
 	}
 
-	category := "trending_movies"
+	category := fmt.Sprintf("trending_movies_%d", limit)
 
 	// Try cache first
 	if movies := tc.getCachedMovies(category); movies != nil {
@@ -97,7 +97,7 @@ func (tc *TraktCache) GetPopularMovies(limit int) ([]*trakt.TraktMovie, error) {
 		limit = defaultLimit
 	}
 
-	category := "popular_movies"
+	category := fmt.Sprintf("popular_movies_%d", limit)
 
 	// Try cache first
 	if movies := tc.getCachedMovies(category); movies != nil {
@@ -129,7 +129,7 @@ func (tc *TraktCache) GetTrendingShows(limit int) ([]*trakt.TraktShow, error) {
 		limit = defaultLimit
 	}
 
-	category := "trending_shows"
+	category := fmt.Sprintf("trending_shows_%d", limit)
 
 	// Try cache first
 	if shows := tc.getCachedShows(category); shows != nil {
@@ -161,7 +161,7 @@ func (tc *TraktCache) GetPopularShows(limit int) ([]*trakt.TraktShow, error) {
 		limit = defaultLimit
 	}
 
-	category := "popular_shows"
+	category := fmt.Sprintf("popular_shows_%d", limit)
 
 	// Try cache first
 	if shows := tc.getCachedShows(category); shows != nil {

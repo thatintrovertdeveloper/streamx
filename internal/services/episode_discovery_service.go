@@ -785,7 +785,7 @@ func (s *EpisodeDiscoveryService) getTrendingShows(traktService *TraktService) (
 // getPopularShows retrieves popular shows from Trakt
 func (s *EpisodeDiscoveryService) getPopularShows(traktService *TraktService) ([]ProactiveShow, error) {
 	// Get popular shows from Trakt cache
-	popularShows, err := traktService.traktCache.GetPopularShows(15)
+	popularShows, err := traktService.traktCache.GetPopularShows(50)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get popular shows: %w", err)
 	}

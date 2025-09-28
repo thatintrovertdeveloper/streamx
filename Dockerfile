@@ -1,13 +1,18 @@
-# Multi-stage build for web UI
+# Multi-stage build for web UIs
 FROM node:18-alpine AS web-build
-WORKDIR /web
 
-# Install dependencies (generates package-lock.json if missing)
+# Build original web UI
+WORKDIR /web
 COPY web-ui/package*.json ./
 RUN npm install
-
-# Copy source files and build
 COPY web-ui/ ./
+RUN npm run build
+
+# Build new web UI
+WORKDIR /web-new
+COPY web-ui-new/package*.json ./
+RUN npm install
+COPY web-ui-new/ ./
 RUN npm run build
 
 FROM golang:1.22-alpine AS go-build
@@ -42,6 +47,7 @@ COPY --from=go-build /bin/server /bin/server
 
 # Copy web UI assets from web-build stage
 COPY --from=web-build /web/dist /bin/web-ui
+COPY --from=web-build /web-new/dist /bin/web-ui-new
 
 # Copy logo for web UI
 COPY --from=go-build /src/internal/static/logo.svg /bin/logo.svg
@@ -50,8 +56,9 @@ COPY --from=go-build /src/internal/static/logo.svg /bin/logo.svg
 RUN rm -f /usr/local/bin/renew-certs.sh || true
 RUN rm -f /bin/start-streamx.sh || true
 
-# Set environment variable for web UI directory
+# Set environment variables for web UI directories
 ENV WEB_UI_DIR=/bin/web-ui
+ENV WEB_UI_NEW_DIR=/bin/web-ui-new
 
 # Expose both HTTP and HTTPS ports
 EXPOSE 7000 7443

@@ -4,64 +4,51 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import api from '../services/api'
 import TorrentsModal from '../components/TorrentsModal'
-
-type CacheItem = {
-  cache_key: string
-  imdb_id: string
-  title: string
-  content_type: 'movie' | 'series'
-  torrent_count: number
-  created_at: string
-}
-
-type SelectedItem = {
-  key: string
-  source: 'cache' | 'trakt'
-  cache_key?: string
-  imdb_id?: string
-  title: string
-  content_type: 'movie' | 'series'
-}
-
-type CombinedRow = {
-  key: string
-  source: 'cache' | 'trakt'
-  title: string
-  imdb_id?: string
-  content_type: 'movie' | 'series'
-  torrents?: number
-  created_at?: string
-  status: string
-  year?: number
-  cache_key?: string
-  cacheItem?: CacheItem
-  traktItem?: TraktResult
-}
-
-type TraktResult = {
-  title: string
-  type: string
-  imdb_id?: string
-  year?: number
-  has_cache?: boolean
-  overview?: string
-  runtime?: number
-  language?: string
-  genres?: string[]
-}
+import StatsGrid from '../components/StatsGrid'
+import SearchForm from '../components/SearchForm'
+import BulkActions from '../components/BulkActions'
+import DataTable from '../components/DataTable'
+import Pagination from '../components/Pagination'
+import ConfirmationDialog from '../components/ConfirmationDialog'
+import { useNotifications } from '../components/NotificationProvider'
+import { useQueryClient } from '@tanstack/react-query'
+import { CacheItem, SelectedItem, CombinedRow, TraktResult } from '../types'
 
 export default function Dashboard() {
   const navigate = useNavigate()
+  const { showNotification } = useNotifications()
   const [page, setPage] = React.useState(1)
-  const [limit] = React.useState(25)
+  const [limit] = React.useState(50)
+  const [useInternalScroll, setUseInternalScroll] = React.useState<boolean | undefined>(undefined)
+  const prevInternalRef = React.useRef<boolean | undefined>(undefined)
   const [q, setQ] = React.useState('')
+  const [qSubmitted, setQSubmitted] = React.useState<string>('')
   const [type, setType] = React.useState<string>('')
   const [selected, setSelected] = React.useState<Record<string, SelectedItem>>({})
   const [traktResults, setTraktResults] = React.useState<TraktResult[]>([])
+  const [searchMode, setSearchMode] = React.useState<'cache' | 'trakt'>('cache')
+  const [newCachedCount, setNewCachedCount] = React.useState(0)
   const [working, setWorking] = React.useState(false)
   const [statusFilter, setStatusFilter] = React.useState<'all' | 'cached' | 'not_cached'>('all')
   const [sortKey, setSortKey] = React.useState<'title' | 'type' | 'year' | 'status'>('title')
   const [sortDir, setSortDir] = React.useState<'asc' | 'desc'>('asc')
+  
+  // Trakt filter parameters
+  const [years, setYears] = React.useState('')
+  const [genres, setGenres] = React.useState('')
+  const [languages, setLanguages] = React.useState('')
+  const [ratings, setRatings] = React.useState('')
+  const [confirmationDialog, setConfirmationDialog] = React.useState<{
+    isOpen: boolean
+    title: string
+    message: string
+    onConfirm: () => void
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {}
+  })
 
   const statsQuery = useQuery({
     queryKey: ['cache-stats'],
@@ -74,45 +61,151 @@ export default function Dashboard() {
   })
 
   const listQuery = useQuery({
-    queryKey: ['cache-content'],
+    // When trakt mode is active we fetch a large cached set and paginate client-side
+    // Otherwise use server-side pagination for the current page. Use qSubmitted so cached searches run only on Submit.
+    queryKey: ['cache-content', searchMode, page, limit, qSubmitted, type],
     queryFn: async () => {
-      const res = await api.get<any>('/api/cache/content', { page: 1, limit: 1000 })
-      let payload: any = res.data
-      if (payload && typeof payload === 'object' && payload.data) payload = payload.data
-      payload.content = payload.content || []
-      return payload as { content: CacheItem[] }
+      // Only fetch cached content when in cache mode
+      if (searchMode === 'cache') {
+        const params: any = {}
+        params.page = page
+        // request one extra item to detect if there is a next page when backend doesn't return total
+        params.limit = limit + 1
+        if (qSubmitted.trim()) params.search = qSubmitted.trim()
+        if (type) params.type = type
+        const res = await api.get<any>('/api/cache/content', params)
+        let payload: any = res.data
+        if (payload && typeof payload === 'object' && payload.data) payload = payload.data
+        // normalize
+        const content = payload.content || []
+        const pagination = payload.pagination || {}
+        const total = payload.total ?? payload.count ?? payload.total_items ?? pagination.total_count ?? null
+        const total_pages = pagination.total_pages ?? null
+        const server_limit = pagination.limit ?? params.limit
+        const hasMore = total == null ? (content.length > params.limit) : false
+        const pageContent = (content.length > params.limit) ? content.slice(0, params.limit) : content
+        return { content: pageContent, total, total_pages, server_limit, hasMore } as any
+      }
+      // Return empty for trakt mode (trakt results are handled separately)
+      return { content: [], total: 0, total_pages: 0, server_limit: limit, hasMore: false } as any
     },
     staleTime: 0,
   })
 
+  const queryClient = useQueryClient()
+
+  // SSE: listen for server cache updates and refresh or notify
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return
+    let es: EventSource | null = null
+    try {
+      es = new EventSource('/api/events')
+    } catch (err) {
+      return
+    }
+
+    const handleUpdate = (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse((ev as any).data || '{}')
+        // payload: { action: 'upsert'|'delete', item: {...} }
+        if (searchMode === 'trakt') {
+          setNewCachedCount(n => n + 1)
+        } else {
+          // refresh cached list for current page
+          queryClient.invalidateQueries(['cache-content'])
+        }
+      } catch (err) {
+        // ignore
+      }
+    }
+
+    es.addEventListener('cache_updated', handleUpdate)
+    es.addEventListener('cache_deleted', handleUpdate)
+
+    es.onerror = () => {
+      // on error, close and let browser retry
+      if (es) { try { es.close() } catch {} }
+      es = null
+    }
+
+    return () => { if (es) { try { es.close() } catch {} } }
+  }, [queryClient, searchMode])
+
   const traktQuery = useQuery({
-    queryKey: ['trakt-search', q, type],
-    enabled: false,
+    queryKey: ['trakt-search', q, type, years, genres, languages, ratings],
+    enabled: searchMode === 'trakt' && q.trim().length > 0,
+    staleTime: 0, // Always consider data stale to ensure fresh requests
     queryFn: async () => {
-      const res = await api.traktSearch({
-        scope: 'search',
-        query: q.trim(),
-        type: type || undefined,
-        limit: 24,
-      })
-      return res.data || {}
+      try {
+        const searchParams: any = {
+          scope: 'search',
+          query: q.trim(),
+          type: type || undefined,
+          limit: 100,
+        }
+        
+        // Add filter parameters if they have values
+        if (years.trim()) searchParams.years = years.trim()
+        if (genres.trim()) searchParams.genres = genres.trim()
+        if (languages.trim()) searchParams.languages = languages.trim()
+        if (ratings.trim()) searchParams.ratings = ratings.trim()
+        
+        console.log('Frontend: Sending Trakt search request with params:', JSON.stringify(searchParams, null, 2))
+        const res = await api.traktSearch(searchParams)
+        console.log('Frontend: Received Trakt search response:', JSON.stringify(res.data, null, 2))
+        return res.data || {}
+      } catch (error) {
+        console.error('Trakt search failed:', error)
+        // Return empty results on error
+        return { items: [] }
+      }
     },
   })
 
   React.useEffect(() => {
-    const items = traktQuery.data?.items
-    if (Array.isArray(items)) {
-      setTraktResults(items as TraktResult[])
+    if (searchMode === 'trakt') {
+      const items = traktQuery.data?.items
+      if (Array.isArray(items)) {
+        setTraktResults(items as TraktResult[])
+      }
+    } else {
+      // Clear Trakt results when switching to cache mode
+      setTraktResults([])
     }
-  }, [traktQuery.data])
+  }, [traktQuery.data, searchMode])
+
+  // Auto-trigger Trakt search when filters change (only if in trakt mode and query exists)
+  React.useEffect(() => {
+    if (searchMode === 'trakt' && q.trim()) {
+      console.log('Trakt filters changed, triggering search:', JSON.stringify({ q, type, years, genres, languages, ratings }, null, 2))
+      traktQuery.refetch()
+    }
+  }, [years, genres, languages, ratings, searchMode, q])
+
+  // when the user types a new query, clear trakt results if not in trakt mode (debounced)
+  React.useEffect(() => {
+    if (!q || searchMode === 'trakt') return
+    const t = setTimeout(() => {
+      setTraktResults([])
+      // restore previous internal scroll if we auto-enabled it for trakt
+      if (prevInternalRef.current !== undefined) {
+        setUseInternalScroll(prevInternalRef.current)
+        prevInternalRef.current = undefined
+      }
+    }, 250)
+    return () => clearTimeout(t)
+  }, [q, searchMode])
 
   React.useEffect(() => {
     if (!q.trim()) {
       setTraktResults([])
       setPage(1)
-      listQuery.refetch()
+      // ensure we refresh cached list when query cleared
+      if (searchMode === 'cache') {
+        listQuery.refetch()
+      }
     }
-  }, [q])
+  }, [q, searchMode])
 
   React.useEffect(() => {
     setPage(1)
@@ -137,10 +230,31 @@ export default function Dashboard() {
   }
 
   const cachedContent = (listQuery.data as any)?.content ?? []
-  const traktItems = traktResults
+  const totalCached = (listQuery.data as any)?.total ?? null
+  const hasMoreCached = (listQuery.data as any)?.hasMore ?? false
+  const traktItems = searchMode === 'trakt' ? traktResults : []
 
   const combinedRows = React.useMemo<CombinedRow[]>(() => {
-    const cachedRows: CombinedRow[] = cachedContent.map((item: CacheItem) => ({
+    // prefer trakt-provided year when available; fall back to extracting from title
+    const traktByImdb = new Map<string, number>()
+    for (const t of traktItems) {
+      if (t.imdb_id && t.year) traktByImdb.set(t.imdb_id, t.year)
+    }
+
+    const extractYearFromTitle = (title: string): number | undefined => {
+      if (!title) return undefined
+      // look for a 4-digit year like (2020) or 2020
+      const m = title.match(/(?:\(|\b)(19\d{2}|20\d{2})(?:\)|\b)/)
+      if (m) return Number(m[1])
+      return undefined
+    }
+
+      const cachedRows: CombinedRow[] = cachedContent.map((item: CacheItem) => {
+      const imdb = item.imdb_id || ''
+      const yearFromCache = (item as any).year ?? undefined
+      const yearFromTrakt = imdb ? traktByImdb.get(imdb) : undefined
+      const year = yearFromCache ?? yearFromTrakt ?? extractYearFromTitle(item.title)
+      return {
       key: item.cache_key,
       source: 'cache',
       title: item.title,
@@ -151,11 +265,23 @@ export default function Dashboard() {
       status: 'Cached',
       cache_key: item.cache_key,
       cacheItem: item,
-    }))
+        year,
+      }
+    })
 
-    const traktRows: CombinedRow[] = traktItems.map((item: TraktResult) => {
+    // trakt rows (only show when in trakt search mode)
+    const traktRows: CombinedRow[] = (searchMode === 'trakt' ? traktItems : []).map((item: TraktResult) => {
       const imdb = item.imdb_id || ''
       const status = item.has_cache ? 'Cached' : 'Not cached'
+      
+      // Create enhanced TraktResult with additional fields
+      const enhancedItem: TraktResult = {
+        ...item,
+        genres: item.genres || [],
+        languages: item.languages || (item.language ? [item.language] : []),
+        rating: item.rating || 0,
+      }
+      
       return {
         key: `trakt:${imdb || item.title}`,
         source: 'trakt',
@@ -164,54 +290,156 @@ export default function Dashboard() {
         content_type: item.type === 'series' ? 'series' : 'movie',
         status,
         year: item.year,
-        traktItem: item,
+        traktItem: enhancedItem,
       }
+    }).filter((row) => {
+      // Apply client-side filtering based on filter parameters
+      
+      // Language filtering
+      if (languages.trim()) {
+        const targetLanguages = languages.split(',').map(l => l.trim().toLowerCase())
+        const itemLanguages = row.traktItem?.languages || (row.traktItem?.language ? [row.traktItem.language] : [])
+        
+        // Only show items where ALL languages match the filter (exclusive filtering)
+        const hasOnlyTargetLanguages = itemLanguages.length > 0 && 
+          itemLanguages.every(lang => targetLanguages.includes(lang.toLowerCase()))
+        
+        if (!hasOnlyTargetLanguages) {
+          return false
+        }
+      }
+      
+      // Year filtering
+      if (years.trim()) {
+        const yearStr = years.trim()
+        const itemYear = row.year
+        
+        if (itemYear) {
+          if (yearStr.includes('-')) {
+            // Range filtering (e.g., "2020-2023")
+            const [startYear, endYear] = yearStr.split('-').map(y => parseInt(y.trim()))
+            if (itemYear < startYear || itemYear > endYear) {
+              return false
+            }
+          } else {
+            // Single year filtering
+            const targetYear = parseInt(yearStr)
+            if (itemYear !== targetYear) {
+              return false
+            }
+          }
+        } else if (yearStr && !isNaN(parseInt(yearStr))) {
+          // If filter is set but item has no year, exclude it
+          return false
+        }
+      }
+      
+      // Genre filtering
+      if (genres.trim()) {
+        const targetGenres = genres.split(',').map(g => g.trim().toLowerCase())
+        const itemGenres = row.traktItem?.genres || []
+        
+        // Show items where ANY genre matches (inclusive filtering)
+        const hasMatchingGenre = itemGenres.some(genre => 
+          targetGenres.includes(genre.toLowerCase())
+        )
+        
+        if (!hasMatchingGenre) {
+          return false
+        }
+      }
+      
+      // Rating filtering
+      if (ratings.trim()) {
+        const ratingStr = ratings.trim()
+        const itemRating = row.traktItem?.rating
+        
+        if (itemRating && itemRating > 0) {
+          if (ratingStr.includes('-')) {
+            // Range filtering (e.g., "70-90")
+            const [minRating, maxRating] = ratingStr.split('-').map(r => parseInt(r.trim()))
+            if (itemRating < minRating || itemRating > maxRating) {
+              return false
+            }
+          } else {
+            // Minimum rating filtering (e.g., "80")
+            const minRating = parseInt(ratingStr)
+            if (itemRating < minRating) {
+              return false
+            }
+          }
+        } else if (ratingStr && !isNaN(parseInt(ratingStr))) {
+          // If filter is set but item has no rating, exclude it
+          return false
+        }
+      }
+      
+      return true
     })
 
-    return [...cachedRows, ...traktRows]
-  }, [cachedContent, traktItems])
+    // Only show cached rows in cache mode, only trakt rows in trakt mode
+    if (searchMode === 'cache') {
+      return cachedRows
+    } else if (searchMode === 'trakt') {
+      return traktRows
+    } else {
+      // Fallback to cached rows if searchMode is undefined
+      return cachedRows
+    }
+  }, [cachedContent, traktItems, searchMode, languages, years, genres, ratings])
 
   const filteredRows = React.useMemo(() => {
-    const statusFiltered = combinedRows.filter(row => {
+    // cached entries are server-filtered by `q`; here we only apply status filter
+    return combinedRows.filter(row => {
       if (statusFilter === 'cached' && row.status !== 'Cached') return false
       if (statusFilter === 'not_cached' && row.status === 'Cached') return false
       return true
     })
-
-    if (!q.trim()) {
-      return statusFiltered
-    }
-
-    const queryLower = q.toLowerCase()
-    return statusFiltered.filter(row => {
-      const inTitle = row.title.toLowerCase().includes(queryLower)
-      const inImdb = row.imdb_id?.toLowerCase().includes(queryLower)
-      return inTitle || inImdb
-    })
-  }, [combinedRows, statusFilter, q])
+  }, [combinedRows, statusFilter])
 
   const visibleRows = React.useMemo(() => {
     const dir = sortDir === 'asc' ? 1 : -1
     return [...filteredRows].sort((a, b) => {
+      let primaryResult = 0
+      
       switch (sortKey) {
         case 'type':
-          return dir * a.content_type.localeCompare(b.content_type)
+          primaryResult = a.content_type.localeCompare(b.content_type)
+          break
         case 'year':
-          return dir * ((a.year || 0) - (b.year || 0))
+          primaryResult = (a.year || 0) - (b.year || 0)
+          break
         case 'status':
-          return dir * a.status.localeCompare(b.status)
+          primaryResult = a.status.localeCompare(b.status)
+          break
         case 'title':
         default:
-          return dir * a.title.localeCompare(b.title)
+          primaryResult = a.title.localeCompare(b.title)
+          break
       }
+      
+      // Apply sort direction to primary result
+      primaryResult *= dir
+      
+      // If primary sort is equal, use title as secondary sort for consistency
+      if (primaryResult === 0 && sortKey !== 'title') {
+        return a.title.localeCompare(b.title)
+      }
+      
+      return primaryResult
     })
   }, [filteredRows, sortKey, sortDir])
 
   const pagedRows = React.useMemo(() => {
-    const start = (page - 1) * limit
-    const end = start + limit
-    return visibleRows.slice(start, end)
-  }, [visibleRows, page, limit])
+    if (searchMode === 'trakt') {
+      // Client-side pagination for trakt results
+      const start = (page - 1) * limit
+      const end = start + limit
+      return visibleRows.slice(start, end)
+    }
+    // Server-side paged content already represents the page for cache results
+    return visibleRows
+  }, [visibleRows, page, limit, searchMode])
 
   const handleHeaderSort = (column: 'title' | 'type' | 'year' | 'status') => {
     if (sortKey === column) {
@@ -243,7 +471,7 @@ export default function Dashboard() {
 
   const handlePrecache = async (row: CombinedRow) => {
     if (!row.imdb_id) {
-      alert('IMDB ID not available for this entry.')
+      showNotification('error', 'IMDB ID not available for this entry.')
       return
     }
     try {
@@ -253,7 +481,9 @@ export default function Dashboard() {
         title: row.title,
         content_type: row.content_type,
       })
-      alert(`Pre-cache requested for ${row.title}`)
+      showNotification('success', `Pre-cache requested for ${row.title}`)
+    } catch (error) {
+      showNotification('error', 'Failed to request pre-cache. Please try again.')
     } finally {
       setWorking(false)
     }
@@ -262,7 +492,16 @@ export default function Dashboard() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setPage(1)
+    setSearchMode('cache')
     setTraktResults([])
+    // Clear Trakt-specific filters when switching to cache mode
+    setYears('')
+    setGenres('')
+    setLanguages('')
+    setRatings('')
+    setQSubmitted(q)
+    // Invalidate and refetch cache query to ensure fresh results
+    queryClient.invalidateQueries(['cache-content'])
     listQuery.refetch()
   }
 
@@ -271,57 +510,35 @@ export default function Dashboard() {
       setTraktResults([])
       return
     }
+    // Enter trakt search mode
+    setSearchMode('trakt')
+    setPage(1)
+    // remember and enable internal scroll to avoid layout jump
+    prevInternalRef.current = useInternalScroll
+    setUseInternalScroll(true)
+    // Invalidate and refetch trakt query to ensure fresh results
+    queryClient.invalidateQueries(['trakt-search'])
     traktQuery.refetch()
   }
 
-  return (
-    <div>
-      <h2>Dashboard</h2>
+  const handleSelectAll = (checked: boolean) => {
+    const next: Record<string, SelectedItem> = {}
+    if (checked) {
+      for (const row of pagedRows) {
+        next[row.key] = {
+          key: row.key,
+          source: row.source,
+          cache_key: row.cache_key,
+          imdb_id: row.imdb_id,
+          title: row.title,
+          content_type: row.content_type,
+        }
+      }
+    }
+    setSelected(next)
+  }
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 12 }}>
-        <Stat label="Movies" value={statsQuery.data?.total_movies ?? 0} />
-        <Stat label="Series" value={statsQuery.data?.total_series ?? 0} />
-        <Stat label="Torrents" value={statsQuery.data?.total_torrents ?? 0} />
-        <Stat label="DB (MB)" value={(statsQuery.data?.database_size_mb ?? 0).toFixed(1)} />
-      </div>
-
-      <form onSubmit={handleSubmit} style={{ marginTop: 16, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <input
-          placeholder="Search title"
-          value={q}
-          onChange={e => setQ(e.target.value)}
-          style={{ padding: 8, background: '#0f172a', color: '#e2e8f0', border: '1px solid #1f2937', borderRadius: 4, flex: 1 }}
-        />
-        <select value={type} onChange={e => setType(e.target.value)} style={{ padding: 8, background: '#0f172a', color: '#e2e8f0', border: '1px solid #1f2937', borderRadius: 4 }}>
-          <option value="">All</option>
-          <option value="movie">Movies</option>
-          <option value="series">Series</option>
-        </select>
-        <button type="submit" style={{ padding: '8px 16px', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: 4 }}>
-          Search
-        </button>
-        <button
-          type="button"
-          onClick={handleTraktSearch}
-          style={{ padding: '8px 16px', background: '#10b981', color: '#fff', border: 'none', borderRadius: 4 }}
-        >
-          Trakt search
-        </button>
-      </form>
-
-        {/* Bulk actions */}
-      <div style={{ marginTop: 16, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#cbd5e1' }}>
-          <span>Status:</span>
-          <select value={statusFilter} onChange={e => setStatusFilter(e.target.value as 'all' | 'cached' | 'not_cached')} style={{ padding: 6, background: '#0f172a', color: '#e2e8f0', border: '1px solid #1f2937', borderRadius: 4 }}>
-            <option value="all">All</option>
-            <option value="cached">Cached only</option>
-            <option value="not_cached">Not cached</option>
-          </select>
-        </label>
-        <button
-          disabled={Object.values(selected).filter(item => item.source === 'cache').length === 0 || working}
-          onClick={async () => {
+  const handleDeleteSelected = async () => {
             try {
               setWorking(true)
               for (const item of Object.values(selected)) {
@@ -334,11 +551,9 @@ export default function Dashboard() {
             } finally {
               setWorking(false)
             }
-          }}
-        >Delete selected</button>
-          <button
-            disabled={Object.keys(selected).length === 0 || working}
-            onClick={async () => {
+  }
+
+  const handleRequestSelected = async () => {
               try {
                 setWorking(true)
                 for (const item of Object.values(selected)) {
@@ -351,179 +566,180 @@ export default function Dashboard() {
               } finally {
                 setWorking(false)
               }
-            }}
-          >Request selected</button>
-          <button
-            disabled={working}
-            onClick={async () => {
-              if (!window.confirm('This will run a full database prune (keep top N per entry). Continue?')) return
+  }
+
+  const handleFullPrune = async () => {
+    setConfirmationDialog({
+      isOpen: true,
+      title: 'Confirm Database Prune',
+      message: 'This will run a full database prune (keep top N per entry). This action cannot be undone. Continue?',
+      onConfirm: async () => {
+        setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })
               try {
                 setWorking(true)
                 await api.post('/cache/prune-apply')
                 await statsQuery.refetch()
                 await listQuery.refetch()
-                alert('Full DB prune triggered (runs in background).')
+          showNotification('success', 'Full DB prune triggered (runs in background).')
+        } catch (error) {
+          showNotification('error', 'Failed to trigger database prune. Please try again.')
               } finally {
                 setWorking(false)
               }
-            }}
-          >Full DB Prune</button>
-          <button
-            disabled={working}
-            onClick={async () => {
+      }
+    })
+  }
+
+  const handleConvertAmbiguous = async () => {
               const imdb = prompt('IMDB ID to convert ambiguous rows for (e.g. tt5875444)')
               if (!imdb) return
               try {
                 setWorking(true)
                 const res = await api.post(`/cache/convert-ambiguous?imdbId=${encodeURIComponent(imdb)}`)
-                alert('Convert ambiguous rows started: ' + JSON.stringify(res.data))
+      showNotification('success', 'Convert ambiguous rows started successfully.')
                 await statsQuery.refetch()
                 await listQuery.refetch()
+    } catch (error) {
+      showNotification('error', 'Failed to convert ambiguous rows. Please try again.')
               } finally {
                 setWorking(false)
               }
-            }}
-          >Convert ambiguous rows</button>
-          {working && <span style={{ color: '#94a3b8' }}>Working…</span>}
-        </div>
+  }
 
-      <div style={{ marginTop: 8, border: '1px solid #1f2937', borderRadius: 6, overflow: 'visible' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead style={{ background: '#111827' }}>
-            <tr>
-              <Th>
-                <input
-                  type="checkbox"
-                  checked={pagedRows.length > 0 && pagedRows.every(row => !!selected[row.key])}
-                  onChange={e => {
-                    const next: Record<string, SelectedItem> = {}
-                    if (e.currentTarget.checked) {
-                      for (const row of pagedRows) {
-                        next[row.key] = {
-                          key: row.key,
-                          source: row.source,
-                          cache_key: row.cache_key,
-                          imdb_id: row.imdb_id,
-                          title: row.title,
-                          content_type: row.content_type,
-                        }
-                      }
-                    }
-                    setSelected(next)
-                  }}
-                />
-              </Th>
-              <Th onClick={() => handleHeaderSort('title')} style={{ cursor: 'pointer' }}>Title</Th>
-              <Th onClick={() => handleHeaderSort('type')} style={{ cursor: 'pointer' }}>Type</Th>
-              <Th onClick={() => handleHeaderSort('year')} style={{ cursor: 'pointer' }}>Year</Th>
-              <Th onClick={() => handleHeaderSort('status')} style={{ cursor: 'pointer' }}>Status</Th>
-              <Th>Actions</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {listQuery.isLoading && (
-              <tr><td colSpan={6} style={{ padding: 12 }}>Loading…</td></tr>
-            )}
-            {pagedRows.map((row) => {
-              const isSelected = !!selected[row.key]
-              const traktItem = row.traktItem
-              return (
-                <tr key={row.key}>
-                  <Td>
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={e => toggleSelection(row, e.currentTarget.checked)}
-                      disabled={row.source === 'trakt' && !row.imdb_id}
-                    />
-                  </Td>
-                  <Td>
-                    {row.source === 'cache' ? (
-                      <span
-                        role="link"
-                        tabIndex={0}
-                        onClick={() => openDetails(row.cacheItem!)}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetails(row.cacheItem!) } }}
-                        style={{ cursor: 'pointer', color: '#93c5fd', textDecoration: 'none' }}
-                        onMouseEnter={(e) => { (e.currentTarget as HTMLSpanElement).style.textDecoration = 'underline' }}
-                        onMouseLeave={(e) => { (e.currentTarget as HTMLSpanElement).style.textDecoration = 'none' }}
-                      >
-                        {row.title}
-                      </span>
-                    ) : (
-                      <div>
-                        <div style={{ color: '#e2e8f0' }}>{row.title}</div>
-                        {traktItem?.overview && (
-                          <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-                            {traktItem.overview.slice(0, 120)}{(traktItem.overview?.length ?? 0) > 120 ? '…' : ''}
+  return (
+    <div>
+      <h2>Dashboard</h2>
+
+      <StatsGrid
+        movies={statsQuery.data?.total_movies ?? 0}
+        series={statsQuery.data?.total_series ?? 0}
+        torrents={statsQuery.data?.total_torrents ?? 0}
+        dbSize={statsQuery.data?.database_size_mb ?? 0}
+      />
+
+      <SearchForm
+        query={q}
+        type={type}
+        searchMode={searchMode}
+        years={years}
+        genres={genres}
+        languages={languages}
+        ratings={ratings}
+        onQueryChange={(val: string) => { setQ(val) }}
+        onTypeChange={setType}
+        onYearsChange={setYears}
+        onGenresChange={setGenres}
+        onLanguagesChange={setLanguages}
+        onRatingsChange={setRatings}
+        onSubmit={handleSubmit}
+        onTraktSearch={handleTraktSearch}
+      />
+
+      {/* Debug panel (enable by adding ?debug=1 to URL) */}
+      {typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('debug') === '1' && (
+        <div style={{ marginTop: 12, padding: 12, border: '1px dashed #374151', borderRadius: 6 }}>
+          <div style={{ color: '#cbd5e1', marginBottom: 6 }}>Debug</div>
+          <div>q: {q}</div>
+          <div>searchMode: {searchMode}</div>
+          <div>page: {page}</div>
+          <div>limit: {limit}</div>
+          <div>useInternalScroll: {String(useInternalScroll)}</div>
+          <div>listQuery.isFetching: {String(listQuery.isFetching)}</div>
+          <div>listQuery.data: {JSON.stringify((listQuery.data as any) ?? {}, null, 2)}</div>
+          <div>traktQuery.data: {JSON.stringify((traktQuery.data as any) ?? {}, null, 2)}</div>
                           </div>
                         )}
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <BulkActions
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        selectedCount={Object.keys(selected).length}
+        cacheSelectedCount={Object.values(selected).filter(item => item.source === 'cache').length}
+        working={working}
+        onDeleteSelected={handleDeleteSelected}
+        onRequestSelected={handleRequestSelected}
+        onFullPrune={handleFullPrune}
+        onConvertAmbiguous={handleConvertAmbiguous}
+        />
+        <div style={{ marginLeft: 12 }}>
+          <label style={{ color: '#cbd5e1', marginRight: 8 }}>Internal table scroll</label>
+          <input type="checkbox" checked={!!useInternalScroll} onChange={e => setUseInternalScroll(e.currentTarget.checked ? true : undefined)} />
                       </div>
-                    )}
-                  </Td>
-                  <Td>{row.content_type}</Td>
-                  <Td>{row.year ?? '-'}</Td>
-                  <Td>{row.status}</Td>
-                  <Td>
-                    {row.source === 'cache' ? (
-                      <button onClick={() => openDetails(row.cacheItem!)} style={{ padding: '6px 12px', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: 4 }}>
-                        Details
-                      </button>
-                    ) : (
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          onClick={() => handlePrecache(row)}
-                          disabled={!row.imdb_id || working}
-                          style={{ padding: '6px 12px', background: row.status === 'Cached' ? '#4b5563' : '#22c55e', color: '#fff', border: 'none', borderRadius: 4 }}
-                        >
-                          {row.status === 'Cached' ? 'Cached' : 'Pre-cache'}
-                        </button>
-                        {row.imdb_id && (
-                          <a href={`https://www.imdb.com/title/${row.imdb_id}`} target="_blank" rel="noreferrer" style={{ padding: '6px 12px', background: '#0ea5e9', color: '#fff', borderRadius: 4 }}>
-                            IMDB
-                          </a>
-                        )}
-                      </div>
-                    )}
-                  </Td>
-                </tr>
-              )
-            })}
-            {visibleRows.length === 0 && !listQuery.isLoading && !traktQuery.isLoading && (
-              <tr><td colSpan={6} style={{ padding: 12 }}>No results</td></tr>
-            )}
-          </tbody>
-        </table>
       </div>
 
-      <div style={{ marginTop: 16 }}></div>
+      {searchMode === 'trakt' && (
+        <div style={{ marginTop: 8 }}>
+          <div className="trakt-badge" role="status" aria-live="polite">
+            <span>Trakt search active</span>
+            <button className="clear-btn" onClick={() => { 
+              setSearchMode('cache'); 
+              setTraktResults([]); 
+              setYears(''); 
+              setGenres(''); 
+              setLanguages(''); 
+              setRatings(''); 
+              setPage(1); 
+              setNewCachedCount(0) 
+            }} aria-label="Switch to cache search">Switch to Cache</button>
+          </div>
+        </div>
+      )}
 
-      <div style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <button disabled={page <= 1} onClick={() => setPage((p: number) => Math.max(1, p - 1))}>Prev</button>
-        <div>Page {page} / {Math.max(1, Math.ceil(visibleRows.length / limit))}</div>
-        <button disabled={page >= Math.max(1, Math.ceil(visibleRows.length / limit))} onClick={() => setPage((p: number) => p + 1)}>Next</button>
+      {newCachedCount > 0 && (
+        <div style={{ marginTop: 8 }}>
+          <button className="btn btn-primary" onClick={() => { queryClient.invalidateQueries(['cache-content']); setNewCachedCount(0) }}>
+            Refresh cached items ({newCachedCount})
+          </button>
+        </div>
+      )}
+
+      <DataTable
+        rows={pagedRows}
+        loading={listQuery.isLoading}
+        selected={selected}
+        onSelectAll={handleSelectAll}
+        onToggleSelection={toggleSelection}
+        onSort={handleHeaderSort}
+        onOpenDetails={openDetails}
+        onOpenTorrents={setTorrentsKey}
+        onPrecache={handlePrecache}
+        working={working}
+        useInternalScroll={useInternalScroll}
+      />
+
+      {(() => {
+        let totalPages
+        if (searchMode === 'trakt') {
+          totalPages = Math.max(1, Math.ceil(visibleRows.length / limit))
+        } else if (totalCached != null) {
+          totalPages = Math.max(1, Math.ceil(totalCached / limit))
+        } else {
+          // if backend didn't provide total, use hasMore flag to expose next page
+          totalPages = page + (hasMoreCached ? 1 : 0)
+        }
+        return (
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+        <div style={{ color: '#94a3b8' }}>Showing {pagedRows.length} of {searchMode === 'trakt' ? (visibleRows.length) : totalCached} entries</div>
+        <Pagination
+          currentPage={page}
+          totalPages={totalPages}
+          onPageChange={setPage}
+        />
       </div>
+        )
+      })()}
 
       <TorrentsModal open={modalOpen} onClose={closeModal} cacheKey={torrentsKey} />
+      <ConfirmationDialog
+        isOpen={confirmationDialog.isOpen}
+        title={confirmationDialog.title}
+        message={confirmationDialog.message}
+        onConfirm={confirmationDialog.onConfirm}
+        onCancel={() => setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })}
+      />
     </div>
   )
-}
-
-function Stat({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div style={{ background: '#0f172a', border: '1px solid #1f2937', borderRadius: 6, padding: 12 }}>
-      <div style={{ color: '#94a3b8', fontSize: 12 }}>{label}</div>
-      <div style={{ fontSize: 20, fontWeight: 600 }}>{value}</div>
-    </div>
-  )
-}
-
-function Th({ children }: { children: React.ReactNode }) {
-  return <th style={{ textAlign: 'left', padding: 10, borderBottom: '1px solid #1f2937', color: '#cbd5e1', fontWeight: 500 }}>{children}</th>
-}
-
-function Td({ children }: { children: React.ReactNode }) {
-  return <td style={{ padding: 10, borderBottom: '1px solid #0b1220' }}>{children}</td>
 }
 
 function normalizeTitle(title: string) {

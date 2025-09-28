@@ -673,6 +673,14 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		}
 	}
 
+	// Apply TMDB configuration
+	if tmdb, ok := yamlCfg["tmdb"].(map[string]interface{}); ok {
+		if apiKey, _ := tmdb["apiKey"].(string); apiKey != "" {
+			add.SetTmdbAPIKey(apiKey)
+			log.Infof("Applied TMDB configuration from YAML")
+		}
+	}
+
 	// Apply Transmission configuration
 	if transmission, ok := yamlCfg["transmission"].(map[string]interface{}); ok {
 		transmissionService := add.GetTransmissionService()
@@ -1107,6 +1115,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/configure", static.HandleConfigure)
 	app.Get("/:userData/configure", static.HandleConfigure)
 	app.Get("/cache-stats", add.HandleCacheStats)
+	app.Get("/cache-stats/by-type", add.HandleCacheStatsByType)
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
 	app.Get("/config/download-tags", add.HandleGetDownloadTags)
 	app.Post("/config/download-tags", add.HandleSetDownloadTags)
@@ -1382,6 +1391,8 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// Trakt routes
 	app.Get("/trakt/trending", add.HandleTraktTrending)
+	app.Get("/trakt/popular", add.HandleTraktPopular)
+	app.Get("/trakt/anticipated", add.HandleTraktAnticipated)
 	app.Get("/trakt/debug", add.HandleTraktDebug)
 	app.Get("/trakt/search", add.HandleTraktSearch)
 
@@ -1445,6 +1456,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// API Routes - Cache Management
 	app.Get("/api/cache/stats", cacheUIHandler.HandleGetCacheStats)
 	app.Get("/api/cache/content", cacheUIHandler.HandleGetCachedContent)
+	app.Get("/api/events", cacheUIHandler.HandleEvents)
 	app.Get("/api/cache/content/:cacheKey", cacheUIHandler.HandleGetCachedContentDetail)
 	app.Get("/api/cache/series/:groupKey", cacheUIHandler.HandleGetSeriesDetails)
 	app.Get("/api/cache/movies/:groupKey", cacheUIHandler.HandleGetMovieDetails)
@@ -1480,10 +1492,15 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/logging/level", add.HandleGetLogLevel)
 	app.Post("/api/logging/level", add.HandleSetLogLevel)
 	app.Get("/api/v1/logs", add.HandleGetLogs)
+
+	// TMDB API endpoints
+	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
+	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
 	app.Delete("/api/v1/logs", add.HandleClearLogs)
 
 	// Web UI routes (SPA fallback - serves built React app)
 	// This should come after API routes to avoid conflicts
+	app.Get("/new/*", static.HandleNewWebUI)
 	app.Get("/*", static.HandleWebUI)
 }
 

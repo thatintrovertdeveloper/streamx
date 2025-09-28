@@ -53,14 +53,21 @@ export default function TraktSearchPanel({ selected, onSelect, addSelected }: Tr
     queryKey: ['trakt-search-panel', mode, submittedQuery, contentType, page, pageSize],
     enabled: mode !== 'search' || submittedQuery.length > 0,
     queryFn: async () => {
-      const res = await api.traktSearch({
-        scope: mode,
-        query: submittedQuery,
-        type: contentType === 'all' ? undefined : contentType,
-        page,
-        limit: pageSize,
-      })
-      return res.data || {}
+      try {
+        const res = await api.traktSearch({
+          scope: mode,
+          query: submittedQuery,
+          type: contentType === 'all' ? undefined : contentType,
+          page,
+          limit: pageSize,
+        })
+        return res.data || {}
+      } catch (error) {
+        console.error('Trakt search failed:', error)
+        const errorMessage = error?.response?.data?.error || error?.message || 'Search failed'
+        setError(errorMessage)
+        return { items: [] }
+      }
     },
   })
 

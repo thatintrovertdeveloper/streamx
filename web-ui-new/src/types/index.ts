@@ -1,0 +1,74 @@
+export type CacheItem = {
+  cache_key: string
+  imdb_id: string
+  title: string
+  year?: number
+  content_type: 'movie' | 'series'
+  torrent_count: number
+  created_at: string
+}
+
+export type SelectedItem = {
+  key: string
+  source: 'cache' | 'trakt'
+  cache_key?: string
+  imdb_id?: string
+  title: string
+  content_type: 'movie' | 'series'
+}
+
+export type CombinedRow = {
+  key: string
+  source: 'cache' | 'trakt'
+  title: string
+  imdb_id?: string
+  content_type: 'movie' | 'series'
+  torrents?: number
+  created_at?: string
+  status: string
+  year?: number
+  cache_key?: string
+  cacheItem?: CacheItem
+  traktItem?: TraktResult
+}
+
+export type TraktResult = {
+  title: string
+  type: string
+  imdb_id?: string
+  year?: number
+  has_cache?: boolean
+  overview?: string
+  runtime?: number
+  language?: string
+  genres?: string[]
+  rating?: number
+  languages?: string[]
+  poster?: string
+  slug?: string
+  trakt_id?: number
+  tmdb_id?: number
+  tvdb_id?: number
+  certification?: string
+  network?: string
+  status?: string
+  first_aired?: string
+  released?: string
+  fanart?: string
+  country?: string
+  cache_status?: string
+  cache_stats?: {
+    series_id?: string
+    cached_seasons?: number[]
+    total_cached_seasons?: number
+    total_cached_episodes?: number
+    total_available_episodes?: number
+    season_details?: Record<number, {
+      season: number
+      cached_episodes: number
+      total_episodes?: number
+      coverage_percentage?: number
+    }>
+    overall_coverage_percentage?: number
+  }
+}

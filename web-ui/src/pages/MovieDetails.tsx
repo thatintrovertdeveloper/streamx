@@ -41,6 +41,7 @@ export default function MovieDetails() {
   }
 
   const [openRows, setOpenRows] = React.useState<Record<string, boolean>>({})
+  const [useInternalScroll, setUseInternalScroll] = React.useState<boolean | undefined>(undefined)
   // Auto open first entry once on load
   React.useEffect(() => {
     if (!detailsQuery.data?.entries || detailsQuery.data.entries.length === 0) return
@@ -52,13 +53,14 @@ export default function MovieDetails() {
   }, [detailsQuery.data])
 
   return (
-    <div>
+    <div className="page-inner">
       <h2>{detailsQuery.data?.title ?? 'Movie'}</h2>
       <div style={{ color: '#94a3b8', marginTop: -8, marginBottom: 12 }}>IMDB: {detailsQuery.data?.imdb_id}</div>
 
-      <div style={{ marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <button onClick={handleRequest}>Request</button>
-        <button
+      <div style={{ marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+        <div>
+          <button onClick={handleRequest}>Request</button>
+          <button
           onClick={async () => {
             for (const e of (detailsQuery.data?.entries ?? [])) {
               if (selected[e.cache_key]) { await api.delete(`/api/cache/content/${e.cache_key}`) }
@@ -68,10 +70,15 @@ export default function MovieDetails() {
           }}
           disabled={Object.values(selected).every(v => !v)}
         >Delete selected</button>
+        </div>
+        <div>
+          <label style={{ color: '#cbd5e1', marginRight: 8 }}>Internal table scroll</label>
+          <input type="checkbox" checked={!!useInternalScroll} onChange={e => setUseInternalScroll(e.currentTarget.checked ? true : undefined)} />
+        </div>
       </div>
 
-      <div style={{ border: '1px solid #1f2937', borderRadius: 6, overflow: 'visible' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <div className="data-table-container">
+        <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead style={{ background: '#111827' }}>
             <tr>
               <Th></Th>
@@ -81,9 +88,9 @@ export default function MovieDetails() {
             </tr>
           </thead>
           <tbody>
-            {detailsQuery.data?.entries?.map((e: MovieEntry) => (
-              <>
-                <tr key={e.cache_key}>
+                {detailsQuery.data?.entries?.map((e: MovieEntry) => (
+              <React.Fragment key={e.cache_key}>
+                <tr>
                   <Td>
                     <input
                       type="checkbox"
@@ -115,7 +122,7 @@ export default function MovieDetails() {
                     </td>
                   </tr>
                 )}
-              </>
+              </React.Fragment>
             ))}
           </tbody>
         </table>
@@ -133,12 +140,16 @@ function Td({ children }: { children: React.ReactNode }) {
 }
 
 function TorrentsInline({ cacheKey }: { cacheKey: string }) {
+  // Use a simple in-memory cache to avoid repeated requests for the same cacheKey
+  const cacheRef = React.useRef<Record<string, any[]>>({})
   const q = useQuery({
     queryKey: ['torrents-inline', cacheKey],
     queryFn: async () => {
+      if (cacheRef.current[cacheKey]) return cacheRef.current[cacheKey]
       const encoded = encodeURIComponent(cacheKey)
       const res = await api.get<any>(`/api/cache/item/${encoded}/torrents`, undefined, { timeout: 30000 })
       const data = (res?.data?.data?.torrents ?? res?.data?.torrents ?? res?.torrents ?? []) as any[]
+      cacheRef.current[cacheKey] = data
       return data
     },
     enabled: !!cacheKey,

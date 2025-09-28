@@ -106,6 +106,15 @@ func (d *Database) initialize() error {
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`,
 
+		// TMDB images cache
+		`CREATE TABLE IF NOT EXISTS tmdb_images_cache (
+			tmdb_id TEXT NOT NULL,
+			media_type TEXT NOT NULL,
+			images_data BLOB NOT NULL,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (tmdb_id, media_type)
+		)`,
+
 		// Episode discovery tracking
 		`CREATE TABLE IF NOT EXISTS episode_discovery (
             series_id TEXT NOT NULL,
@@ -486,16 +495,76 @@ func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
 // HasTorrentResults reports whether a cache entry exists for the given key.
 func (d *Database) HasTorrentResults(cacheKey string) bool {
 	if d.db == nil {
+		log.Debugf("Database: HasTorrentResults - database unavailable for key: %s", cacheKey)
 		return false
 	}
 	if v := d.memGet(cacheKey); v != nil {
+		log.Debugf("Database: HasTorrentResults - found in memory cache for key: %s", cacheKey)
 		return true
 	}
 	var exists int
 	err := d.db.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = ? AND scope = 'global' LIMIT 1`, cacheKey).Scan(&exists)
 	if err != nil {
+		log.Debugf("Database: HasTorrentResults - not found exact cache key: %s, error: %v", cacheKey, err)
+
+		// For series cache keys, also check if there are any episodes cached for this series
+		if strings.HasPrefix(cacheKey, "series:") {
+			seriesIMDB := strings.TrimPrefix(cacheKey, "series:")
+
+			// Check if there are any episodes cached for this series
+			var episodeCount int
+			countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?`,
+				seriesIMDB, cacheKey+":s%").Scan(&episodeCount)
+			if countErr == nil && episodeCount > 0 {
+				log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
+				return true
+			}
+
+			// Debug: Show what cache keys actually exist for this series
+			var sampleKeys []string
+			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, seriesIMDB)
+			if rows != nil {
+				defer rows.Close()
+				for rows.Next() {
+					var key string
+					if rows.Scan(&key) == nil {
+						sampleKeys = append(sampleKeys, key)
+					}
+				}
+				if len(sampleKeys) > 0 {
+					log.Debugf("Database: HasTorrentResults - Sample cache keys for series %s: %v", seriesIMDB, sampleKeys)
+				} else {
+					log.Debugf("Database: HasTorrentResults - No cache entries found for series %s", seriesIMDB)
+				}
+			}
+		}
+
+		// For movie cache keys, debug what cache keys actually exist for this IMDB ID
+		if strings.HasPrefix(cacheKey, "movie:") {
+			movieIMDB := strings.TrimPrefix(cacheKey, "movie:")
+
+			// Debug: Show what cache keys actually exist for this movie
+			var sampleKeys []string
+			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, movieIMDB)
+			if rows != nil {
+				defer rows.Close()
+				for rows.Next() {
+					var key string
+					if rows.Scan(&key) == nil {
+						sampleKeys = append(sampleKeys, key)
+					}
+				}
+				if len(sampleKeys) > 0 {
+					log.Debugf("Database: HasTorrentResults - Sample cache keys for movie %s: %v", movieIMDB, sampleKeys)
+				} else {
+					log.Debugf("Database: HasTorrentResults - No cache entries found for movie %s", movieIMDB)
+				}
+			}
+		}
+
 		return false
 	}
+	log.Debugf("Database: HasTorrentResults - found in database for key: %s, exists: %d", cacheKey, exists)
 	return exists == 1
 }
 
@@ -873,6 +942,95 @@ func (d *Database) SetTraktContent(category string, content []byte) error {
 // GetTraktContent retrieves cached Trakt content
 func (d *Database) GetTraktContent(category string) ([]byte, error) {
 	return d.Get("trakt_cache", category)
+}
+
+// Specialized methods for TMDB images cache operations
+
+// SetTmdbImages stores TMDB images data for a movie/show
+func (d *Database) SetTmdbImages(tmdbId, mediaType string, imagesData []byte) error {
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	query := `INSERT OR REPLACE INTO tmdb_images_cache (tmdb_id, media_type, images_data, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`
+	_, err := d.db.Exec(query, tmdbId, mediaType, imagesData)
+	if err != nil {
+		return fmt.Errorf("failed to set TMDB images: %v", err)
+	}
+
+	log.Debugf("Database: Cached TMDB images for %s/%s", tmdbId, mediaType)
+	return nil
+}
+
+// GetTmdbImages retrieves cached TMDB images data
+func (d *Database) GetTmdbImages(tmdbId, mediaType string) ([]byte, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+
+	var imagesData []byte
+	err := d.db.QueryRow(`SELECT images_data FROM tmdb_images_cache WHERE tmdb_id = ? AND media_type = ?`, tmdbId, mediaType).Scan(&imagesData)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("cache miss")
+		}
+		return nil, fmt.Errorf("failed to get TMDB images: %v", err)
+	}
+
+	log.Debugf("Database: Retrieved cached TMDB images for %s/%s", tmdbId, mediaType)
+	return imagesData, nil
+}
+
+// HasTmdbImages reports whether TMDB images are cached for the given tmdbId and mediaType
+func (d *Database) HasTmdbImages(tmdbId, mediaType string) bool {
+	if d.db == nil {
+		return false
+	}
+
+	var exists int
+	err := d.db.QueryRow(`SELECT 1 FROM tmdb_images_cache WHERE tmdb_id = ? AND media_type = ? LIMIT 1`, tmdbId, mediaType).Scan(&exists)
+	if err != nil {
+		return false
+	}
+	return exists == 1
+}
+
+// ClearTmdbImages removes cached TMDB images for a specific tmdbId and mediaType
+func (d *Database) ClearTmdbImages(tmdbId, mediaType string) error {
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	query := `DELETE FROM tmdb_images_cache WHERE tmdb_id = ? AND media_type = ?`
+	result, err := d.db.Exec(query, tmdbId, mediaType)
+	if err != nil {
+		return fmt.Errorf("failed to clear TMDB images cache: %v", err)
+	}
+
+	if rows, err := result.RowsAffected(); err == nil && rows > 0 {
+		log.Infof("Database: Cleared TMDB images cache for %s/%s", tmdbId, mediaType)
+	}
+
+	return nil
+}
+
+// ClearAllTmdbImages removes all TMDB images cache entries
+func (d *Database) ClearAllTmdbImages() error {
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	query := `DELETE FROM tmdb_images_cache`
+	result, err := d.db.Exec(query)
+	if err != nil {
+		return fmt.Errorf("failed to clear all TMDB images cache: %v", err)
+	}
+
+	if rows, err := result.RowsAffected(); err == nil && rows > 0 {
+		log.Infof("Database: Cleared %d TMDB images cache entries", rows)
+	}
+
+	return nil
 }
 
 // ClearTraktCache removes all Trakt cache entries (for manual refresh operations)
@@ -1456,6 +1614,160 @@ func (d *Database) GetStats() (map[string]interface{}, error) {
 		"current_pos":  d.memPos,
 		"capacity":     cap(d.memKeys),
 	}
+
+	return stats, nil
+}
+
+// GetCacheStatsByType returns cache statistics broken down by content type (movies vs series)
+func (d *Database) GetCacheStatsByType() (map[string]interface{}, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+
+	stats := make(map[string]interface{})
+
+	// Get movie cache stats
+	var movieCount int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'movie:%' AND scope = 'global'`).Scan(&movieCount)
+	if err != nil {
+		log.Warnf("Failed to get movie cache count: %v", err)
+		movieCount = -1
+	}
+
+	// Get series cache stats
+	var seriesCount int
+	err = d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'series:%' AND scope = 'global'`).Scan(&seriesCount)
+	if err != nil {
+		log.Warnf("Failed to get series cache count: %v", err)
+		seriesCount = -1
+	}
+
+	// Get total cache stats
+	var totalCount int
+	err = d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'`).Scan(&totalCount)
+	if err != nil {
+		log.Warnf("Failed to get total cache count: %v", err)
+		totalCount = -1
+	}
+
+	stats["movies"] = map[string]interface{}{
+		"cached_count": movieCount,
+		"type":         "movies",
+	}
+
+	stats["series"] = map[string]interface{}{
+		"cached_count": seriesCount,
+		"type":         "series",
+	}
+
+	stats["total"] = map[string]interface{}{
+		"cached_count": totalCount,
+		"type":         "all",
+	}
+
+	// Calculate percentages
+	if totalCount > 0 {
+		moviePercentage := float64(movieCount) / float64(totalCount) * 100
+		seriesPercentage := float64(seriesCount) / float64(totalCount) * 100
+
+		stats["movies"].(map[string]interface{})["percentage"] = moviePercentage
+		stats["series"].(map[string]interface{})["percentage"] = seriesPercentage
+	}
+
+	return stats, nil
+}
+
+// GetSeriesCacheStats returns detailed cache statistics for a specific series
+func (d *Database) GetSeriesCacheStats(seriesIMDBID string) (map[string]interface{}, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+
+	stats := make(map[string]interface{})
+	normalizedIMDBID := d.normalizeIMDBID(seriesIMDBID)
+	log.Debugf("Database: GetSeriesCacheStats for series %s (normalized: %s)", seriesIMDBID, normalizedIMDBID)
+
+	// Get cached seasons for this series
+	var cachedSeasons []int
+	seasonQuery := `SELECT DISTINCT season FROM torrent_cache WHERE imdb_id = ? AND season > 0 ORDER BY season`
+	rows, err := d.db.Query(seasonQuery, normalizedIMDBID)
+	if err != nil {
+		log.Warnf("Failed to get cached seasons for series %s: %v", seriesIMDBID, err)
+	} else {
+		defer rows.Close()
+		for rows.Next() {
+			var season int
+			if err := rows.Scan(&season); err == nil {
+				cachedSeasons = append(cachedSeasons, season)
+			}
+		}
+		log.Debugf("Database: Found %d cached seasons for series %s: %v", len(cachedSeasons), seriesIMDBID, cachedSeasons)
+	}
+
+	// Get cached episodes count per season
+	seasonStats := make(map[int]map[string]interface{})
+	for _, season := range cachedSeasons {
+		var episodeCount int
+		err := d.db.QueryRow(`SELECT COUNT(DISTINCT episode) FROM torrent_cache WHERE imdb_id = ? AND season = ? AND episode > 0`, normalizedIMDBID, season).Scan(&episodeCount)
+		if err != nil {
+			log.Warnf("Failed to get episode count for series %s season %d: %v", seriesIMDBID, season, err)
+			episodeCount = 0
+		}
+
+		seasonStats[season] = map[string]interface{}{
+			"season":          season,
+			"cached_episodes": episodeCount,
+		}
+	}
+
+	// Get total episodes per season from episode_coverage if available
+	totalEpisodesQuery := `SELECT season_number, total_episodes FROM episode_coverage WHERE series_id = ? ORDER BY season_number`
+	rows, err = d.db.Query(totalEpisodesQuery, normalizedIMDBID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var season, totalEpisodes int
+			if err := rows.Scan(&season, &totalEpisodes); err == nil {
+				if seasonData, exists := seasonStats[season]; exists {
+					seasonData["total_episodes"] = totalEpisodes
+					seasonData["coverage_percentage"] = 0
+					if totalEpisodes > 0 {
+						cachedEpisodes := seasonData["cached_episodes"].(int)
+						seasonData["coverage_percentage"] = float64(cachedEpisodes) / float64(totalEpisodes) * 100
+					}
+				}
+			}
+		}
+	}
+
+	// Calculate overall statistics
+	totalCachedSeasons := len(cachedSeasons)
+	totalCachedEpisodes := 0
+	totalAvailableEpisodes := 0
+
+	for _, seasonData := range seasonStats {
+		totalCachedEpisodes += seasonData["cached_episodes"].(int)
+		if totalEpisodes, exists := seasonData["total_episodes"]; exists {
+			totalAvailableEpisodes += totalEpisodes.(int)
+		}
+	}
+
+	stats["series_id"] = seriesIMDBID
+	stats["cached_seasons"] = cachedSeasons
+	stats["total_cached_seasons"] = totalCachedSeasons
+	stats["total_cached_episodes"] = totalCachedEpisodes
+	stats["total_available_episodes"] = totalAvailableEpisodes
+	stats["season_details"] = seasonStats
+
+	// Calculate overall coverage percentage
+	if totalAvailableEpisodes > 0 {
+		stats["overall_coverage_percentage"] = float64(totalCachedEpisodes) / float64(totalAvailableEpisodes) * 100
+	} else {
+		stats["overall_coverage_percentage"] = 0.0
+	}
+
+	log.Debugf("Database: Returning cache stats for series %s: %d seasons, %d/%d episodes (%.1f%%)",
+		seriesIMDBID, totalCachedSeasons, totalCachedEpisodes, totalAvailableEpisodes, stats["overall_coverage_percentage"])
 
 	return stats, nil
 }

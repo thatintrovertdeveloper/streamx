@@ -1,0 +1,86 @@
+import React, { useState } from 'react'
+import { BrowserRouter as Router, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { NotificationProvider } from './components/NotificationProvider'
+import TraktSearchTab from './pages/TraktSearchTab'
+import DashboardTab from './pages/DashboardTab'
+import SettingsTab from './pages/SettingsTab'
+import ItemDetailsPage from './pages/ItemDetailsPage'
+
+type TabType = 'trakt' | 'dashboard' | 'settings'
+
+function AppContent() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  
+  // Determine active tab based on current route
+  const getActiveTab = (): TabType => {
+    if (location.pathname.startsWith('/details')) return 'trakt' // Default to trakt when viewing details
+    if (location.pathname === '/dashboard') return 'dashboard'
+    if (location.pathname === '/settings') return 'settings'
+    return 'trakt'
+  }
+  
+  const [activeTab, setActiveTab] = useState<TabType>(getActiveTab())
+
+  const tabs = [
+    { id: 'trakt' as TabType, label: 'Trakt Search', icon: '🔍', path: '/' },
+    { id: 'dashboard' as TabType, label: 'Dashboard', icon: '📊', path: '/dashboard' },
+    { id: 'settings' as TabType, label: 'Settings', icon: '⚙️', path: '/settings' },
+  ]
+
+  const handleTabClick = (tab: typeof tabs[0]) => {
+    setActiveTab(tab.id)
+    navigate(tab.path)
+  }
+
+  // Update active tab when route changes
+  React.useEffect(() => {
+    setActiveTab(getActiveTab())
+  }, [location.pathname])
+
+  return (
+    <div className="app-container">
+      <header className="app-header">
+        <div className="app-title">
+          <h1>StreamX</h1>
+          <span className="app-subtitle">Media Cache Management</span>
+        </div>
+        <nav className="tab-navigation">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              className={`tab-button ${activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => handleTabClick(tab)}
+            >
+              <span className="tab-icon">{tab.icon}</span>
+              <span className="tab-label">{tab.label}</span>
+            </button>
+          ))}
+        </nav>
+      </header>
+      
+      <main className="app-main">
+        <div className="tab-content">
+          <Routes>
+            <Route path="/" element={<TraktSearchTab />} />
+            <Route path="/dashboard" element={<DashboardTab />} />
+            <Route path="/settings" element={<SettingsTab />} />
+            <Route path="/details" element={<ItemDetailsPage />} />
+          </Routes>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+function App() {
+  return (
+    <NotificationProvider>
+      <Router>
+        <AppContent />
+      </Router>
+    </NotificationProvider>
+  )
+}
+
+export default App

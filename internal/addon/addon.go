@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -46,6 +47,7 @@ type Addon struct {
 	prowlarrAPIKey string
 	prowlarrTags   string
 	traktClient    *trakt.Trakt
+	tmdbAPIKey     string
 
 	// Multi-tier caching system (transitioning to SQLite)
 	primaryCache *cache.PersistentCache // Main results cache - migrated to SQLite ✅
@@ -223,6 +225,127 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 	}
 
 	log.Infof("Addon: Trakt API key updated")
+}
+
+// SetTmdbAPIKey updates TMDB API key
+func (add *Addon) SetTmdbAPIKey(apiKey string) {
+	if apiKey == "" {
+		log.Warn("Addon: SetTmdbAPIKey called with empty API key; ignoring")
+		return
+	}
+	add.tmdbAPIKey = apiKey
+	log.Infof("Addon: TMDB API key updated")
+}
+
+// GetTmdbAPIKey returns the TMDB API key
+func (add *Addon) GetTmdbAPIKey() string {
+	return add.tmdbAPIKey
+}
+
+// HandleGetTmdbImages handles requests for TMDB images with caching
+func (add *Addon) HandleGetTmdbImages(c *fiber.Ctx) error {
+	tmdbId := c.Params("tmdbId")
+	mediaType := c.Query("type", "movie")
+
+	if tmdbId == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "TMDB ID is required",
+		})
+	}
+
+	if add.tmdbAPIKey == "" {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "TMDB API key not configured",
+		})
+	}
+
+	// Check cache first
+	if add.database.HasTmdbImages(tmdbId, mediaType) {
+		log.Debugf("TMDB: Using cached images for %s/%s", tmdbId, mediaType)
+		cachedData, err := add.database.GetTmdbImages(tmdbId, mediaType)
+		if err == nil {
+			var cachedResponse map[string]interface{}
+			if err := json.Unmarshal(cachedData, &cachedResponse); err == nil {
+				return c.JSON(cachedResponse)
+			}
+			log.Warnf("TMDB: Failed to unmarshal cached data for %s/%s: %v", tmdbId, mediaType, err)
+		} else {
+			log.Warnf("TMDB: Failed to get cached data for %s/%s: %v", tmdbId, mediaType, err)
+		}
+	}
+
+	// Cache miss or error - fetch from TMDB API
+	log.Debugf("TMDB: Fetching images from API for %s/%s", tmdbId, mediaType)
+	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s/images?api_key=%s", mediaType, tmdbId, add.tmdbAPIKey)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		log.Errorf("Failed to fetch TMDB images: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to fetch TMDB images",
+		})
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		log.Warnf("TMDB API returned status %d", resp.StatusCode)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "TMDB API request failed",
+		})
+	}
+
+	var tmdbResponse map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&tmdbResponse); err != nil {
+		log.Warnf("Failed to decode TMDB response: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to parse TMDB response",
+		})
+	}
+
+	// Cache the response for future requests
+	if responseData, err := json.Marshal(tmdbResponse); err == nil {
+		if cacheErr := add.database.SetTmdbImages(tmdbId, mediaType, responseData); cacheErr != nil {
+			log.Warnf("TMDB: Failed to cache images for %s/%s: %v", tmdbId, mediaType, cacheErr)
+		}
+	} else {
+		log.Warnf("TMDB: Failed to marshal response for caching %s/%s: %v", tmdbId, mediaType, err)
+	}
+
+	return c.JSON(tmdbResponse)
+}
+
+// HandleClearTmdbImagesCache handles clearing TMDB images cache
+func (add *Addon) HandleClearTmdbImagesCache(c *fiber.Ctx) error {
+	tmdbId := c.Query("tmdb_id")
+	mediaType := c.Query("type")
+
+	if tmdbId != "" && mediaType != "" {
+		// Clear specific entry
+		if err := add.database.ClearTmdbImages(tmdbId, mediaType); err != nil {
+			log.Errorf("Failed to clear TMDB images cache for %s/%s: %v", tmdbId, mediaType, err)
+			return c.Status(500).JSON(fiber.Map{
+				"error": "Failed to clear specific TMDB images cache entry",
+			})
+		}
+		log.Infof("Cleared TMDB images cache for %s/%s", tmdbId, mediaType)
+		return c.JSON(fiber.Map{
+			"message": fmt.Sprintf("Cleared TMDB images cache for %s/%s", tmdbId, mediaType),
+		})
+	}
+
+	// Clear all TMDB images cache
+	if err := add.database.ClearAllTmdbImages(); err != nil {
+		log.Errorf("Failed to clear all TMDB images cache: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to clear TMDB images cache",
+		})
+	}
+
+	log.Infof("Cleared all TMDB images cache")
+	return c.JSON(fiber.Map{
+		"message": "Cleared all TMDB images cache",
+	})
 }
 
 // StartBackgroundServices starts background workers if not already started
@@ -1009,6 +1132,26 @@ func (add *Addon) HandleCacheStats(c *fiber.Ctx) error {
 	})
 }
 
+func (add *Addon) HandleCacheStatsByType(c *fiber.Ctx) error {
+	if add.database == nil {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "Database not available",
+		})
+	}
+
+	stats, err := add.database.GetCacheStatsByType()
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to get cache stats by type: %v", err),
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"cache_stats_by_type": stats,
+		"timestamp":           time.Now().Unix(),
+	})
+}
+
 func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 	cacheType := c.Query("type", "all")
 
@@ -1050,6 +1193,14 @@ func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 
 func (add *Addon) HandleTraktTrending(c *fiber.Ctx) error {
 	return add.traktService.HandleTraktTrending(c)
+}
+
+func (add *Addon) HandleTraktPopular(c *fiber.Ctx) error {
+	return add.traktService.HandleTraktPopular(c)
+}
+
+func (add *Addon) HandleTraktAnticipated(c *fiber.Ctx) error {
+	return add.traktService.HandleTraktAnticipated(c)
 }
 
 func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {

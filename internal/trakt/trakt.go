@@ -132,6 +132,7 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("extended", "full").
 		SetResult(&response).
 		Get("/movies/trending")
 
@@ -170,6 +171,7 @@ func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("extended", "full").
 		SetResult(&response).
 		Get("/shows/trending")
 
@@ -206,6 +208,7 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("extended", "full").
 		SetResult(&movies).
 		Get("/movies/popular")
 
@@ -231,6 +234,7 @@ func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("extended", "full").
 		SetResult(&shows).
 		Get("/shows/popular")
 
@@ -249,7 +253,7 @@ func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 }
 
 // Search looks up movies/shows matching the provided query.
-func (t *Trakt) Search(query string, types []string, limit int, page int, extended string) ([]SearchResult, error) {
+func (t *Trakt) Search(query string, types []string, limit int, page int, extended string, years, genres, languages, ratings string) ([]SearchResult, error) {
 	if t == nil {
 		return nil, fmt.Errorf("trakt client not initialized")
 	}
@@ -283,8 +287,29 @@ func (t *Trakt) Search(query string, types []string, limit int, page int, extend
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
 		SetQueryParam("page", strconv.Itoa(page)).
 		SetQueryParam("extended", extended).
+		// Add fields parameter to get more comprehensive search results
+		SetQueryParam("fields", "title,overview,tagline,aliases").
 		SetResult(&results)
 
+	// Add optional filtering parameters
+	if years != "" {
+		req.SetQueryParam("years", years)
+		log.Debugf("Trakt: Added years filter: %s", years)
+	}
+	if genres != "" {
+		req.SetQueryParam("genres", genres)
+		log.Debugf("Trakt: Added genres filter: %s", genres)
+	}
+	if languages != "" {
+		req.SetQueryParam("languages", languages)
+		log.Debugf("Trakt: Added languages filter: %s", languages)
+	}
+	if ratings != "" {
+		req.SetQueryParam("ratings", ratings)
+		log.Debugf("Trakt: Added ratings filter: %s", ratings)
+	}
+
+	log.Debugf("Trakt: Making request to %s with query: %s, types: %v, limit: %d, page: %d", path, q, types, limit, page)
 	resp, err := req.Get(path)
 
 	if err != nil {
@@ -310,6 +335,7 @@ func (t *Trakt) GetAnticipatedMovies(limit int) ([]*TraktMovie, error) {
 
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("extended", "full").
 		SetResult(&response).
 		Get("/movies/anticipated")
 
@@ -344,6 +370,7 @@ func (t *Trakt) GetAnticipatedShows(limit int) ([]*TraktShow, error) {
 
 	resp, err := t.client.R().
 		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
+		SetQueryParam("extended", "full").
 		SetResult(&response).
 		Get("/shows/anticipated")
 

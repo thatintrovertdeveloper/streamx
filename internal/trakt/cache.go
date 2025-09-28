@@ -39,7 +39,7 @@ func (tc *TraktCache) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 		limit = defaultLimit
 	}
 
-	cacheKey := "trakt_trending_movies"
+	cacheKey := fmt.Sprintf("trakt_trending_movies_%d", limit)
 
 	// Try cache first
 	if movies := tc.getCachedMovies(cacheKey); movies != nil {
@@ -68,7 +68,7 @@ func (tc *TraktCache) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 		limit = defaultLimit
 	}
 
-	cacheKey := "trakt_popular_movies"
+	cacheKey := fmt.Sprintf("trakt_popular_movies_%d", limit)
 
 	// Try cache first
 	if movies := tc.getCachedMovies(cacheKey); movies != nil {
@@ -96,7 +96,7 @@ func (tc *TraktCache) GetTrendingShows(limit int) ([]*TraktShow, error) {
 		limit = defaultLimit
 	}
 
-	cacheKey := "trakt_trending_shows"
+	cacheKey := fmt.Sprintf("trakt_trending_shows_%d", limit)
 
 	// Try cache first
 	if shows := tc.getCachedShows(cacheKey); shows != nil {
@@ -125,11 +125,11 @@ func (tc *TraktCache) GetPopularShows(limit int) ([]*TraktShow, error) {
 		limit = defaultLimit
 	}
 
-	cacheKey := "trakt_popular_shows"
+	cacheKey := fmt.Sprintf("trakt_popular_shows_%d", limit)
 
 	// Try cache first
 	if shows := tc.getCachedShows(cacheKey); shows != nil {
-		log.Infof("Trakt Cache: Using %d cached popular shows", len(shows))
+		log.Infof("Trakt Cache: Using %d cached popular shows (limit: %d)", len(shows), limit)
 		deduplicated := tc.deduplicateShows(shows)
 		return deduplicated[:min(len(deduplicated), limit)], nil
 	}

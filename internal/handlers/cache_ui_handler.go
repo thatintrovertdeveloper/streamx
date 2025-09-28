@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -8,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/database"
@@ -25,6 +28,83 @@ type CacheUIHandler struct {
 	prowlarr                *prowlarr.Prowlarr
 	cacheRequestService     *services.CacheRequestService
 	episodeDiscoveryService *services.EpisodeDiscoveryService
+}
+
+// SSE clients for cache updates
+var (
+	sseClients   = make(map[chan string]struct{})
+	sseClientsMu sync.Mutex
+)
+
+func publishCacheEvent(eventName string, payload interface{}) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	// format SSE frame with event and data
+	frame := fmt.Sprintf("event: %s\n", eventName)
+	frame += fmt.Sprintf("data: %s\n\n", string(data))
+
+	sseClientsMu.Lock()
+	defer sseClientsMu.Unlock()
+	for ch := range sseClients {
+		select {
+		case ch <- frame:
+		default:
+			// drop if client not ready
+		}
+	}
+}
+
+// HandleEvents streams server-sent events for cache updates
+func (h *CacheUIHandler) HandleEvents(c *fiber.Ctx) error {
+	c.Set("Content-Type", "text/event-stream")
+	c.Set("Cache-Control", "no-cache")
+	c.Set("Connection", "keep-alive")
+
+	ch := make(chan string, 8)
+	sseClientsMu.Lock()
+	sseClients[ch] = struct{}{}
+	sseClientsMu.Unlock()
+	defer func() {
+		sseClientsMu.Lock()
+		delete(sseClients, ch)
+		sseClientsMu.Unlock()
+		close(ch)
+	}()
+
+	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+		// initial comment to establish connection
+		_, _ = w.WriteString(": connected\n\n")
+		_ = w.Flush()
+
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				if _, err := w.WriteString(msg); err != nil {
+					return
+				}
+				if err := w.Flush(); err != nil {
+					return
+				}
+			case <-ticker.C:
+				// keep-alive comment
+				if _, err := w.WriteString(": ping\n\n"); err != nil {
+					return
+				}
+				if err := w.Flush(); err != nil {
+					return
+				}
+			}
+		}
+	})
+	return nil
 }
 
 // NewCacheUIHandler creates a new cache UI handler
@@ -150,8 +230,14 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		limit = 20
 	}
 
-	log.Debugf("Cache UI: Getting cached content - page=%d, limit=%d, type=%s, search=%s",
+	log.Debugf("Cache UI: Getting cached content - page=%d, limit=%d, type=%s, search='%s'",
 		page, limit, contentType, search)
+
+	// First, let's check if we have any content at all in the database
+	var totalCount int
+	if err := h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'").Scan(&totalCount); err == nil {
+		log.Debugf("Cache UI: Total cached content in database: %d items", totalCount)
+	}
 
 	// Get all cached content first
 	var query strings.Builder
@@ -169,14 +255,19 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	}
 
 	if search != "" {
-		query.WriteString(" AND title LIKE ?")
-		args = append(args, "%"+search+"%")
+		// Make search case-insensitive and more flexible
+		searchLower := strings.ToLower(search)
+		query.WriteString(" AND (LOWER(title) LIKE ? OR LOWER(imdb_id) LIKE ?)")
+		args = append(args, "%"+searchLower+"%", "%"+searchLower+"%")
 	}
 
 	query.WriteString(" ORDER BY title, created_at DESC")
 
+	finalQuery := query.String()
+	log.Debugf("Cache UI: Executing query: %s with args: %v", finalQuery, args)
+
 	// Execute query
-	rows, err := h.database.Query(query.String(), args...)
+	rows, err := h.database.Query(finalQuery, args...)
 	if err != nil {
 		log.Errorf("Cache UI: Failed to query cached content: %v", err)
 		return c.Status(500).JSON(fiber.Map{
@@ -189,8 +280,10 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	// Group content by series/movie
 	seriesGroups := make(map[string][]CachedContent)
 	var allContent []CachedContent
+	rowCount := 0
 
 	for rows.Next() {
+		rowCount++
 		var item CachedContent
 		var torrentCount int
 
@@ -220,6 +313,8 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		groupKey := h.getGroupKey(item)
 		seriesGroups[groupKey] = append(seriesGroups[groupKey], item)
 	}
+
+	log.Debugf("Cache UI: Processed %d rows from database, created %d groups", rowCount, len(seriesGroups))
 
 	// Create grouped content
 	var groupedContent []CachedContent
@@ -282,16 +377,16 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	})
 
 	// Apply pagination to grouped content
-	totalCount := len(groupedContent)
-	totalPages := (totalCount + limit - 1) / limit
+	filteredCount := len(groupedContent)
+	totalPages := (filteredCount + limit - 1) / limit
 
 	start := (page - 1) * limit
 	end := start + limit
-	if end > totalCount {
-		end = totalCount
+	if end > filteredCount {
+		end = filteredCount
 	}
 
-	if start < totalCount {
+	if start < filteredCount {
 		allContent = groupedContent[start:end]
 	}
 
@@ -302,7 +397,7 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 			"pagination": fiber.Map{
 				"page":        page,
 				"limit":       limit,
-				"total_count": totalCount,
+				"total_count": filteredCount,
 				"total_pages": totalPages,
 			},
 		},
@@ -451,18 +546,60 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Debugf("Cache UI: Getting cached content detail for key: %s", cacheKey)
+	// URL decode the cache key (e.g., movie%3Att10676052 -> movie:tt10676052)
+	decodedCacheKey, err := url.QueryUnescape(cacheKey)
+	if err != nil {
+		log.Warnf("Cache UI: Failed to decode cache key %s: %v", cacheKey, err)
+		decodedCacheKey = cacheKey // Fallback to original
+	}
 
-	// Get basic info
+	log.Debugf("Cache UI: Getting cached content detail for key: %s (decoded: %s)", cacheKey, decodedCacheKey)
+
+	// Check if this is a series-level cache key (e.g., "series:tt1234567")
+	if strings.HasPrefix(decodedCacheKey, "series:") && !strings.Contains(decodedCacheKey, ":s") {
+		return h.handleSeriesCacheDetail(c, decodedCacheKey)
+	}
+
+	// Debug: Check what cache keys exist for this IMDB ID
+	if strings.HasPrefix(decodedCacheKey, "movie:") {
+		imdbID := strings.TrimPrefix(decodedCacheKey, "movie:")
+		var sampleKeys []string
+		rows, _ := h.database.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, imdbID)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var key string
+				if rows.Scan(&key) == nil {
+					sampleKeys = append(sampleKeys, key)
+				}
+			}
+			if len(sampleKeys) > 0 {
+				log.Debugf("Cache UI: Sample cache keys for movie %s: %v", imdbID, sampleKeys)
+			} else {
+				log.Debugf("Cache UI: No cache keys found for movie %s", imdbID)
+			}
+		}
+	}
+
+	// Get basic info for specific cache entry
 	var imdbID, title, contentType string
 	var createdAtStr string
 	var createdAt time.Time
 	var torrentsData []byte
 
-	err := h.database.QueryRow(`
+	log.Debugf("Cache UI: Querying database for cache_key: '%s'", decodedCacheKey)
+	err = h.database.QueryRow(`
         SELECT imdb_id, title, content_type, created_at, torrents
         FROM torrent_cache WHERE cache_key = ? AND scope = 'global'
-	`, cacheKey).Scan(&imdbID, &title, &contentType, &createdAtStr, &torrentsData)
+	`, decodedCacheKey).Scan(&imdbID, &title, &contentType, &createdAtStr, &torrentsData)
+
+	log.Debugf("Cache UI: Query completed for key '%s', error: %v, imdb_id: '%s', title: '%s'", decodedCacheKey, err, imdbID, title)
+
+	if err != nil {
+		log.Debugf("Cache UI: Database query failed for key '%s': %v", decodedCacheKey, err)
+	} else {
+		log.Debugf("Cache UI: Database query succeeded for key '%s', found: %s (%s)", decodedCacheKey, title, contentType)
+	}
 
 	// Parse timestamp string if available
 	if createdAtStr != "" {
@@ -589,6 +726,9 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 			"details": err.Error(),
 		})
 	}
+
+	// notify listeners that a request was queued
+	go publishCacheEvent("cache_requested", map[string]interface{}{"imdb_id": result.IMDBID, "request_id": result.RequestID, "title": result.Title, "requested_at": result.CreatedAt})
 
 	return c.JSON(fiber.Map{
 		"status":  "success",
@@ -1575,6 +1715,9 @@ func (h *CacheUIHandler) HandleDeleteCachedContent(c *fiber.Ctx) error {
 		affectedRows = 1
 	}
 
+	// publish SSE event for frontend listeners
+	go publishCacheEvent("cache_deleted", map[string]interface{}{"cache_key": cacheKey, "deleted_at": time.Now()})
+
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": fmt.Sprintf("Cached content %s deleted successfully", cacheKey),
@@ -1618,6 +1761,9 @@ func (h *CacheUIHandler) HandleClearCache(c *fiber.Ctx) error {
 			"details": err.Error(),
 		})
 	}
+
+	// publish SSE event so UI can refresh
+	go publishCacheEvent("cache_cleared", map[string]interface{}{"type": cacheType, "cleared_at": time.Now()})
 
 	return c.JSON(fiber.Map{
 		"status":  "success",
@@ -2146,4 +2292,98 @@ func getStringFromMap(m map[string]interface{}, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// handleSeriesCacheDetail handles series-level cache key requests by returning all episodes for that series
+func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) error {
+	seriesIMDB := strings.TrimPrefix(cacheKey, "series:")
+	log.Debugf("Cache UI: Getting series cache detail for IMDB: %s", seriesIMDB)
+
+	// Debug: Check what cache keys exist for this series IMDB ID
+	var sampleKeys []string
+	debugRows, _ := h.database.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 10`, seriesIMDB)
+	if debugRows != nil {
+		defer debugRows.Close()
+		for debugRows.Next() {
+			var key string
+			if debugRows.Scan(&key) == nil {
+				sampleKeys = append(sampleKeys, key)
+			}
+		}
+		if len(sampleKeys) > 0 {
+			log.Debugf("Cache UI: Sample cache keys for series %s: %v", seriesIMDB, sampleKeys)
+		} else {
+			log.Debugf("Cache UI: No cache keys found for series %s", seriesIMDB)
+		}
+	}
+
+	// Get all episodes for this series
+	rows, err := h.database.Query(`
+        SELECT cache_key, imdb_id, title, content_type, season, episode, created_at, torrents
+        FROM torrent_cache 
+        WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?
+        ORDER BY season, episode
+	`, seriesIMDB, cacheKey+":s%")
+
+	if err != nil {
+		log.Errorf("Cache UI: Failed to get series cache detail: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to get series cache detail",
+		})
+	}
+	defer rows.Close()
+
+	var episodes []map[string]interface{}
+	for rows.Next() {
+		var episodeCacheKey, imdbID, title, contentType string
+		var season, episode sql.NullInt64
+		var createdAtStr string
+		var torrentsData []byte
+
+		err := rows.Scan(&episodeCacheKey, &imdbID, &title, &contentType, &season, &episode, &createdAtStr, &torrentsData)
+		if err != nil {
+			log.Warnf("Cache UI: Failed to scan episode row: %v", err)
+			continue
+		}
+
+		// Parse torrents data
+		var torrents []interface{}
+		if len(torrentsData) > 0 {
+			if err := json.Unmarshal(torrentsData, &torrents); err != nil {
+				log.Warnf("Cache UI: Failed to unmarshal torrents for %s: %v", episodeCacheKey, err)
+				torrents = []interface{}{}
+			}
+		}
+
+		episodeData := map[string]interface{}{
+			"cache_key":     episodeCacheKey,
+			"imdb_id":       imdbID,
+			"title":         title,
+			"content_type":  contentType,
+			"season":        season.Int64,
+			"episode":       episode.Int64,
+			"created_at":    createdAtStr,
+			"torrents":      torrents,
+			"torrent_count": len(torrents),
+		}
+
+		episodes = append(episodes, episodeData)
+	}
+
+	if len(episodes) == 0 {
+		log.Debugf("Cache UI: No episodes found for series %s", seriesIMDB)
+		return c.Status(404).JSON(fiber.Map{
+			"error": "No cached episodes found for this series",
+		})
+	}
+
+	log.Debugf("Cache UI: Found %d episodes for series %s", len(episodes), seriesIMDB)
+
+	return c.JSON(fiber.Map{
+		"series_id": seriesIMDB,
+		"cache_key": cacheKey,
+		"episodes":  episodes,
+		"count":     len(episodes),
+		"timestamp": time.Now().Unix(),
+	})
 }

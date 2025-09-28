@@ -1,6 +1,7 @@
 // @ts-nocheck
 import React, { Suspense } from 'react'
 import { Routes, Route, Navigate, Link, useLocation } from 'react-router-dom'
+import { NotificationProvider } from './components/NotificationProvider'
 
 const Dashboard = React.lazy(() => import('./pages/Dashboard'))
 const SeriesDetails = React.lazy(() => import('./pages/SeriesDetails'))
@@ -25,7 +26,7 @@ function TopNav() {
 
 function App() {
   return (
-    <>
+    <NotificationProvider>
       <TopNav />
       <div className="container" style={{ paddingTop: 24 }}>
         <Suspense fallback={<div>Loading…</div>}>
@@ -39,7 +40,7 @@ function App() {
           </Routes>
         </Suspense>
       </div>
-    </>
+    </NotificationProvider>
   )
 }
 
