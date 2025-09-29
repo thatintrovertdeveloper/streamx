@@ -119,6 +119,16 @@ func (ts *TransmissionService) SetSeedingLimits(ratioLimit, idleLimit string) {
 	log.Infof("TransmissionService: Seeding limits updated (ratio=%s, idle=%s)", ts.ratioLimit, ts.idleLimit)
 }
 
+// GetRatioLimit returns the current seed ratio limit as a string
+func (ts *TransmissionService) GetRatioLimit() string {
+	return ts.ratioLimit
+}
+
+// GetIdleLimit returns the current idle seeding limit as a string
+func (ts *TransmissionService) GetIdleLimit() string {
+	return ts.idleLimit
+}
+
 // getEnvOrDefault returns environment variable value or default
 func getEnvOrDefault(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
