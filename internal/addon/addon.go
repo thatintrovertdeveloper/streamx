@@ -18,6 +18,7 @@ import (
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/model"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -859,6 +860,37 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 			return legacy
 		}
 
+		// Try canonical format: array of CachedStreamRecord (used by PersistResults)
+		var canonical []appmodel.CachedStreamRecord
+		if err3 := json.Unmarshal(data, &canonical); err3 == nil && len(canonical) > 0 {
+			log.Infof("Retrieved %d cached stream records (canonical format) for key: %s", len(canonical), cacheKey)
+
+			// Convert canonical format to streamRecord format
+			var converted []*streamRecord
+			for _, cr := range canonical {
+				if cr.MetaInfo == nil || cr.Torrent == nil {
+					continue
+				}
+
+				record := &streamRecord{
+					ContentType:    ContentType(cr.ContentType),
+					ID:             cr.ID,
+					Season:         cr.Season,
+					Episode:        cr.Episode,
+					BaseURL:        cr.BaseURL,
+					RemoteAddress:  cr.RemoteAddress,
+					MetaInfo:       cr.MetaInfo,
+					TitleInfo:      cr.TitleInfo,
+					Torrent:        cr.Torrent,
+					SearchBySeason: cr.SearchBySeason,
+				}
+				converted = append(converted, record)
+			}
+
+			log.Infof("Converted %d canonical records to streamRecord format for key: %s", len(converted), cacheKey)
+			return converted
+		}
+
 		log.Errorf("Failed to unmarshal cached stream records: %v", err)
 		return nil
 	}
@@ -1574,6 +1606,26 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Check cache first for unfiltered results (including episode-specific cache for series)
 	log.Infof("Pipeline: Checking cache for unfiltered results with key: %s", cacheKey)
 	unfilteredRecords := add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, cacheKey)
+
+	// If no results found with specific cache key, try multiple fallback strategies
+	if len(unfilteredRecords) == 0 {
+		// Try global cache key as fallback
+		globalCacheKey := add.cacheService.GetGlobalCacheKey(contentType, contentID)
+		log.Debugf("Pipeline: Trying global cache fallback with key: %s", globalCacheKey)
+		unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, globalCacheKey)
+
+		// If still no results, try simple cache key format (used by PersistResults)
+		if len(unfilteredRecords) == 0 {
+			var simpleCacheKey string
+			if contentType == "movie" {
+				simpleCacheKey = fmt.Sprintf("movie:%s", contentID)
+			} else {
+				simpleCacheKey = fmt.Sprintf("series:%s", contentID)
+			}
+			log.Debugf("Pipeline: Trying simple cache key fallback: %s", simpleCacheKey)
+			unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, simpleCacheKey)
+		}
+	}
 
 	var records []*streamRecord
 	if len(unfilteredRecords) > 0 {

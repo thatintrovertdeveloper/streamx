@@ -1023,6 +1023,9 @@ func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", record.Torrent.InfoHash, record.Torrent.Title)
 	log.Infof("Downloading torrent: %s", record.Torrent.Title)
 
+	// Refresh indexer tags before download eligibility check
+	ts.refreshIndexerTags(record)
+
 	// Get indexer tags as labels
 	indexerTags := ts.getIndexerTagLabels(record)
 
@@ -1047,6 +1050,56 @@ func (ts *TorrentService) DownloadBestTorrentWithMagnet(magnetURL, name string) 
 		return
 	}
 	ts.transmissionService.SendTorrent(magnetURL, name)
+}
+
+// refreshIndexerTags ensures indexer tags are up-to-date before download eligibility check
+// Since indexer tags can be changed in Prowlarr at any time, we refresh on each download
+func (ts *TorrentService) refreshIndexerTags(record *StreamRecord) {
+	if record == nil || record.Torrent == nil {
+		return
+	}
+
+	indexerID := record.Torrent.IndexerId
+	if indexerID == 0 {
+		return
+	}
+
+	// Always refresh indexer tags when download is triggered to ensure latest from Prowlarr
+	log.Debugf("Refreshing indexer tags for indexer ID: %d before download", indexerID)
+
+	// Get fresh indexer data from Prowlarr
+	client := record.Prowlarr
+	if client == nil {
+		client = ts.prowlarrClient
+	}
+
+	if client != nil {
+		liveIndexers, err := client.GetAllIndexers()
+		if err != nil {
+			log.Warnf("Failed to refresh indexer data for tags: %v", err)
+			return
+		}
+
+		// Update cache with fresh data
+		if ts.cacheService != nil {
+			ts.cacheService.CacheIndexers(liveIndexers)
+		}
+
+		// Find and update the record's indexer
+		for _, idx := range liveIndexers {
+			if idx != nil && idx.ID == indexerID {
+				oldTags := []int{}
+				if record.Indexer != nil {
+					oldTags = record.Indexer.Tags
+				}
+
+				record.Indexer = idx
+				log.Debugf("Refreshed indexer %d (%s) with tags: %v (was: %v)",
+					idx.ID, idx.Name, idx.Tags, oldTags)
+				break
+			}
+		}
+	}
 }
 
 // getIndexerTagLabels converts indexer tag IDs to tag labels
@@ -1197,13 +1250,36 @@ func (ts *TorrentService) cleanupCompletedTorrents() {
 		return
 	}
 
+	// Get the configured seed ratio limit from Transmission service
+	ratioLimit := ts.getSeedRatioLimit()
+
 	// Find torrents that have completed seeding
 	var toDelete []int
 	for _, torrent := range torrents {
-		// Check if torrent is done and has good ratio
-		if torrent.Status == 6 || torrent.UploadRatio >= 2.0 { // Default ratio limit
+		shouldDelete := false
+		deleteReason := ""
+
+		// Check if torrent has reached the ratio limit
+		if torrent.UploadRatio >= ratioLimit {
+			shouldDelete = true
+			deleteReason = fmt.Sprintf("ratio %.2f >= %.2f", torrent.UploadRatio, ratioLimit)
+		}
+
+		// Check if torrent is finished (100% downloaded) and not seeding
+		if torrent.IsFinished && !isTorrentSeeding(torrent.Status) {
+			shouldDelete = true
+			if deleteReason != "" {
+				deleteReason += " and "
+			}
+			deleteReason += fmt.Sprintf("finished (status: %d)", torrent.Status)
+		}
+
+		if shouldDelete {
 			toDelete = append(toDelete, torrent.ID)
-			log.Infof("Marking torrent for deletion: %s (ratio: %.2f)", torrent.Name, torrent.UploadRatio)
+			log.Infof("Marking torrent for deletion: %s (%s)", torrent.Name, deleteReason)
+		} else {
+			log.Debugf("Skipping torrent: %s (status: %d, ratio: %.2f, finished: %t)",
+				torrent.Name, torrent.Status, torrent.UploadRatio, torrent.IsFinished)
 		}
 	}
 
@@ -1218,6 +1294,46 @@ func (ts *TorrentService) cleanupCompletedTorrents() {
 	} else {
 		log.Infof("No torrents ready for cleanup")
 	}
+}
+
+// isTorrentSeeding determines if a torrent status indicates it's actively seeding
+func isTorrentSeeding(status int) bool {
+	// Transmission status codes:
+	// 0 = Stopped
+	// 1 = Check pending
+	// 2 = Checking
+	// 3 = Download pending
+	// 4 = Downloading
+	// 5 = Seed pending
+	// 6 = Seeding
+	// 7 = No space (stopped)
+	// 8 = Error (stopped)
+	// Only status 6 (Seeding) indicates active seeding
+	return status == 6
+}
+
+// getSeedRatioLimit returns the configured seed ratio limit from Transmission service
+func (ts *TorrentService) getSeedRatioLimit() float64 {
+	// Get the ratio limit from Transmission service
+	if ts.transmissionService != nil {
+		// Try to get ratio limit from transmission service settings
+		// The transmission service stores this as a string, so we need to parse it
+		if ratioStr := ts.transmissionService.GetRatioLimit(); ratioStr != "" {
+			if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil && ratio > 0 {
+				return ratio
+			}
+		}
+	}
+
+	// Fallback to environment variable
+	if ratioStr := os.Getenv("SEED_RATIO_LIMIT"); ratioStr != "" {
+		if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil && ratio > 0 {
+			return ratio
+		}
+	}
+
+	// Default fallback
+	return 2.0
 }
 
 // Helper Functions

@@ -357,10 +357,14 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 // GetCacheKey generates a cache key for unfiltered results
 func (cs *CacheService) GetCacheKey(contentType, contentID string, userData UserDataInterface) string {
 	// For unfiltered results, we want maximum cache reuse
-	// Only include settings that affect the search itself, not filtering
-	searchSettings := fmt.Sprintf("%s-%s",
-		userData.GetProwlarrTags(),  // Affects which indexers are used
-		userData.GetSearchTimeout()) // Affects search duration
+	// Only include settings that fundamentally affect the search results, not filtering
+	prowlarrTags := strings.TrimSpace(userData.GetProwlarrTags())
+	if prowlarrTags == "" {
+		prowlarrTags = "default" // Use consistent key for empty tags
+	}
+
+	// Create hash of only the most critical search settings
+	searchSettings := fmt.Sprintf("%s", prowlarrTags) // Only tags affect which indexers are used
 
 	// Create hash of search settings for shorter keys
 	hasher := sha1.New()
@@ -368,6 +372,7 @@ func (cs *CacheService) GetCacheKey(contentType, contentID string, userData User
 	settingsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:8] // Use first 8 chars
 
 	key := fmt.Sprintf("unfiltered_%s_%s_%s", contentType, contentID, settingsHash)
+	log.Debugf("Cache: Generated cache key: %s (tags: %s)", key, prowlarrTags)
 	return key
 }
 
