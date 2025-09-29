@@ -1752,6 +1752,19 @@ func (d *Database) GetSeriesCacheStats(seriesIMDBID string) (map[string]interfac
 		}
 	}
 
+	// If we have cached episodes but incomplete coverage data, use intelligent fallback
+	if totalAvailableEpisodes == 0 && totalCachedEpisodes > 0 {
+		// No coverage data at all - use cached episodes as baseline
+		totalAvailableEpisodes = totalCachedEpisodes
+		log.Debugf("Database: No coverage data for series %s, using cached episodes as baseline: %d episodes", seriesIMDBID, totalCachedEpisodes)
+	} else if totalAvailableEpisodes > 0 && totalCachedEpisodes > totalAvailableEpisodes {
+		// We have coverage data but cached episodes exceed it - this means coverage data is incomplete
+		// Use cached episodes as the more accurate baseline
+		log.Debugf("Database: Coverage data incomplete for series %s (cached: %d, coverage: %d), using cached as baseline",
+			seriesIMDBID, totalCachedEpisodes, totalAvailableEpisodes)
+		totalAvailableEpisodes = totalCachedEpisodes
+	}
+
 	stats["series_id"] = seriesIMDBID
 	stats["cached_seasons"] = cachedSeasons
 	stats["total_cached_seasons"] = totalCachedSeasons
@@ -1768,6 +1781,36 @@ func (d *Database) GetSeriesCacheStats(seriesIMDBID string) (map[string]interfac
 
 	log.Debugf("Database: Returning cache stats for series %s: %d seasons, %d/%d episodes (%.1f%%)",
 		seriesIMDBID, totalCachedSeasons, totalCachedEpisodes, totalAvailableEpisodes, stats["overall_coverage_percentage"])
+
+	return stats, nil
+}
+
+// GetSeriesCacheStatsWithTraktService returns detailed cache statistics for a specific series with real episode count from Trakt
+func (d *Database) GetSeriesCacheStatsWithTraktService(seriesIMDBID string, traktService interface{}) (map[string]interface{}, error) {
+	// Get the basic stats first
+	stats, err := d.GetSeriesCacheStats(seriesIMDBID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Try to get real episode count from Trakt if we have a TraktService
+	if traktService != nil {
+		// Use reflection or type assertion to call the method
+		// This is a bit hacky but allows us to avoid circular dependencies
+		if ts, ok := traktService.(interface {
+			GetRealEpisodeCountForSeries(imdbID string) (int, error)
+		}); ok {
+			if realEpisodeCount, err := ts.GetRealEpisodeCountForSeries(seriesIMDBID); err == nil && realEpisodeCount > 0 {
+				cachedEpisodes := stats["total_cached_episodes"].(int)
+				if realEpisodeCount >= cachedEpisodes {
+					stats["total_available_episodes"] = realEpisodeCount
+					stats["overall_coverage_percentage"] = float64(cachedEpisodes) / float64(realEpisodeCount) * 100
+					log.Debugf("Database: Updated stats with real episode count from Trakt for series %s: %d/%d episodes (%.1f%%)",
+						seriesIMDBID, cachedEpisodes, realEpisodeCount, stats["overall_coverage_percentage"])
+				}
+			}
+		}
+	}
 
 	return stats, nil
 }

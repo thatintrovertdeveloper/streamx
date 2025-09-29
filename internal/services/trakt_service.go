@@ -554,7 +554,7 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 
 				// Get detailed cache statistics for series
 				if hasCache {
-					seriesStats, err := ts.database.GetSeriesCacheStats(show.IDs.IMDB)
+					seriesStats, err := ts.database.GetSeriesCacheStatsWithTraktService(show.IDs.IMDB, ts)
 					if err == nil {
 						showData["cache_stats"] = seriesStats
 						log.Debugf("Trakt Service: Popular shows - Detailed cache stats for %s: %d/%d episodes cached (%.1f%%)",
@@ -695,7 +695,7 @@ func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 
 				// Get detailed cache statistics for series
 				if hasCache {
-					seriesStats, err := ts.database.GetSeriesCacheStats(show.IDs.IMDB)
+					seriesStats, err := ts.database.GetSeriesCacheStatsWithTraktService(show.IDs.IMDB, ts)
 					if err == nil {
 						showData["cache_stats"] = seriesStats
 						log.Debugf("Trakt Service: Anticipated shows - Detailed cache stats for %s: %d/%d episodes cached (%.1f%%)",
@@ -834,7 +834,7 @@ func (ts *TraktService) HandleTraktTrending(c *fiber.Ctx) error {
 
 				// Get detailed cache statistics for series
 				if hasCache {
-					seriesStats, err := ts.database.GetSeriesCacheStats(show.IDs.IMDB)
+					seriesStats, err := ts.database.GetSeriesCacheStatsWithTraktService(show.IDs.IMDB, ts)
 					if err == nil {
 						showData["cache_stats"] = seriesStats
 						log.Debugf("Trakt Service: Trending shows - Detailed cache stats for %s: %d/%d episodes cached (%.1f%%)",
@@ -1034,11 +1034,6 @@ func (ts *TraktService) PreCachePopularMovies() {
 
 	ts.preCacheMoviesFromList(movies, "popular movies")
 
-	anticipated, err := ts.traktCache.GetAnticipatedMovies(20)
-	if err == nil {
-		ts.preCacheMoviesFromList(anticipated, "anticipated movies")
-	}
-
 	boxOffice, err := ts.traktCache.GetBoxOfficeMovies()
 	if err == nil {
 		ts.preCacheMoviesFromList(boxOffice, "box office movies")
@@ -1060,7 +1055,7 @@ func (ts *TraktService) PreCacheTrendingMovies() {
 		return
 	}
 
-	movies, err := ts.traktCache.GetTrendingMovies(10) // Top 10 trending movies
+	movies, err := ts.traktCache.GetTrendingMovies(50) // Top 50 trending movies
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get trending movies: %v", err)
 		return
@@ -1068,7 +1063,7 @@ func (ts *TraktService) PreCacheTrendingMovies() {
 
 	ts.preCacheMoviesFromList(movies, "trending movies")
 
-	mostWatched, err := ts.traktCache.GetMostWatchedMovies("weekly", 20)
+	mostWatched, err := ts.traktCache.GetMostWatchedMovies("weekly", 50)
 	if err == nil {
 		ts.preCacheMoviesFromList(mostWatched, "most watched movies (weekly)")
 	}
@@ -1096,11 +1091,6 @@ func (ts *TraktService) PreCachePopularShows() {
 	}
 
 	ts.preCacheShowsFromList(shows, "popular", "popular shows")
-
-	anticipated, err := ts.traktCache.GetAnticipatedShows(12)
-	if err == nil {
-		ts.preCacheShowsFromList(anticipated, "anticipated", "anticipated shows")
-	}
 }
 
 // PreCacheTrendingShows pre-caches trending shows with season-based strategy
@@ -1118,7 +1108,7 @@ func (ts *TraktService) PreCacheTrendingShows() {
 		return
 	}
 
-	shows, err := ts.traktCache.GetTrendingShows(8) // Top 8 trending shows (reduced for season caching)
+	shows, err := ts.traktCache.GetTrendingShows(50) // Top 50 trending shows
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get trending shows: %v", err)
 		return
@@ -1126,7 +1116,7 @@ func (ts *TraktService) PreCacheTrendingShows() {
 
 	ts.preCacheShowsFromList(shows, "trending", "trending shows")
 
-	mostWatched, err := ts.traktCache.GetMostWatchedShows("weekly", 12)
+	mostWatched, err := ts.traktCache.GetMostWatchedShows("weekly", 50)
 	if err == nil {
 		ts.preCacheShowsFromList(mostWatched, "trending", "most watched shows (weekly)")
 	}
@@ -1851,8 +1841,8 @@ func (ts *TraktService) getPopularContent() ([]*trakt.TraktMovie, []*trakt.Trakt
 		log.Warnf("TraktService: Failed to get popular movies: %v", err)
 	}
 
-	// Get trending movies (10 items)
-	if trendingMoviesData, err := ts.traktCache.GetTrendingMovies(10); err == nil {
+	// Get trending movies (50 items)
+	if trendingMoviesData, err := ts.traktCache.GetTrendingMovies(50); err == nil {
 		trendingMovies = trendingMoviesData
 	} else {
 		log.Warnf("TraktService: Failed to get trending movies: %v", err)
@@ -1865,8 +1855,8 @@ func (ts *TraktService) getPopularContent() ([]*trakt.TraktMovie, []*trakt.Trakt
 		log.Warnf("TraktService: Failed to get popular shows: %v", err)
 	}
 
-	// Get trending shows (8 shows)
-	if trendingShowsData, err := ts.traktCache.GetTrendingShows(8); err == nil {
+	// Get trending shows (50 shows)
+	if trendingShowsData, err := ts.traktCache.GetTrendingShows(50); err == nil {
 		trendingShows = trendingShowsData
 	} else {
 		log.Warnf("TraktService: Failed to get trending shows: %v", err)
@@ -2129,4 +2119,103 @@ func (ts *TraktService) searchEpisodeTorrents(imdbID, title string, season, epis
 	}
 
 	return results
+}
+
+// GetRealEpisodeCountForSeries gets the estimated total episode count for a series using only Trakt API
+func (ts *TraktService) GetRealEpisodeCountForSeries(imdbID string) (int, error) {
+	if imdbID == "" {
+		return 0, fmt.Errorf("IMDB ID is required")
+	}
+
+	log.Debugf("Trakt Service: Getting estimated episode count for series %s using Trakt API", imdbID)
+
+	// Use only Trakt API to get season count and estimate episode count
+	if episodeCount, err := ts.getEpisodeCountFromTraktOnly(imdbID); err == nil && episodeCount > 0 {
+		log.Debugf("Trakt Service: Got estimated episode count from Trakt for series %s: %d episodes", imdbID, episodeCount)
+		return episodeCount, nil
+	}
+
+	log.Warnf("Trakt Service: Could not get episode count from Trakt for series %s", imdbID)
+	return 0, fmt.Errorf("no episode count available from Trakt API")
+}
+
+// getEpisodeCountFromTraktOnly gets episode count using only Trakt API (no auth required)
+func (ts *TraktService) getEpisodeCountFromTraktOnly(imdbID string) (int, error) {
+	// Get season list from Trakt (works without auth)
+	seasons, err := ts.getSeasonsFromTrakt(imdbID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get seasons from Trakt: %v", err)
+	}
+
+	if len(seasons) == 0 {
+		return 0, fmt.Errorf("no seasons found for series %s", imdbID)
+	}
+
+	// Estimate episode count based on season count
+	// This is a reasonable approximation since most TV shows have 8-24 episodes per season
+	estimatedEpisodesPerSeason := 12 // Conservative estimate
+	totalEstimatedEpisodes := len(seasons) * estimatedEpisodesPerSeason
+
+	log.Debugf("Trakt Service: Estimated episode count for series %s: %d seasons × %d episodes = %d total episodes",
+		imdbID, len(seasons), estimatedEpisodesPerSeason, totalEstimatedEpisodes)
+
+	return totalEstimatedEpisodes, nil
+}
+
+// getSeasonsFromTrakt gets season list from Trakt API (works without authentication)
+func (ts *TraktService) getSeasonsFromTrakt(imdbID string) ([]map[string]interface{}, error) {
+	if ts.traktClient == nil {
+		return nil, fmt.Errorf("trakt client not available")
+	}
+
+	log.Debugf("Trakt Service: Getting seasons from Trakt for IMDB ID: %s", imdbID)
+
+	var seasons []map[string]interface{}
+	resp, err := ts.traktClient.GetShowSeasons(imdbID)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get seasons for %s: %v", imdbID, err)
+		return nil, err
+	}
+
+	// Convert TraktSeason to map for easier processing
+	for _, season := range resp {
+		seasonMap := map[string]interface{}{
+			"number": season.Number,
+			"ids": map[string]interface{}{
+				"trakt": season.IDs.Trakt,
+				"tvdb":  season.IDs.TVDB,
+				"tmdb":  season.IDs.TMDB,
+			},
+		}
+		seasons = append(seasons, seasonMap)
+	}
+
+	log.Debugf("Trakt Service: Successfully fetched %d seasons for %s", len(seasons), imdbID)
+	return seasons, nil
+}
+
+// getEpisodeCountFromTrakt gets episode count from Trakt API (experimental)
+func (ts *TraktService) getEpisodeCountFromTrakt(imdbID string) (int, error) {
+	if ts.traktClient == nil {
+		return 0, fmt.Errorf("trakt client not available")
+	}
+
+	log.Debugf("Trakt Service: Attempting to get episode count from Trakt API for series %s", imdbID)
+
+	// Get all seasons for the series
+	seasons, err := ts.traktClient.GetShowSeasons(imdbID)
+	if err != nil {
+		log.Warnf("Trakt Service: Failed to get seasons from Trakt for series %s: %v", imdbID, err)
+		return 0, err
+	}
+
+	// Sum up all episodes across all seasons
+	totalEpisodes := 0
+	for _, season := range seasons {
+		totalEpisodes += len(season.Episodes)
+		log.Debugf("Trakt Service: Season %d has %d episodes", season.Number, len(season.Episodes))
+	}
+
+	log.Debugf("Trakt Service: Total episodes from Trakt for series %s: %d", imdbID, totalEpisodes)
+	return totalEpisodes, nil
 }

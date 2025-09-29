@@ -44,14 +44,19 @@ export default function TraktSearchTab() {
     title: string
     imdbId: string
     type: string
-    torrents: any[]
+    torrents?: any[]
+    episodes?: any[]
+    totalEpisodes?: number
   }>({
     isOpen: false,
     title: '',
     imdbId: '',
-    type: '',
-    torrents: []
+    type: ''
   })
+
+  // State for episode details modal
+  const [selectedEpisode, setSelectedEpisode] = useState<any>(null)
+  const [showEpisodeModal, setShowEpisodeModal] = useState(false)
 
   
   // Helper function to format bytes
@@ -161,25 +166,21 @@ export default function TraktSearchTab() {
   })
 
   const cacheMutation = useMutation({
-    mutationFn: async (items: TraktResult[]) => {
-      const results = []
-      for (const item of items) {
-        if (!item.imdb_id) {
-          throw new Error(`Missing IMDB ID for ${item.title}`)
-        }
-        const body = {
-          imdb_id: item.imdb_id,
-          title: item.title,
-          content_type: item.type === 'series' ? 'series' : 'movie',
-          year: item.year,
-        }
-        const result = await api.post('/api/cache/request', body)
-        results.push(result)
+    mutationFn: async (item: TraktResult) => {
+      if (!item.imdb_id) {
+        throw new Error(`Missing IMDB ID for ${item.title}`)
       }
-      return results.length
+      const body = {
+        imdb_id: item.imdb_id,
+        title: item.title,
+        content_type: item.type === 'series' ? 'series' : 'movie',
+        year: item.year,
+      }
+      const result = await api.post('/api/cache/request', body)
+      return result
     },
-    onSuccess: (count) => {
-      showNotification('success', `Submitted cache request for ${count} item(s)`)
+    onSuccess: () => {
+      showNotification('success', `Submitted cache request successfully`)
       setSelectedItems(new Set())
     },
     onError: (error: any) => {
@@ -217,6 +218,34 @@ export default function TraktSearchTab() {
     setSelectedItems(newSelected)
   }
 
+  const bulkCacheMutation = useMutation({
+    mutationFn: async (items: TraktResult[]) => {
+      const results = []
+      for (const item of items) {
+        if (!item.imdb_id) {
+          throw new Error(`Missing IMDB ID for ${item.title}`)
+        }
+        const body = {
+          imdb_id: item.imdb_id,
+          title: item.title,
+          content_type: item.type === 'series' ? 'series' : 'movie',
+          year: item.year,
+        }
+        const result = await api.post('/api/cache/request', body)
+        results.push(result)
+      }
+      return results.length
+    },
+    onSuccess: (count) => {
+      showNotification('success', `Submitted cache request for ${count} item(s)`)
+      setSelectedItems(new Set())
+    },
+    onError: (error: any) => {
+      const message = error?.response?.data?.error || error?.message || 'Failed to submit cache request'
+      showNotification('error', message)
+    },
+  })
+
   const handleBulkCache = () => {
     const items = getResults().filter((item) => 
       item.imdb_id && selectedItems.has(`${item.type}:${item.imdb_id || item.title}`)
@@ -225,7 +254,7 @@ export default function TraktSearchTab() {
       showNotification('error', 'No items selected or missing IMDB IDs')
       return
     }
-    cacheMutation.mutate(items)
+    bulkCacheMutation.mutate(items)
   }
 
   const showCachedContent = async (item: TraktResult) => {
@@ -243,13 +272,23 @@ export default function TraktSearchTab() {
       
       
       if (response.data && response.data.data && response.data.data.torrents) {
-        // Open modal with cached content
+        // For movies - open modal with cached content
         setCachedContentModal({
           isOpen: true,
           title: item.title,
           imdbId: item.imdb_id,
           type: item.type,
           torrents: response.data.data.torrents
+        })
+      } else if (response.data && response.data.episodes) {
+        // For series - open modal with episode summary
+        setCachedContentModal({
+          isOpen: true,
+          title: item.title,
+          imdbId: item.imdb_id,
+          type: item.type,
+          episodes: response.data.episodes,
+          totalEpisodes: response.data.episodes.length
         })
       } else {
         showNotification('error', 'No cached content found for this item')
@@ -270,6 +309,16 @@ export default function TraktSearchTab() {
 
   const clearSelection = () => {
     setSelectedItems(new Set())
+  }
+
+  const handleEpisodeClick = (episode: any) => {
+    setSelectedEpisode(episode)
+    setShowEpisodeModal(true)
+  }
+
+  const closeEpisodeModal = () => {
+    setShowEpisodeModal(false)
+    setSelectedEpisode(null)
   }
 
   const getResults = (): TraktResult[] => {
@@ -414,7 +463,7 @@ export default function TraktSearchTab() {
           )}
           <div className="item-actions">
             <button
-              onClick={() => cacheMutation.mutate([item])}
+              onClick={() => cacheMutation.mutate(item)}
               disabled={!item.imdb_id || cacheMutation.isPending}
               className={`btn btn-sm ${getCacheButtonClass(item)}`}
             >
@@ -534,7 +583,7 @@ export default function TraktSearchTab() {
             <button
               className="btn btn-sm btn-success"
               onClick={handleBulkCache}
-              disabled={selectedItems.size === 0 || cacheMutation.isPending}
+              disabled={selectedItems.size === 0 || bulkCacheMutation.isPending}
             >
               Cache Selected ({selectedItems.size})
             </button>
@@ -653,44 +702,153 @@ export default function TraktSearchTab() {
               </button>
             </div>
             <div className="modal-body">
-              <div className="modal-info">
-                <p><strong>IMDB:</strong> {cachedContentModal.imdbId} | <strong>Type:</strong> {cachedContentModal.type} | <strong>Torrents:</strong> {cachedContentModal.torrents.length}</p>
-              </div>
-              <div className="modal-stats">
-                <strong>Cache Stats:</strong> {cachedContentModal.torrents.length} torrents found
-              </div>
-              <div className="modal-table-container">
-                <table className="modal-table">
-                  <thead>
-                    <tr>
-                      <th>Title</th>
-                      <th>Size</th>
-                      <th>Seeds</th>
-                      <th>Peers</th>
-                      <th>Quality</th>
-                      <th>Resolution</th>
-                      <th>Codec</th>
-                      <th>Audio</th>
-                      <th>Indexer</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cachedContentModal.torrents.map((torrent: any, index: number) => (
-                      <tr key={index}>
-                        <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
-                        <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
-                        <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
-                        <td>{torrent.Torrent?.Peers || 0}</td>
-                        <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
-                        <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
-                        <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
-                        <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
-                        <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
+              {cachedContentModal.torrents ? (
+                // Movie torrents
+                <div className="modal-table-container">
+                  <table className="modal-table">
+                    <thead>
+                      <tr>
+                        <th>Title</th>
+                        <th>Size</th>
+                        <th>Seeds</th>
+                        <th>Peers</th>
+                        <th>Quality</th>
+                        <th>Resolution</th>
+                        <th>Codec</th>
+                        <th>Audio</th>
+                        <th>Indexer</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {cachedContentModal.torrents.map((torrent: any, index: number) => (
+                        <tr key={index}>
+                          <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
+                          <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
+                          <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
+                          <td>{torrent.Torrent?.Peers || 0}</td>
+                          <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
+                          <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
+                          <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
+                          <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
+                          <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                // Series episodes table
+                <div className="series-table-container">
+                  <h3>📺 All Episodes ({cachedContentModal.totalEpisodes} episodes)</h3>
+                  <div className="modal-table-container" style={{maxHeight: '400px', overflowY: 'auto'}}>
+                    <table className="modal-table">
+                      <thead>
+                        <tr>
+                          <th>Episode</th>
+                          <th>Title</th>
+                          <th>Torrents</th>
+                          <th>Best Size</th>
+                          <th>Best Seeds</th>
+                          <th>Best Quality</th>
+                          <th>Best Codec</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cachedContentModal.episodes?.map((episode: any, index: number) => {
+                          // Find the best torrent (highest seeders)
+                          const bestTorrent = episode.torrents && episode.torrents.length > 0 
+                            ? episode.torrents.reduce((best: any, current: any) => 
+                                (current.Torrent?.seeders || 0) > (best.Torrent?.seeders || 0) ? current : best
+                              )
+                            : null
+                          
+                          return (
+                            <tr key={index} onClick={() => handleEpisodeClick(episode)} style={{cursor: 'pointer'}}>
+                              <td className="episode-number">
+                                S{episode.season?.toString().padStart(2, '0')}E{episode.episode?.toString().padStart(2, '0')}
+                              </td>
+                              <td className="episode-title">
+                                {episode.title || `Episode ${episode.episode}`}
+                              </td>
+                              <td className="torrent-count">
+                                {episode.torrent_count || (episode.torrents ? episode.torrents.length : 0)}
+                              </td>
+                              <td className="best-size">
+                                {bestTorrent ? formatBytes(bestTorrent.Torrent?.size || 0) : 'N/A'}
+                              </td>
+                              <td className="best-seeds">
+                                {bestTorrent ? (bestTorrent.Torrent?.seeders || 0) : 'N/A'}
+                              </td>
+                              <td className="best-quality">
+                                {bestTorrent ? (
+                                  bestTorrent.TitleInfo?.Resolution ? 
+                                    bestTorrent.TitleInfo.Resolution + 'p' : 
+                                    bestTorrent.TitleInfo?.Quality || 'Unknown'
+                                ) : 'N/A'}
+                              </td>
+                              <td className="best-codec">
+                                {bestTorrent ? (bestTorrent.TitleInfo?.Codec || 'Unknown') : 'N/A'}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Episode Details Modal */}
+      {showEpisodeModal && selectedEpisode && (
+        <div className="modal-overlay" onClick={closeEpisodeModal}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>📦 Episode Details: {selectedEpisode.title}</h2>
+              <button className="modal-close" onClick={closeEpisodeModal}>✕</button>
+            </div>
+            <div className="modal-body">
+              {selectedEpisode.torrents && selectedEpisode.torrents.length > 0 ? (
+                <div className="torrents-list">
+                  <div className="modal-table-container">
+                    <table className="modal-table">
+                      <thead>
+                        <tr>
+                          <th>Title</th>
+                          <th>Size</th>
+                          <th>Seeds</th>
+                          <th>Peers</th>
+                          <th>Quality</th>
+                          <th>Resolution</th>
+                          <th>Codec</th>
+                          <th>Audio</th>
+                          <th>Indexer</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedEpisode.torrents.map((torrent: any, index: number) => (
+                          <tr key={index}>
+                            <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
+                            <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
+                            <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
+                            <td>{torrent.Torrent?.Peers || 0}</td>
+                            <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
+                            <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
+                            <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
+                            <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
+                            <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <p>No torrents available for this episode.</p>
+              )}
             </div>
           </div>
         </div>

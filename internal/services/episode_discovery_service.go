@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/cinemeta"
+	"gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/model"
@@ -726,32 +727,23 @@ func (s *EpisodeDiscoveryService) StartProactiveDiscovery(traktService *TraktSer
 	}
 }
 
-// runProactiveDiscovery performs proactive episode discovery for popular series
+// runProactiveDiscovery performs proactive episode discovery for all series being pre-cached by Trakt
 func (s *EpisodeDiscoveryService) runProactiveDiscovery(traktService *TraktService) {
-	log.Debug("EpisodeDiscovery: Running proactive episode discovery")
+	log.Debug("EpisodeDiscovery: Running proactive episode discovery for all pre-cached series")
 
 	if traktService == nil || s.database == nil {
 		log.Warn("EpisodeDiscovery: Trakt service not available for proactive discovery")
 		return
 	}
 
-	// Get trending and popular shows
-	trendingShows, err := s.getTrendingShows(traktService)
+	// Get the exact same shows that Trakt service is pre-caching
+	allShows, err := s.getAllPreCachedShows(traktService)
 	if err != nil {
-		log.Errorf("EpisodeDiscovery: Failed to get trending shows: %v", err)
+		log.Errorf("EpisodeDiscovery: Failed to get pre-cached shows: %v", err)
 		return
 	}
 
-	popularShows, err := s.getPopularShows(traktService)
-	if err != nil {
-		log.Errorf("EpisodeDiscovery: Failed to get popular shows: %v", err)
-		return
-	}
-
-	// Combine and deduplicate shows
-	allShows := s.combineAndDeduplicateShows(trendingShows, popularShows)
-
-	log.Debugf("EpisodeDiscovery: Proactively discovering episodes for %d shows", len(allShows))
+	log.Debugf("EpisodeDiscovery: Proactively discovering episodes for %d pre-cached shows", len(allShows))
 
 	// Discover episodes for each show
 	for _, show := range allShows {
@@ -761,46 +753,67 @@ func (s *EpisodeDiscoveryService) runProactiveDiscovery(traktService *TraktServi
 	log.Debug("EpisodeDiscovery: Proactive episode discovery completed")
 }
 
-// getTrendingShows retrieves trending shows from Trakt
-func (s *EpisodeDiscoveryService) getTrendingShows(traktService *TraktService) ([]ProactiveShow, error) {
-	// Get trending shows from Trakt cache
-	trendingShows, err := traktService.traktCache.GetTrendingShows(10)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get trending shows: %w", err)
-	}
+// getAllPreCachedShows retrieves all shows that are being pre-cached by Trakt service
+func (s *EpisodeDiscoveryService) getAllPreCachedShows(traktService *TraktService) ([]ProactiveShow, error) {
+	var allShows []ProactiveShow
 
-	var shows []ProactiveShow
-	for _, show := range trendingShows {
-		shows = append(shows, ProactiveShow{
-			IMDBID:      show.IDs.IMDB,
-			Title:       show.Title,
-			SeasonCount: 0, // TraktShow doesn't have SeasonCount field
-			Priority:    "trending",
-		})
-	}
-
-	return shows, nil
-}
-
-// getPopularShows retrieves popular shows from Trakt
-func (s *EpisodeDiscoveryService) getPopularShows(traktService *TraktService) ([]ProactiveShow, error) {
-	// Get popular shows from Trakt cache
+	// Get popular shows (50) - same as Trakt service pre-caching
 	popularShows, err := traktService.traktCache.GetPopularShows(50)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get popular shows: %w", err)
+		log.Errorf("EpisodeDiscovery: Failed to get popular shows: %v", err)
+	} else {
+		for _, show := range popularShows {
+			allShows = append(allShows, ProactiveShow{
+				IMDBID:      show.IDs.IMDB,
+				Title:       show.Title,
+				SeasonCount: 0,
+				Priority:    "popular",
+			})
+		}
 	}
 
-	var shows []ProactiveShow
-	for _, show := range popularShows {
-		shows = append(shows, ProactiveShow{
-			IMDBID:      show.IDs.IMDB,
-			Title:       show.Title,
-			SeasonCount: 0, // TraktShow doesn't have SeasonCount field
-			Priority:    "popular",
-		})
+	// Get trending shows (50) - same as Trakt service pre-caching
+	trendingShows, err := traktService.traktCache.GetTrendingShows(50)
+	if err != nil {
+		log.Errorf("EpisodeDiscovery: Failed to get trending shows: %v", err)
+	} else {
+		for _, show := range trendingShows {
+			allShows = append(allShows, ProactiveShow{
+				IMDBID:      show.IDs.IMDB,
+				Title:       show.Title,
+				SeasonCount: 0,
+				Priority:    "trending",
+			})
+		}
 	}
 
-	return shows, nil
+	// Get most watched shows (50) - same as Trakt service pre-caching
+	mostWatchedShows, err := traktService.traktCache.GetMostWatchedShows("weekly", 50)
+	if err != nil {
+		log.Errorf("EpisodeDiscovery: Failed to get most watched shows: %v", err)
+	} else {
+		for _, show := range mostWatchedShows {
+			allShows = append(allShows, ProactiveShow{
+				IMDBID:      show.IDs.IMDB,
+				Title:       show.Title,
+				SeasonCount: 0,
+				Priority:    "most_watched",
+			})
+		}
+	}
+
+	// Deduplicate shows by IMDB ID
+	seen := make(map[string]bool)
+	var deduplicatedShows []ProactiveShow
+	for _, show := range allShows {
+		if !seen[show.IMDBID] {
+			seen[show.IMDBID] = true
+			deduplicatedShows = append(deduplicatedShows, show)
+		}
+	}
+
+	log.Debugf("EpisodeDiscovery: Found %d unique shows from all pre-cached categories", len(deduplicatedShows))
+	return deduplicatedShows, nil
 }
 
 // combineAndDeduplicateShows combines trending and popular shows, removing duplicates
@@ -865,10 +878,15 @@ func (s *EpisodeDiscoveryService) getSeasonsToDiscover(show ProactiveShow) int {
 	baseSeasons := 2
 
 	// Adjust based on priority
-	if show.Priority == "trending" {
+	switch show.Priority {
+	case "trending":
 		baseSeasons = 1 // Trending shows get fewer seasons
-	} else if show.Priority == "popular" {
+	case "popular":
 		baseSeasons = 3 // Popular shows get more seasons
+	case "most_watched":
+		baseSeasons = 2 // Most watched shows get moderate seasons
+	default:
+		baseSeasons = 2 // Default for any other priority
 	}
 
 	// Adjust based on show length
@@ -980,9 +998,11 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 			continue
 		}
 
-		// Apply centralized filtering and global minSeeders gating before persisting
+		// Apply user-defined filtering before persisting
 		fs := getFilteringService()
-		f := fs.CreateExcludeFilter(nil) // nil -> use global providers (minSeeders via provider)
+		defaultUserConfig := config.DefaultUserConfig()
+		defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
+		f := fs.CreateExcludeFilter(defaultUserData)
 
 		kept := make([]appmodel.CachedStreamRecord, 0, len(recs))
 		for _, rec := range recs {
@@ -992,12 +1012,7 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 				// excluded by filter
 				continue
 			}
-			// apply global minSeeders gating via CacheService
-			if s.cacheService != nil && s.cacheService.GetDefaultMinSeeders() > 0 {
-				if int(rec.Torrent.Seeders) < s.cacheService.GetDefaultMinSeeders() {
-					continue
-				}
-			}
+			// minSeeders filtering is now handled by the user config filter above
 			kept = append(kept, rec)
 		}
 

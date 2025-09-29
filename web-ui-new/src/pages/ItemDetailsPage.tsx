@@ -28,6 +28,12 @@ interface TorrentData {
   }
   season?: number
   episode?: number
+  title?: string
+  cache_key?: string
+  imdb_id?: string
+  content_type?: string
+  torrents?: any[]
+  torrent_count?: number
 }
 
 interface IMDBData {
@@ -63,15 +69,21 @@ const ItemDetailsPage: React.FC = () => {
   const [torrents, setTorrents] = useState<TorrentData[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [currentPage, setCurrentPage] = useState(1)
-  const [episodesPerPage] = useState(20) // Show 20 episodes per page for series
+  const [currentPage] = useState(1)
+  const [episodesPerPage] = useState(50) // Show 50 episodes per page for series
   const [returnMode, setReturnMode] = useState<string>('search')
   const [showNotification, setShowNotification] = useState<{type: 'success' | 'error', message: string} | null>(null)
+  const [selectedEpisode, setSelectedEpisode] = useState<TorrentData | null>(null)
+  const [showTorrentModal, setShowTorrentModal] = useState(false)
 
   // Pre-cache mutation
   const cacheMutation = useMutation({
-    mutationFn: async (items: Array<{type: string, imdb_id: string, title: string}>) => {
-      const response = await api.post('/api/cache/request', { items })
+    mutationFn: async (item: {type: string, imdb_id: string, title: string}) => {
+      const response = await api.post('/api/cache/request', {
+        imdb_id: item.imdb_id,
+        title: item.title,
+        content_type: item.type === 'series' ? 'series' : 'movie'
+      })
       return response.data
     },
     onSuccess: () => {
@@ -159,11 +171,18 @@ const ItemDetailsPage: React.FC = () => {
       console.log('Loading torrent data with cache key:', cacheKey)
       const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)
       
+      console.log('API Response:', response.data)
+      
       if (response.data && response.data.data && response.data.data.torrents) {
         setTorrents(response.data.data.torrents)
       } else if (response.data && response.data.episodes) {
         // For series, episodes are returned differently
         setTorrents(response.data.episodes)
+      } else if (response.data && response.data.data && response.data.data.episodes) {
+        // Alternative structure for series episodes
+        setTorrents(response.data.data.episodes)
+      } else {
+        console.log('No torrent data found in response')
       }
     } catch (err) {
       console.error('Failed to load torrent data:', err)
@@ -209,7 +228,17 @@ const ItemDetailsPage: React.FC = () => {
       title: itemDetails.title
     }
     
-    cacheMutation.mutate([item])
+    cacheMutation.mutate(item)
+  }
+
+  const handleEpisodeClick = (episode: TorrentData) => {
+    setSelectedEpisode(episode)
+    setShowTorrentModal(true)
+  }
+
+  const closeTorrentModal = () => {
+    setShowTorrentModal(false)
+    setSelectedEpisode(null)
   }
 
   const groupEpisodesBySeason = () => {
@@ -307,15 +336,56 @@ const ItemDetailsPage: React.FC = () => {
             <h4 className="season-title">Season {seasonNum} ({seasons[seasonNum].length} episodes)</h4>
             <div className="episodes-grid">
               {seasons[seasonNum].map((episode, index) => (
-                <div key={index} className="episode-card">
+                <div key={index} className="episode-card" onClick={() => handleEpisodeClick(episode)} style={{cursor: 'pointer'}}>
                   <div className="episode-header">
                     <span className="episode-number">S{seasonNum.toString().padStart(2, '0')}E{episode.episode?.toString().padStart(2, '0')}</span>
-                    <span className="episode-quality">{episode.TitleInfo?.Quality || 'Unknown'}</span>
+                    <span className="episode-quality">
+                      {episode.torrents && episode.torrents.length > 0 
+                        ? (episode.torrents[0]?.TitleInfo?.Resolution ? episode.torrents[0].TitleInfo.Resolution + 'p' : episode.torrents[0]?.TitleInfo?.Quality || 'Unknown')
+                        : 'Unknown'
+                      }
+                    </span>
                   </div>
-                  <div className="episode-title">{episode.Torrent?.title || 'Unknown Title'}</div>
+                  <div className="episode-title">
+                    {episode.torrents && episode.torrents.length > 0 
+                      ? (episode.torrents[0]?.Torrent?.title || episode.torrents[0]?.Torrent?.fileName || episode.title || 'Unknown Title')
+                      : (episode.title || 'Unknown Title')
+                    }
+                  </div>
                   <div className="episode-details">
-                    <span className="episode-size">{formatBytes(episode.Torrent?.size || 0)}</span>
-                    <span className="episode-seeds">👥 {episode.Torrent?.seeders || 0}</span>
+                    <span className="episode-size">
+                      {episode.torrents && episode.torrents.length > 0 
+                        ? formatBytes(episode.torrents[0]?.Torrent?.size || 0)
+                        : '0 Bytes'
+                      }
+                    </span>
+                    <span className="episode-seeds">
+                      👥 {episode.torrents && episode.torrents.length > 0 
+                        ? (episode.torrents[0]?.Torrent?.seeders || 0)
+                        : 0
+                      }
+                    </span>
+                    <span className="episode-codec">
+                      {episode.torrents && episode.torrents.length > 0 
+                        ? (episode.torrents[0]?.TitleInfo?.Codec || 'Unknown')
+                        : 'Unknown'
+                      }
+                    </span>
+                    <span className="episode-audio">
+                      {episode.torrents && episode.torrents.length > 0 
+                        ? (episode.torrents[0]?.TitleInfo?.Audio || 'Unknown')
+                        : 'Unknown'
+                      }
+                    </span>
+                    <span className="episode-indexer">
+                      {episode.torrents && episode.torrents.length > 0 
+                        ? (episode.torrents[0]?.Torrent?.indexer || 'Unknown')
+                        : 'Unknown'
+                      }
+                    </span>
+                    <span className="episode-count">
+                      {episode.torrent_count || (episode.torrents ? episode.torrents.length : 0)} torrents
+                    </span>
                   </div>
                 </div>
               ))}
@@ -422,6 +492,58 @@ const ItemDetailsPage: React.FC = () => {
           {itemDetails.type === 'movie' ? renderMovieTorrents() : renderSeriesTorrents()}
         </div>
       </div>
+
+      {/* Torrent Details Modal */}
+      {showTorrentModal && selectedEpisode && (
+        <div className="modal-overlay" onClick={closeTorrentModal}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>📦 Torrent Details: {selectedEpisode.title}</h2>
+              <button className="modal-close" onClick={closeTorrentModal}>✕</button>
+            </div>
+            <div className="modal-body">
+              {selectedEpisode.torrents && selectedEpisode.torrents.length > 0 ? (
+                <div className="torrents-list">
+                  <div className="torrents-table-container">
+                    <table className="torrents-table">
+                      <thead>
+                        <tr>
+                          <th>Title</th>
+                          <th>Size</th>
+                          <th>Seeds</th>
+                          <th>Peers</th>
+                          <th>Quality</th>
+                          <th>Resolution</th>
+                          <th>Codec</th>
+                          <th>Audio</th>
+                          <th>Indexer</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedEpisode.torrents.map((torrent, index) => (
+                          <tr key={index}>
+                            <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
+                            <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
+                            <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
+                            <td>{torrent.Torrent?.Peers || 0}</td>
+                            <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
+                            <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
+                            <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
+                            <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
+                            <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <p>No torrents available for this episode.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

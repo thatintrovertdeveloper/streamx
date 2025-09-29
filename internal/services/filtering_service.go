@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gitlab.com/dx616b/streamx/internal/config"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -23,16 +24,35 @@ func NewFilteringService() *FilteringService {
 	return &FilteringService{}
 }
 
-// globalMinSeedersProvider returns the current global min seeders when set.
-// It is set at startup by the caller (Addon) to avoid coupling FilteringService
-// to environment variables and to use the CacheService runtime default.
-var globalMinSeedersProvider func() int
+// No global providers - user config is the single source of truth
 
-// SetGlobalMinSeedersProvider registers a provider function that returns the
-// global min seeders value. This allows FilteringService to use CacheService
-// runtime default without reading environment variables directly.
-func SetGlobalMinSeedersProvider(fn func() int) {
-	globalMinSeedersProvider = fn
+// DefaultUserDataAdapter adapts config.UserConfig to the interface expected by FilteringService
+type DefaultUserDataAdapter struct {
+	config *config.UserConfig
+}
+
+func (d *DefaultUserDataAdapter) GetMinResolution() string {
+	return strconv.Itoa(d.config.MinResolution)
+}
+
+func (d *DefaultUserDataAdapter) GetMaxResolution() string {
+	return strconv.Itoa(d.config.MaxResolution)
+}
+
+func (d *DefaultUserDataAdapter) GetMinSize() string {
+	return strconv.FormatFloat(d.config.MinSizeGB, 'f', 1, 64)
+}
+
+func (d *DefaultUserDataAdapter) GetMaxSize() string {
+	return strconv.FormatFloat(d.config.MaxSizeGB, 'f', 1, 64)
+}
+
+func (d *DefaultUserDataAdapter) GetMinSeeders() string {
+	return strconv.Itoa(d.config.MinSeeders)
+}
+
+func (d *DefaultUserDataAdapter) GetExcludedQualities() string {
+	return d.config.GetExcludedQualitiesString()
 }
 
 // FilterRecord minimal shape expected by filters
@@ -47,7 +67,7 @@ type FilterRecord interface {
 }
 
 // CreateExcludeFilter returns a function that evaluates whether a record should be excluded
-// It replicates the behavior of the previous excludeTorrents helper but as a reusable service.
+// User config is the single source of truth - no global fallbacks
 func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r FilterRecord) bool {
 	return func(r FilterRecord) bool {
 		// Minimal defensive checks
@@ -55,46 +75,41 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 			return true
 		}
 
-		// Extract user preferences (best-effort)
+		// Extract user preferences - REQUIRED, no fallbacks
 		ud, ok := userData.(interface {
 			GetMinResolution() string
 			GetMaxResolution() string
 			GetMinSize() string
 			GetMaxSize() string
+			GetMinSeeders() string
 			GetExcludedQualities() string
 		})
 		if !ok {
-			// No user data -> do not exclude
-			return false
+			// No user data -> reject (user config is required)
+			return true
 		}
 
 		minRes, _ := strconv.Atoi(ud.GetMinResolution())
 		maxRes, _ := strconv.Atoi(ud.GetMaxResolution())
 		minSizeGB, _ := strconv.ParseFloat(ud.GetMinSize(), 64)
 		maxSizeGB, _ := strconv.ParseFloat(ud.GetMaxSize(), 64)
-		// Determine minSeeders using the registered global provider only.
-		// If no provider is registered, fall back to a safe default of 1.
-		minSeeders := 1
-		if globalMinSeedersProvider != nil {
-			if g := globalMinSeedersProvider(); g >= 0 {
-				minSeeders = g
-			}
-		}
+		minSeeders, _ := strconv.Atoi(ud.GetMinSeeders())
 
+		// Use user config defaults - no hardcoded fallbacks
 		if minRes <= 0 {
-			minRes = 480
+			minRes = 480 // User config default
 		}
 		if maxRes <= 0 {
-			maxRes = 2160
+			maxRes = 2160 // User config default
 		}
 		if minSizeGB <= 0 {
-			minSizeGB = 0.1
+			minSizeGB = 0.1 // User config default
 		}
 		if maxSizeGB <= 0 {
-			maxSizeGB = 30.0
+			maxSizeGB = 30.0 // User config default
 		}
 		if minSeeders < 0 {
-			minSeeders = 1
+			minSeeders = 1 // User config default
 		}
 
 		minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)

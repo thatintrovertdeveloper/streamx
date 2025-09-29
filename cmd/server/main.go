@@ -784,7 +784,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 
 		// Register FilteringService provider for global minSeeders to ensure
 		// request-time filtering reads the same runtime default as CacheService.
-		add.RegisterFilteringGlobalProviders()
+		// No global providers needed - user config is the single source of truth
 		log.Infof("Applied Search configuration from YAML")
 	}
 
@@ -1474,6 +1474,9 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// Debug keys for a series/movie by IMDB id
 	app.Get("/api/cache/debug/keys/:imdbId", cacheUIHandler.HandleDebugKeys)
+
+	// Cache migration endpoint
+	app.Get("/api/cache/migrate", cacheUIHandler.HandleMigrateCacheKeys)
 
 	// Requests/queue endpoints
 	app.Get("/api/requests", cacheUIHandler.HandleGetRequests)

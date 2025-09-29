@@ -2387,3 +2387,112 @@ func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) 
 		"timestamp": time.Now().Unix(),
 	})
 }
+
+// HandleMigrateCacheKeys handles migration of old cache key formats to new format
+func (h *CacheUIHandler) HandleMigrateCacheKeys(c *fiber.Ctx) error {
+	if h.database == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Database not available",
+		})
+	}
+
+	// Get count of old format cache entries
+	var oldFormatCount int
+	err := h.database.QueryRow(`
+		SELECT COUNT(*) FROM torrent_cache 
+		WHERE cache_key LIKE 'unfiltered_%' 
+		   OR cache_key LIKE 'global_%' 
+		   OR cache_key LIKE 'user_%'
+	`).Scan(&oldFormatCount)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to count old format entries: %v", err),
+		})
+	}
+
+	// Get examples of old format keys
+	var examples []fiber.Map
+	rows, err := h.database.Query(`
+		SELECT cache_key, content_type, imdb_id, title 
+		FROM torrent_cache 
+		WHERE cache_key LIKE 'unfiltered_%' 
+		   OR cache_key LIKE 'global_%' 
+		   OR cache_key LIKE 'user_%'
+		LIMIT 10
+	`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var cacheKey, contentType, imdbID, title string
+			if err := rows.Scan(&cacheKey, &contentType, &imdbID, &title); err == nil {
+				examples = append(examples, fiber.Map{
+					"old_key":      cacheKey,
+					"new_key":      fmt.Sprintf("%s:%s", contentType, imdbID),
+					"content_type": contentType,
+					"imdb_id":      imdbID,
+					"title":        title,
+				})
+			}
+		}
+	}
+
+	// Check if migration should be performed
+	performMigration := c.Query("migrate", "false") == "true"
+
+	if !performMigration {
+		// Return analysis without performing migration
+		return c.JSON(fiber.Map{
+			"old_format_count": oldFormatCount,
+			"examples":         examples,
+			"message":          "Use ?migrate=true to perform the migration",
+		})
+	}
+
+	// Perform migration
+	if oldFormatCount == 0 {
+		return c.JSON(fiber.Map{
+			"message": "No old format cache entries found. Migration not needed.",
+		})
+	}
+
+	// Delete old format cache entries
+	result, err := h.database.Exec(`
+		DELETE FROM torrent_cache 
+		WHERE cache_key LIKE 'unfiltered_%' 
+		   OR cache_key LIKE 'global_%' 
+		   OR cache_key LIKE 'user_%'
+	`)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to delete old format entries: %v", err),
+		})
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to get rows affected: %v", err),
+		})
+	}
+
+	// Get remaining cache entries by format
+	var movieCount, seriesCount, otherCount int
+
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'movie:%'").Scan(&movieCount)
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'series:%'").Scan(&seriesCount)
+	h.database.QueryRow(`
+		SELECT COUNT(*) FROM torrent_cache 
+		WHERE cache_key NOT LIKE 'movie:%' 
+		  AND cache_key NOT LIKE 'series:%'
+	`).Scan(&otherCount)
+
+	return c.JSON(fiber.Map{
+		"message":         "Migration completed successfully",
+		"deleted_entries": rowsAffected,
+		"remaining_entries": fiber.Map{
+			"movie_format":  movieCount,
+			"series_format": seriesCount,
+			"other_formats": otherCount,
+		},
+	})
+}

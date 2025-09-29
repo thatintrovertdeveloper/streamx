@@ -1,6 +1,6 @@
 downloads:
     autoDeleteCompleted: true
-    cleanupIntervalMinutes: "10"
+    cleanupIntervalMinutes: "60"
     enabled: true
     mode: whitelist
     tags: private

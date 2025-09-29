@@ -403,54 +403,20 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 		return
 	}
 
-	// Create default user data with YAML values
-	defaults := &UserData{}
-
-	if minRes, ok := searchConfig["minResolution"].(string); ok && minRes != "" {
-		defaults.MinResolution = minRes
-	}
-	if maxRes, ok := searchConfig["maxResolution"].(string); ok && maxRes != "" {
-		defaults.MaxResolution = maxRes
-	}
-	if minSize, ok := searchConfig["minSize"].(string); ok && minSize != "" {
-		defaults.MinSize = minSize
-	}
-	if maxSize, ok := searchConfig["maxSize"].(string); ok && maxSize != "" {
-		defaults.MaxSize = maxSize
-	}
-	if minSeeders, ok := searchConfig["minSeeders"].(string); ok && minSeeders != "" {
-		defaults.MinSeeders = minSeeders
-	}
-	if excludedQualities, ok := searchConfig["excludedQualities"].(string); ok && excludedQualities != "" {
-		defaults.ExcludedQualities = excludedQualities
-	}
-	if searchTimeout, ok := searchConfig["searchTimeout"].(string); ok && searchTimeout != "" {
-		defaults.SearchTimeout = searchTimeout
+	// Create YAML config structure from the search section
+	yamlConfig := cfgfile.Config{
+		"search": searchConfig,
 	}
 
-	// Apply defaults to fill in missing values
-	defaults.ApplyDefaults()
+	// Create default user data from YAML config
+	defaults := NewUserDataFromYAML(yamlConfig)
 
 	// Store as default user data (this could be used by services that need default search settings)
 	add.defaultUserData = defaults
 	log.Infof("Addon: Default search settings loaded from YAML config")
 }
 
-// RegisterFilteringGlobalProviders wires runtime providers for FilteringService.
-// This must be called after CacheService is created so FilteringService can
-// query runtime defaults (like minSeeders) without using environment variables.
-func (add *Addon) RegisterFilteringGlobalProviders() {
-	if add == nil {
-		return
-	}
-	// Provide CacheService default min seeders
-	services.SetGlobalMinSeedersProvider(func() int {
-		if add.cacheService == nil {
-			return 1
-		}
-		return add.cacheService.GetDefaultMinSeeders()
-	})
-}
+// No global providers needed - user config is the single source of truth
 
 // Log level API expected by main.go
 type LogLevel int
@@ -1066,7 +1032,7 @@ func New(opts ...Option) *Addon {
 
 	// Apply pruneTopN from YAML defaultUserData into CacheService
 	if addon.defaultUserData != nil && addon.cacheService != nil {
-		if v := addon.defaultUserData.PruneTopN; v != "" {
+		if v := addon.defaultUserData.GetPruneTopN(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				addon.cacheService.SetDefaultPruneTopN(n)
 				log.Infof("CacheService: Set default pruneTopN=%d from YAML", n)
@@ -1572,7 +1538,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			userData = NewUserDataWithDefaults()
 			// Use environment tags if available
 			if add.prowlarrTags != "" {
-				userData.ProwlarrTags = add.prowlarrTags
+				userConfig := userData.GetUserConfig()
+				userConfig.ProwlarrTags = add.prowlarrTags
 				log.Infof("Config: Using environment tags: %s", add.prowlarrTags)
 			}
 		} else {
@@ -1595,7 +1562,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 
 	// Get user-configured timeout
-	timeoutSeconds, err := strconv.Atoi(userData.SearchTimeout)
+	timeoutSeconds, err := strconv.Atoi(userData.GetSearchTimeout())
 	if err != nil || timeoutSeconds < 10 || timeoutSeconds > 120 {
 		timeoutSeconds = 60 // Increased default fallback for better results
 	}
@@ -1820,7 +1787,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 
 	// Apply user-selected sorting method
-	sortMethod := userData.SortMethod
+	sortMethod := userData.GetUserConfig().SortMethod
 	if sortMethod == "" {
 		sortMethod = "quality" // Default to quality score
 	}
@@ -2096,21 +2063,22 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	}
 
 	// Apply defaults for any missing values
-	userData.ApplyDefaults()
+	userConfig := userData.GetUserConfig()
+	userConfig.ApplyDefaults()
 
 	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s",
-		userData.ProwlarrURL,
-		userData.ProwlarrAPIKey)
+		userConfig.ProwlarrURL,
+		userConfig.ProwlarrAPIKey)
 
 	// If tags were not supplied via user data, fall back to environment/YAML tags
-	if strings.TrimSpace(userData.ProwlarrTags) == "" && strings.TrimSpace(add.prowlarrTags) != "" {
-		userData.ProwlarrTags = add.prowlarrTags
+	if strings.TrimSpace(userConfig.ProwlarrTags) == "" && strings.TrimSpace(add.prowlarrTags) != "" {
+		userConfig.ProwlarrTags = add.prowlarrTags
 		log.Infof("Using fallback Prowlarr tags from configuration: %s", add.prowlarrTags)
 	}
 
 	// Determine final configuration (environment variables + UI overrides)
-	finalProwlarrURL := userData.ProwlarrURL
-	finalProwlarrAPIKey := userData.ProwlarrAPIKey
+	finalProwlarrURL := userConfig.ProwlarrURL
+	finalProwlarrAPIKey := userConfig.ProwlarrAPIKey
 	// If UI values are empty, use environment variables
 	if finalProwlarrURL == "" && add.prowlarrURL != "" {
 		finalProwlarrURL = add.prowlarrURL
@@ -2121,12 +2089,12 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 
 	// Validate Prowlarr configuration consistency
 	// If user provides URL or API key in UI, both must be provided (or use env for missing one)
-	if (userData.ProwlarrURL != "" && userData.ProwlarrAPIKey == "") ||
-		(userData.ProwlarrURL == "" && userData.ProwlarrAPIKey != "") {
+	if (userConfig.ProwlarrURL != "" && userConfig.ProwlarrAPIKey == "") ||
+		(userConfig.ProwlarrURL == "" && userConfig.ProwlarrAPIKey != "") {
 		// Check if we can fill the missing value from environment
-		if userData.ProwlarrURL != "" && add.prowlarrAPIKey != "" {
+		if userConfig.ProwlarrURL != "" && add.prowlarrAPIKey != "" {
 			log.Infof("Using UI Prowlarr URL with environment API key")
-		} else if userData.ProwlarrAPIKey != "" && add.prowlarrURL != "" {
+		} else if userConfig.ProwlarrAPIKey != "" && add.prowlarrURL != "" {
 			log.Infof("Using UI Prowlarr API key with environment URL")
 		} else {
 			log.Errorf("Both Prowlarr URL and API key must be provided together")

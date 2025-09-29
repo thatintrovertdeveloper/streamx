@@ -96,6 +96,91 @@ type SearchResult struct {
 	Show  *TraktShow  `json:"show,omitempty"`
 }
 
+type TraktShowDetails struct {
+	Title string `json:"title"`
+	Year  int    `json:"year"`
+	IDs   struct {
+		Trakt int    `json:"trakt"`
+		Slug  string `json:"slug"`
+		IMDB  string `json:"imdb"`
+		TMDB  int    `json:"tmdb"`
+		TVDB  int    `json:"tvdb"`
+	} `json:"ids"`
+	Overview   string `json:"overview"`
+	FirstAired string `json:"first_aired"`
+	Airs       *struct {
+		Day      string `json:"day"`
+		Time     string `json:"time"`
+		Timezone string `json:"timezone"`
+	} `json:"airs"`
+	Runtime       int      `json:"runtime"`
+	Certification string   `json:"certification"`
+	Network       string   `json:"network"`
+	Country       string   `json:"country"`
+	Trailer       string   `json:"trailer"`
+	Homepage      string   `json:"homepage"`
+	Status        string   `json:"status"`
+	Language      string   `json:"language"`
+	Genres        []string `json:"genres"`
+	Images        *struct {
+		Poster *struct {
+			Full string `json:"full"`
+		} `json:"poster"`
+		Fanart *struct {
+			Full string `json:"full"`
+		} `json:"fanart"`
+	} `json:"images"`
+}
+
+type TraktSeason struct {
+	Number   int            `json:"number"`
+	Episodes []TraktEpisode `json:"episodes"`
+	IDs      struct {
+		Trakt  int    `json:"trakt"`
+		TVDB   int    `json:"tvdb"`
+		TMDB   int    `json:"tmdb"`
+		TVRage *int   `json:"tvrage"`
+	} `json:"ids"`
+}
+
+type TraktSeasonInfo struct {
+	Number int `json:"number"`
+	IDs    struct {
+		Trakt  int    `json:"trakt"`
+		TVDB   int    `json:"tvdb"`
+		TMDB   int    `json:"tmdb"`
+		TVRage *int   `json:"tvrage"`
+	} `json:"ids"`
+}
+
+type TraktShowInfo struct {
+	Title string `json:"title"`
+	Year  int    `json:"year"`
+	IDs   struct {
+		Trakt int    `json:"trakt"`
+		Slug  string `json:"slug"`
+		TVDB  int    `json:"tvdb"`
+		IMDB  string `json:"imdb"`
+		TMDB  int    `json:"tmdb"`
+		TVRage *int   `json:"tvrage"`
+	} `json:"ids"`
+}
+
+type TraktEpisode struct {
+	Season int    `json:"season"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	IDs    struct {
+		Trakt int    `json:"trakt"`
+		IMDB  string `json:"imdb"`
+		TMDB  int    `json:"tmdb"`
+		TVDB  int    `json:"tvdb"`
+	} `json:"ids"`
+	Overview   string `json:"overview"`
+	FirstAired string `json:"first_aired"`
+	Runtime    int    `json:"runtime"`
+}
+
 func New(clientID string) *Trakt {
 	client := resty.New().
 		SetBaseURL(traktBaseURL).
@@ -250,6 +335,77 @@ func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 
 	log.Infof("Trakt: Successfully fetched %d popular shows", len(shows))
 	return shows, nil
+}
+
+// GetShowDetails fetches detailed information about a specific show including episode counts
+func (t *Trakt) GetShowDetails(imdbID string) (*TraktShowDetails, error) {
+	if t == nil {
+		return nil, fmt.Errorf("trakt client not initialized")
+	}
+
+	if imdbID == "" {
+		return nil, fmt.Errorf("IMDB ID is required")
+	}
+
+	// Remove 'tt' prefix if present
+	cleanID := strings.TrimPrefix(imdbID, "tt")
+
+	log.Debugf("Trakt: Fetching show details for IMDB ID: %s", imdbID)
+
+	var showDetails TraktShowDetails
+	resp, err := t.client.R().
+		SetQueryParam("extended", "full").
+		SetResult(&showDetails).
+		Get(fmt.Sprintf("/shows/tt%s", cleanID))
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching show details for %s: %v", imdbID, err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching show details for %s: %s", resp.StatusCode(), imdbID, string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Debugf("Trakt: Successfully fetched show details for %s", imdbID)
+	return &showDetails, nil
+}
+
+// GetShowSeasons fetches all seasons for a specific show
+// NOTE: This endpoint may not be available in Trakt API - this is experimental
+func (t *Trakt) GetShowSeasons(imdbID string) ([]TraktSeason, error) {
+	if t == nil {
+		return nil, fmt.Errorf("trakt client not initialized")
+	}
+
+	if imdbID == "" {
+		return nil, fmt.Errorf("IMDB ID is required")
+	}
+
+	// Remove 'tt' prefix if present
+	cleanID := strings.TrimPrefix(imdbID, "tt")
+
+	log.Debugf("Trakt: Fetching seasons for IMDB ID: %s", imdbID)
+
+	var seasons []TraktSeason
+	resp, err := t.client.R().
+		SetQueryParam("extended", "episodes").
+		SetResult(&seasons).
+		Get(fmt.Sprintf("/shows/tt%s/seasons", cleanID))
+
+	if err != nil {
+		log.Errorf("Trakt: Network error fetching seasons for %s: %v", imdbID, err)
+		return nil, err
+	}
+
+	if resp.IsError() {
+		log.Errorf("Trakt: HTTP error %d fetching seasons for %s: %s", resp.StatusCode(), imdbID, string(resp.Body()))
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Debugf("Trakt: Successfully fetched %d seasons for %s", len(seasons), imdbID)
+	return seasons, nil
 }
 
 // Search looks up movies/shows matching the provided query.

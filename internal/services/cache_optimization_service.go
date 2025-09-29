@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
@@ -15,13 +16,22 @@ import (
 
 // CacheOptimizationService handles cache optimization and cleanup
 type CacheOptimizationService struct {
-	database *database.Database
+	database   *database.Database
+	userConfig *config.UserConfig
 }
 
 // NewCacheOptimizationService creates a new cache optimization service
 func NewCacheOptimizationService(db *database.Database) *CacheOptimizationService {
 	return &CacheOptimizationService{
-		database: db,
+		database:   db,
+		userConfig: config.DefaultUserConfig(),
+	}
+}
+
+// SetUserConfig sets the user configuration for cache optimization
+func (cos *CacheOptimizationService) SetUserConfig(userConfig *config.UserConfig) {
+	if userConfig != nil {
+		cos.userConfig = userConfig
 	}
 }
 
@@ -186,12 +196,13 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 		return beforeCount, beforeCount, nil
 	}
 
-	// Determine per-entry prune config
-	// Look for metadata key prune_cfg_<cacheKey>
+	// Use unified user config for optimization settings
+	entryTopN := cos.userConfig.PruneTopN
+	entryMinScore := cos.userConfig.MinScore
+	entryMinSeeders := cos.userConfig.CacheMinSeeders
+
+	// Check for per-entry overrides in metadata
 	pruneKey := fmt.Sprintf("prune_cfg_%s", entry.CacheKey)
-	entryTopN := 5
-	entryMinScore := -1.0
-	entryMinSeeders := -1
 	if md, err := cos.database.GetMetadata(pruneKey); err == nil {
 		var m map[string]interface{}
 		if err := json.Unmarshal(md, &m); err == nil {
@@ -231,15 +242,29 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 	}
 
 	if entryTopN <= 0 {
-		entryTopN = 5
+		entryTopN = cos.userConfig.PruneTopN
 	}
 
-	// Adapt and sort using existing utils
+	// Adapt and sort using user's preferred method
 	typed := make([]utils.StreamRecordForSorting, 0, len(entries))
 	for i := range entries {
 		typed = append(typed, &cacheRecordAdapter{&entries[i]})
 	}
-	sorted := utils.SortByQualityScore(typed)
+	
+	// Sort based on user's preferred method
+	var sorted []utils.StreamRecordForSorting
+	switch cos.userConfig.SortMethod {
+	case "size":
+		sorted = sortBySize(typed)
+	case "seeders":
+		sorted = sortBySeeders(typed)
+	case "resolution":
+		sorted = sortByResolution(typed)
+	case "date":
+		sorted = sortByDate(typed)
+	default: // "quality" or any other value
+		sorted = utils.SortByQualityScore(typed)
+	}
 
 	// Build pruned list applying gating
 	pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
@@ -340,4 +365,80 @@ func (cos *CacheOptimizationService) getTorrentSize(record StreamRecord) int64 {
 func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	log.Debug("Cache Optimization: Manual cache optimization triggered")
 	cos.OptimizeCache()
+}
+
+// Sorting functions for different user preferences
+
+// sortBySize sorts records by file size (largest first)
+func sortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	sorted := make([]utils.StreamRecordForSorting, len(records))
+	copy(sorted, records)
+	
+	// Simple bubble sort by size (largest first)
+	for i := 0; i < len(sorted); i++ {
+		for j := i + 1; j < len(sorted); j++ {
+			size1 := int64(sorted[i].GetTorrent().Size)
+			size2 := int64(sorted[j].GetTorrent().Size)
+			if size1 < size2 {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+	return sorted
+}
+
+// sortBySeeders sorts records by seeder count (highest first)
+func sortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	sorted := make([]utils.StreamRecordForSorting, len(records))
+	copy(sorted, records)
+	
+	// Simple bubble sort by seeders (highest first)
+	for i := 0; i < len(sorted); i++ {
+		for j := i + 1; j < len(sorted); j++ {
+			seeders1 := sorted[i].GetTorrent().Seeders
+			seeders2 := sorted[j].GetTorrent().Seeders
+			if seeders1 < seeders2 {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+	return sorted
+}
+
+// sortByResolution sorts records by resolution (highest first)
+func sortByResolution(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	sorted := make([]utils.StreamRecordForSorting, len(records))
+	copy(sorted, records)
+	
+	// Simple bubble sort by resolution (highest first)
+	for i := 0; i < len(sorted); i++ {
+		for j := i + 1; j < len(sorted); j++ {
+			res1 := sorted[i].GetTitleInfo().Resolution
+			res2 := sorted[j].GetTitleInfo().Resolution
+			if res1 < res2 {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+	return sorted
+}
+
+// sortByDate sorts records by date (newest first)
+func sortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	sorted := make([]utils.StreamRecordForSorting, len(records))
+	copy(sorted, records)
+	
+	// Simple bubble sort by date (newest first)
+	// Note: Using IndexerId as a proxy for date since PublishDate is not available
+	for i := 0; i < len(sorted); i++ {
+		for j := i + 1; j < len(sorted); j++ {
+			// Use IndexerId as a simple ordering mechanism
+			id1 := sorted[i].GetTorrent().IndexerId
+			id2 := sorted[j].GetTorrent().IndexerId
+			if id1 < id2 {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+	return sorted
 }

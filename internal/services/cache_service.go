@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/cache"
+	"gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
@@ -78,6 +79,8 @@ type UserDataInterface interface {
 	GetSearchTimeout() string
 	GetPruneTopN() string
 	GetMinScore() string
+	// New unified config methods
+	GetUserConfig() *config.UserConfig
 }
 
 // CacheStats represents comprehensive cache statistics
@@ -356,46 +359,22 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 
 // GetCacheKey generates a cache key for unfiltered results
 func (cs *CacheService) GetCacheKey(contentType, contentID string, userData UserDataInterface) string {
-	// For unfiltered results, we want maximum cache reuse
-	// Only include settings that fundamentally affect the search results, not filtering
-	prowlarrTags := strings.TrimSpace(userData.GetProwlarrTags())
-	if prowlarrTags == "" {
-		prowlarrTags = "default" // Use consistent key for empty tags
-	}
-
-	// Create hash of only the most critical search settings
-	searchSettings := fmt.Sprintf("%s", prowlarrTags) // Only tags affect which indexers are used
-
-	// Create hash of search settings for shorter keys
-	hasher := sha1.New()
-	hasher.Write([]byte(searchSettings))
-	settingsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:8] // Use first 8 chars
-
-	key := fmt.Sprintf("unfiltered_%s_%s_%s", contentType, contentID, settingsHash)
-	log.Debugf("Cache: Generated cache key: %s (tags: %s)", key, prowlarrTags)
+	// Use simple format for consistency with other services
+	key := fmt.Sprintf("%s:%s", contentType, contentID)
+	log.Debugf("Cache: Generated cache key: %s", key)
 	return key
 }
 
 // GetGlobalCacheKey generates a global cache key that all users can share
 func (cs *CacheService) GetGlobalCacheKey(contentType, contentID string) string {
-	// Global cache key that all users can share (no user-specific data)
-	return fmt.Sprintf("global_%s_%s", contentType, contentID)
+	// Use simple format for consistency with other services
+	return fmt.Sprintf("%s:%s", contentType, contentID)
 }
 
 // GetUserSpecificCacheKey generates a user-specific cache key including all filtering preferences
 func (cs *CacheService) GetUserSpecificCacheKey(contentType, contentID string, userData UserDataInterface) string {
-	// User-specific cache including all filtering preferences
-	prefs := fmt.Sprintf("%s-%s-%s-%s-%s-%s-%s-%s",
-		userData.GetMinResolution(), userData.GetMaxResolution(),
-		userData.GetMinSize(), userData.GetMaxSize(),
-		userData.GetMinSeeders(), userData.GetExcludedQualities(),
-		userData.GetProwlarrTags(), userData.GetSearchTimeout())
-
-	hasher := sha1.New()
-	hasher.Write([]byte(prefs))
-	prefsHash := fmt.Sprintf("%x", hasher.Sum(nil))[:12] // Use first 12 chars
-
-	return fmt.Sprintf("user_%s_%s_%s", contentType, contentID, prefsHash)
+	// Since this is a single user app, use simple format for consistency
+	return fmt.Sprintf("%s:%s", contentType, contentID)
 }
 
 // Torrent Results Caching Methods
@@ -718,9 +697,12 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 			}
 		}
 
-		// Apply centralized filtering per-record (resolution/size/quality/playability)
+		// Apply user-defined filtering per-record (resolution/size/quality/playability)
+		// Use default user config for cache cleanup operations
 		fs := NewFilteringService()
-		f := fs.CreateExcludeFilter(nil)
+		defaultUserConfig := config.DefaultUserConfig()
+		defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
+		f := fs.CreateExcludeFilter(defaultUserData)
 		filteredEntries := make([]appmodel.CachedStreamRecord, 0, len(entries))
 		for _, e := range entries {
 			// adapt to FilterRecord by using cacheRecordAdapter
@@ -1083,8 +1065,8 @@ func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 		return
 	}
 
-	// Get a small set of popular shows for initial warming
-	popularShows, err := cs.traktService.traktCache.GetPopularShows(5) // Start with just 5 shows
+	// Get a larger set of popular shows for initial warming
+	popularShows, err := cs.traktService.traktCache.GetPopularShows(50) // Start with 50 shows
 	if err != nil {
 		log.Warnf("Cache warming: Failed to get popular shows for episode discovery: %v", err)
 		return
