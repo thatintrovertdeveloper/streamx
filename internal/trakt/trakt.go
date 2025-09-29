@@ -136,20 +136,20 @@ type TraktSeason struct {
 	Number   int            `json:"number"`
 	Episodes []TraktEpisode `json:"episodes"`
 	IDs      struct {
-		Trakt  int    `json:"trakt"`
-		TVDB   int    `json:"tvdb"`
-		TMDB   int    `json:"tmdb"`
-		TVRage *int   `json:"tvrage"`
+		Trakt  int  `json:"trakt"`
+		TVDB   int  `json:"tvdb"`
+		TMDB   int  `json:"tmdb"`
+		TVRage *int `json:"tvrage"`
 	} `json:"ids"`
 }
 
 type TraktSeasonInfo struct {
 	Number int `json:"number"`
 	IDs    struct {
-		Trakt  int    `json:"trakt"`
-		TVDB   int    `json:"tvdb"`
-		TMDB   int    `json:"tmdb"`
-		TVRage *int   `json:"tvrage"`
+		Trakt  int  `json:"trakt"`
+		TVDB   int  `json:"tvdb"`
+		TMDB   int  `json:"tmdb"`
+		TVRage *int `json:"tvrage"`
 	} `json:"ids"`
 }
 
@@ -157,11 +157,11 @@ type TraktShowInfo struct {
 	Title string `json:"title"`
 	Year  int    `json:"year"`
 	IDs   struct {
-		Trakt int    `json:"trakt"`
-		Slug  string `json:"slug"`
-		TVDB  int    `json:"tvdb"`
-		IMDB  string `json:"imdb"`
-		TMDB  int    `json:"tmdb"`
+		Trakt  int    `json:"trakt"`
+		Slug   string `json:"slug"`
+		TVDB   int    `json:"tvdb"`
+		IMDB   string `json:"imdb"`
+		TMDB   int    `json:"tmdb"`
 		TVRage *int   `json:"tvrage"`
 	} `json:"ids"`
 }
