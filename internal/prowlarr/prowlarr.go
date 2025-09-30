@@ -8,9 +8,10 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/go-resty/resty/v2"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
@@ -21,6 +22,9 @@ const (
 type Prowlarr struct {
 	client *resty.Client
 	apiURL string
+	// Global worker pool for continuous processing
+	workerPool     chan struct{}
+	workerPoolInit sync.Once
 }
 
 func New(apiURL string, apiKey string) *Prowlarr {
@@ -36,9 +40,17 @@ func New(apiURL string, apiKey string) *Prowlarr {
 	}
 }
 
+// initWorkerPool initializes the global worker pool
+func (j *Prowlarr) initWorkerPool() {
+	j.workerPoolInit.Do(func() {
+		j.workerPool = make(chan struct{}, 4) // 4 concurrent workers
+		log.Debugf("Prowlarr: Initialized global worker pool with 4 workers")
+	})
+}
+
 func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 	log.Infof("Getting all indexers from Prowlarr: %s", j.apiURL)
-	
+
 	result := []*Indexer{}
 	resp, err := j.client.
 		R().
@@ -67,7 +79,7 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 
 func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
 	log.Infof("Getting all tags from Prowlarr: %s", j.apiURL)
-	
+
 	result := []*Tag{}
 	resp, err := j.client.
 		R().
@@ -94,9 +106,113 @@ func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
 	return result, nil
 }
 
+// GetCachedIndexers returns cached indexers or fetches them if cache is expired
+// SearchIndexersContinuously searches multiple indexers using a global worker pool
+func (j *Prowlarr) SearchIndexersContinuously(indexers []*Indexer, searchFunc func(*Indexer) ([]*Torrent, error)) ([]*Torrent, error) {
+	j.initWorkerPool()
+
+	if len(indexers) == 0 {
+		return []*Torrent{}, nil
+	}
+
+	log.Infof("Prowlarr: Starting continuous search across %d indexers using global worker pool", len(indexers))
+
+	type searchResult struct {
+		torrents []*Torrent
+		indexer  string
+		err      error
+	}
+
+	resultsChan := make(chan searchResult, len(indexers))
+
+	// Process indexers using global worker pool
+	for _, indexer := range indexers {
+		go func(idx *Indexer) {
+			// Acquire worker from pool
+			j.workerPool <- struct{}{}
+			defer func() { <-j.workerPool }() // Release worker back to pool
+
+			log.Infof("Prowlarr: Worker acquired for indexer %s (ID: %d)", idx.Name, idx.ID)
+			torrents, err := searchFunc(idx)
+			resultsChan <- searchResult{
+				torrents: torrents,
+				indexer:  idx.Name,
+				err:      err,
+			}
+			log.Infof("Prowlarr: Worker released for indexer %s", idx.Name)
+		}(indexer)
+	}
+
+	// Collect results as they come in
+	var allTorrents []*Torrent
+	var errors []string
+
+	for i := 0; i < len(indexers); i++ {
+		result := <-resultsChan
+		if result.err != nil {
+			log.Errorf("Prowlarr: Search failed on indexer %s: %v", result.indexer, result.err)
+			errors = append(errors, fmt.Sprintf("%s: %v", result.indexer, result.err))
+		} else {
+			log.Infof("Prowlarr: Search completed on indexer %s: %d torrents", result.indexer, len(result.torrents))
+			allTorrents = append(allTorrents, result.torrents...)
+		}
+	}
+
+	// Attempt to recover missing magnet URIs by fetching info from indexer links.
+	// Use a bounded worker pool to avoid overwhelming network.
+	var toRecover []*Torrent
+	var validTorrents []*Torrent
+	for _, torrent := range allTorrents {
+		if torrent.MagnetUri != "" && strings.HasPrefix(torrent.MagnetUri, "magnet:") {
+			validTorrents = append(validTorrents, torrent)
+		} else {
+			toRecover = append(toRecover, torrent)
+		}
+	}
+
+	if len(toRecover) > 0 {
+		log.Infof("Prowlarr: Attempting to recover magnets for %d torrents", len(toRecover))
+		// bounded concurrency
+		workers := 8
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+
+		for _, t := range toRecover {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(tor *Torrent) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				// try to fetch and populate magnet/infohash
+				if _, err := j.FetchInfoHash(tor); err == nil {
+					mu.Lock()
+					if tor.MagnetUri != "" && strings.HasPrefix(tor.MagnetUri, "magnet:") {
+						validTorrents = append(validTorrents, tor)
+					}
+					mu.Unlock()
+				} else {
+					log.Debugf("Prowlarr: Failed to recover magnet for %s: %v", tor.Title, err)
+				}
+			}(t)
+		}
+		wg.Wait()
+		log.Infof("Prowlarr: Magnet recovery completed - %d recovered", len(validTorrents))
+	}
+
+	log.Infof("Prowlarr: Continuous search completed - %d total torrents, %d with magnet links",
+		len(allTorrents), len(validTorrents))
+
+	if len(errors) > 0 {
+		log.Warnf("Prowlarr: Some indexers failed: %v", errors)
+	}
+
+	return validTorrents, nil
+}
+
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
-	
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -104,6 +220,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
 		SetQueryParam("limit", "100").
+		SetQueryParam("extended", "1"). // Get extended information
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -121,7 +238,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 	}
 
 	log.Infof("Prowlarr: Processing %d torrents from %s", len(result), indexer.Name)
-	
+
 	for _, torrent := range result {
 		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
@@ -135,7 +252,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season int) ([]*Torrent, error) {
 	searchQuery := fmt.Sprintf("%s{Season:%02d}", name, season)
 	log.Infof("Prowlarr: Starting season search for '%s' on indexer %s (ID: %d)", searchQuery, indexer.Name, indexer.ID)
-	
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -143,6 +260,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
 		SetQueryParam("limit", "100").
+		SetQueryParam("extended", "1"). // Get extended information
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -173,7 +291,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 
 func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting series search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
-	
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -181,6 +299,7 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
 		SetQueryParam("limit", "100").
+		SetQueryParam("extended", "1"). // Get extended information
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -208,106 +327,214 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 }
 
 // SearchMoviesByTags searches for movies across all indexers with specified tags
-func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, error) {
-	log.Infof("Prowlarr: Starting movie search for '%s' with tags %v", name, tags)
-	
-	result := []*Torrent{}
-	req := j.client.R().
-		SetQueryParam("query", name).
-		SetQueryParam("categories", moviesCategory).
-		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").  // Increase from default 50 to 100
-		SetResult(&result)
-	
-	// Add tags if specified
-	if len(tags) > 0 {
-		var tagStrings []string
-		for _, tag := range tags {
-			tagStrings = append(tagStrings, strconv.Itoa(tag))
+// SearchMoviesByTagsParallel searches for movies across multiple indexers in parallel
+func (j *Prowlarr) SearchMoviesByTagsParallelWithIndexers(name string, tags []int, indexers []*Indexer) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting parallel movie search for '%s' with tags %v using %d pre-loaded indexers", name, tags, len(indexers))
+
+	// Filter indexers by enabled status and tags if specified
+	var targetIndexers []*Indexer
+	for _, indexer := range indexers {
+		// Only use enabled indexers
+		if !indexer.Enable {
+			continue
 		}
-		req.SetQueryParam("tags", strings.Join(tagStrings, ","))
-		log.Infof("Prowlarr: Using tags filter: %v", tags)
+
+		// Filter by tags if specified
+		if len(tags) > 0 {
+			found := false
+			for _, tag := range tags {
+				if indexer.Tags != nil {
+					for _, indexerTag := range indexer.Tags {
+						if indexerTag == tag {
+							found = true
+							break
+						}
+					}
+				}
+				if found {
+					break
+				}
+			}
+			if found {
+				targetIndexers = append(targetIndexers, indexer)
+			}
+		} else {
+			targetIndexers = append(targetIndexers, indexer)
+		}
+	}
+
+	if len(tags) > 0 {
+		log.Infof("Prowlarr: Using %d enabled indexers with tags %v", len(targetIndexers), tags)
 	} else {
-		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
-	}
-	
-	resp, err := req.Get("/api/v1/search")
-	if err != nil {
-		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
-		return nil, err
+		log.Infof("Prowlarr: Using %d enabled indexers", len(targetIndexers))
 	}
 
-	log.Infof("Prowlarr: Search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
-
-	if resp.IsError() {
-		log.Errorf("Prowlarr: HTTP error %d searching for '%s': %s", resp.StatusCode(), name, string(resp.Body()))
-		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	if len(targetIndexers) == 0 {
+		log.Warnf("Prowlarr: No indexers found for search")
+		return []*Torrent{}, nil
 	}
 
-	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
-	
-	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
-		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
-		torrent.GID = generateGID(torrent.Guid)
-	}
-
-	log.Infof("Prowlarr: Movie search completed for '%s' - returning %d torrents", name, len(result))
-	return result, nil
+	// Use continuous search with global worker pool
+	return j.SearchIndexersContinuously(targetIndexers, func(indexer *Indexer) ([]*Torrent, error) {
+		return j.SearchMovieTorrents(indexer, name)
+	})
 }
 
-// SearchSeriesByTags searches for series across all indexers with specified tags  
-func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, error) {
-	log.Infof("Prowlarr: Starting series search for '%s' with tags %v", name, tags)
-	
-	result := []*Torrent{}
-	req := j.client.R().
-		SetQueryParam("query", name).
-		SetQueryParam("categories", tvCategory).
-		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").  // Increase from default 50 to 100
-		SetResult(&result)
-	
-	// Add tags if specified
-	if len(tags) > 0 {
-		var tagStrings []string
-		for _, tag := range tags {
-			tagStrings = append(tagStrings, strconv.Itoa(tag))
+// SearchSeriesByTagsParallel searches for series across multiple indexers in parallel
+func (j *Prowlarr) SearchSeriesByTagsParallelWithIndexers(name string, tags []int, indexers []*Indexer) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting parallel series search for '%s' with tags %v using %d pre-loaded indexers", name, tags, len(indexers))
+
+	// Filter indexers by enabled status and tags if specified
+	var targetIndexers []*Indexer
+	for _, indexer := range indexers {
+		// Only use enabled indexers
+		if !indexer.Enable {
+			continue
 		}
-		req.SetQueryParam("tags", strings.Join(tagStrings, ","))
-		log.Infof("Prowlarr: Using tags filter: %v", tags)
+
+		// Filter by tags if specified
+		if len(tags) > 0 {
+			found := false
+			for _, tag := range tags {
+				if indexer.Tags != nil {
+					for _, indexerTag := range indexer.Tags {
+						if indexerTag == tag {
+							found = true
+							break
+						}
+					}
+				}
+				if found {
+					break
+				}
+			}
+			if found {
+				targetIndexers = append(targetIndexers, indexer)
+			}
+		} else {
+			targetIndexers = append(targetIndexers, indexer)
+		}
+	}
+
+	if len(tags) > 0 {
+		log.Infof("Prowlarr: Using %d enabled indexers with tags %v", len(targetIndexers), tags)
 	} else {
-		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
+		log.Infof("Prowlarr: Using %d enabled indexers", len(targetIndexers))
 	}
-	
-	resp, err := req.Get("/api/v1/search")
+
+	if len(targetIndexers) == 0 {
+		log.Warnf("Prowlarr: No indexers found for search")
+		return []*Torrent{}, nil
+	}
+
+	// Use continuous search with global worker pool
+	return j.SearchIndexersContinuously(targetIndexers, func(indexer *Indexer) ([]*Torrent, error) {
+		return j.SearchSeriesTorrents(indexer, name)
+	})
+}
+
+// SearchSeasonByTagsParallel searches for season torrents across multiple indexers in parallel
+func (j *Prowlarr) SearchSeasonByTagsParallelWithIndexers(name string, season int, tags []int, indexers []*Indexer) ([]*Torrent, error) {
+	searchQuery := fmt.Sprintf("%s{Season:%02d}", name, season)
+	log.Infof("Prowlarr: Starting parallel season search for '%s' with tags %v", searchQuery, tags)
+
+	// Filter indexers by enabled status and tags if specified
+	var targetIndexers []*Indexer
+	for _, indexer := range indexers {
+		// Only use enabled indexers
+		if !indexer.Enable {
+			continue
+		}
+
+		// Filter by tags if specified
+		if len(tags) > 0 {
+			found := false
+			for _, tag := range tags {
+				if indexer.Tags != nil {
+					for _, indexerTag := range indexer.Tags {
+						if indexerTag == tag {
+							found = true
+							break
+						}
+					}
+				}
+				if found {
+					break
+				}
+			}
+			if found {
+				targetIndexers = append(targetIndexers, indexer)
+			}
+		} else {
+			targetIndexers = append(targetIndexers, indexer)
+		}
+	}
+
+	if len(tags) > 0 {
+		log.Infof("Prowlarr: Using %d enabled indexers with tags %v", len(targetIndexers), tags)
+	} else {
+		log.Infof("Prowlarr: Using %d enabled indexers (no tag filter)", len(targetIndexers))
+	}
+
+	// Log which indexers are being used for season search
+	for _, idx := range targetIndexers {
+		log.Infof("Prowlarr: Season search using indexer: %s (tags: %v)", idx.Name, idx.Tags)
+	}
+
+	if len(targetIndexers) == 0 {
+		log.Warnf("Prowlarr: No indexers found for season search")
+		return []*Torrent{}, nil
+	}
+
+	// Use continuous search with global worker pool
+	return j.SearchIndexersContinuously(targetIndexers, func(indexer *Indexer) ([]*Torrent, error) {
+		return j.SearchSeasonTorrents(indexer, name, season)
+	})
+}
+
+// Convenience wrapper: fetches all indexers then calls WithIndexers variant for movies
+func (j *Prowlarr) SearchMoviesByTagsParallel(name string, tags []int) ([]*Torrent, error) {
+	indexers, err := j.GetAllIndexers()
 	if err != nil {
-		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
-		return nil, err
+		log.Warnf("Prowlarr: Failed to fetch indexers for movie search: %v", err)
+		return []*Torrent{}, err
 	}
+	return j.SearchMoviesByTagsParallelWithIndexers(name, tags, indexers)
+}
 
-	log.Infof("Prowlarr: Search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
-
-	if resp.IsError() {
-		log.Errorf("Prowlarr: HTTP error %d searching for '%s': %s", resp.StatusCode(), name, string(resp.Body()))
-		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+// Convenience wrapper: fetches all indexers then calls WithIndexers variant for series
+func (j *Prowlarr) SearchSeriesByTagsParallel(name string, tags []int) ([]*Torrent, error) {
+	indexers, err := j.GetAllIndexers()
+	if err != nil {
+		log.Warnf("Prowlarr: Failed to fetch indexers for series search: %v", err)
+		return []*Torrent{}, err
 	}
+	return j.SearchSeriesByTagsParallelWithIndexers(name, tags, indexers)
+}
 
-	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
-	
-	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
-		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
-		torrent.GID = generateGID(torrent.Guid)
+// Convenience wrapper: fetches all indexers then calls WithIndexers variant for season
+func (j *Prowlarr) SearchSeasonByTagsParallel(name string, season int, tags []int) ([]*Torrent, error) {
+	indexers, err := j.GetAllIndexers()
+	if err != nil {
+		log.Warnf("Prowlarr: Failed to fetch indexers for season search: %v", err)
+		return []*Torrent{}, err
 	}
+	return j.SearchSeasonByTagsParallelWithIndexers(name, season, tags, indexers)
+}
 
-	log.Infof("Prowlarr: Series search completed for '%s' - returning %d torrents", name, len(result))
-	return result, nil
+// IsReady checks if the Prowlarr client is properly initialized and ready
+func (j *Prowlarr) IsReady() bool {
+	return j.client != nil
 }
 
 func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 	if torrent.InfoHash != "" {
 		return torrent, nil
+	}
+
+	if !j.IsReady() {
+		log.Errorf("Prowlarr client is not ready, cannot fetch info hash for %s", torrent.Link)
+		return torrent, fmt.Errorf("prowlarr client not ready")
 	}
 
 	if torrent.MagnetUri == "" {
@@ -360,16 +587,21 @@ func normaliseTorrent(tor *Torrent, prowlarURL string) {
 	tor.Link = strings.Replace(tor.Link, "http://prowlarr:9696", prowlarURL, 1)
 	tor.InfoHash = strings.ToLower(tor.InfoHash)
 	tor.GID = generateGID(tor.Guid)
-	if !strings.HasPrefix(tor.MagnetUri, "magnet") {
-		if tor.Link == "" {
-			tor.Link = tor.MagnetUri
-		}
 
-		if strings.HasPrefix(tor.Guid, "magnet") {
-			// ThePirateBay has magnet link in Guid
-			tor.MagnetUri = tor.Guid
-		} else if tor.MagnetUri != "" {
-			log.Errorf("Invalid magnet URI %v", tor.MagnetUri)
+	// Handle magnet URI normalization
+	if strings.HasPrefix(tor.Guid, "magnet") {
+		// ThePirateBay has magnet link in Guid
+		tor.MagnetUri = tor.Guid
+	} else if tor.MagnetUri != "" {
+		if strings.HasPrefix(tor.MagnetUri, "magnet:") {
+			// Valid magnet link, keep it
+			log.Debugf("Valid magnet URI found: %s", tor.MagnetUri)
+		} else {
+			// Not a magnet link - this is a problem for Stremio
+			log.Warnf("Indexer returned download link instead of magnet link for torrent: %s", tor.Title)
+			log.Warnf("Download link: %s", tor.MagnetUri)
+			log.Warnf("This torrent will be skipped as Stremio requires magnet links")
+			// Don't use download links for Stremio - they won't work
 			tor.MagnetUri = ""
 		}
 	}

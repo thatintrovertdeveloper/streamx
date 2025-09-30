@@ -250,7 +250,7 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 	for i := range entries {
 		typed = append(typed, &cacheRecordAdapter{&entries[i]})
 	}
-	
+
 	// Sort based on user's preferred method
 	var sorted []utils.StreamRecordForSorting
 	switch cos.userConfig.SortMethod {
@@ -331,35 +331,10 @@ func normalizeIMDBIDLocal(id string) string {
 }
 
 // sortByQualityScore sorts records by quality score (simplified version for cache optimization)
-func (cos *CacheOptimizationService) sortByQualityScore(records []StreamRecord) []StreamRecord {
-	// Simple sorting based on torrent size (larger files are usually higher quality)
-	// This is a simplified approach for cache optimization
-	sorted := make([]StreamRecord, len(records))
-	copy(sorted, records)
-
-	// Sort by size (descending) - larger files are typically higher quality
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			size1 := cos.getTorrentSize(sorted[i])
-			size2 := cos.getTorrentSize(sorted[j])
-			if size1 < size2 {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-
-	return sorted
-}
+// sortByQualityScore removed — unused helper; quality sorting uses utils.SortByQualityScore
 
 // getTorrentSize extracts size from torrent data
-func (cos *CacheOptimizationService) getTorrentSize(record StreamRecord) int64 {
-	if record.Torrent == nil {
-		return 0
-	}
-
-	// Access the Size field directly from the Torrent struct (convert uint to int64)
-	return int64(record.Torrent.Size)
-}
+// getTorrentSize removed — size accessed directly in sortByQualityScore
 
 // ManualOptimizeCache triggers manual cache optimization
 func (cos *CacheOptimizationService) ManualOptimizeCache() {
@@ -373,7 +348,7 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 func sortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by size (largest first)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
@@ -391,7 +366,7 @@ func sortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForS
 func sortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by seeders (highest first)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
@@ -409,7 +384,7 @@ func sortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordF
 func sortByResolution(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by resolution (highest first)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
@@ -427,7 +402,7 @@ func sortByResolution(records []utils.StreamRecordForSorting) []utils.StreamReco
 func sortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by date (newest first)
 	// Note: Using IndexerId as a proxy for date since PublishDate is not available
 	for i := 0; i < len(sorted); i++ {

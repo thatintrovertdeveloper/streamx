@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.sh text eol=lf
 *.go text eol=lf
+streamx-cache/streamx.db filter=lfs diff=lfs merge=lfs -text
+streamx-cache/streamx.db-shm filter=lfs diff=lfs merge=lfs -text
+streamx-cache/streamx.db-wal filter=lfs diff=lfs merge=lfs -text

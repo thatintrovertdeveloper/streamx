@@ -15,7 +15,6 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/pipe"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
@@ -24,32 +23,11 @@ import (
 
 const (
 	// Size limits
-	maxSizeInBytes   = 30 * 1 << 30  // 30GB
-	minSizeInBytes   = 100 * 1 << 20 // 100MB
-	maxTitleDistance = 5
-	maxStreamsResult = 5
+	maxSizeInBytes = 30 * 1 << 30  // 30GB
+	minSizeInBytes = 100 * 1 << 20 // 100MB
 )
 
-var (
-	mediaContainerExtensions = []string{
-		"mkv", "mk3d", "mp4", "m4v", "mov", "avi",
-	}
-
-	nonWordCharacter = regexp.MustCompile(`[^a-zA-Z0-9]+`)
-
-	resolutionName = map[int]string{
-		2160: "4K",
-		1080: "1080p",
-		720:  "720p",
-		480:  "480p",
-		360:  "360p",
-		0:    "Unknown",
-	}
-
-	avoidQualities = []string{
-		"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr",
-	}
-)
+var ()
 
 // StreamRecord represents a torrent search record
 type StreamRecord struct {
@@ -59,7 +37,7 @@ type StreamRecord struct {
 	Episode        int
 	BaseURL        string
 	RemoteAddress  string
-	MetaInfo       *model.MetaInfo
+	MetaInfo       *appmodel.MetaInfo
 	TitleInfo      *titleparser.MetaInfo
 	Indexer        *prowlarr.Indexer
 	Torrent        *prowlarr.Torrent
@@ -120,8 +98,7 @@ func (ts *TorrentService) SetCleanupInterval(d time.Duration) {
 	}
 }
 
-// seriesSvc is a singleton-like instance used for series matching logic
-var seriesSvc = NewSeriesService()
+// seriesSvc is intentionally not defined here to avoid dead duplicate instance
 
 // SourceFromContextWithUserData creates a source function for the pipeline
 func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData interface{}, prowlarrClient *prowlarr.Prowlarr, prowlarrURL, prowlarrAPIKey, prowlarrTags, decodedContentID string) func() ([]*StreamRecord, error) {
@@ -139,7 +116,7 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		// Use final configuration values (environment + UI overrides)
 		finalProwlarrURL := userDataInterface.GetProwlarrURL()
 		finalProwlarrAPIKey := userDataInterface.GetProwlarrAPIKey()
-		finalProwlarrTags := userDataInterface.GetProwlarrTags()
+		_ = userDataInterface.GetProwlarrTags() // kept for symmetry; tags resolved later when needed
 
 		// If UI values are empty, use environment variables
 		if finalProwlarrURL == "" && prowlarrURL != "" {
@@ -148,9 +125,7 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		if finalProwlarrAPIKey == "" && prowlarrAPIKey != "" {
 			finalProwlarrAPIKey = prowlarrAPIKey
 		}
-		if finalProwlarrTags == "" && prowlarrTags != "" {
-			finalProwlarrTags = prowlarrTags
-		}
+		// UI-provided tags are resolved later where needed; no action required here
 
 		var finalProwlarrClient *prowlarr.Prowlarr
 
@@ -287,10 +262,45 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 	var torrents []*prowlarr.Torrent
 	var err error
 
+	// Determine target indexers (use cached indexers)
+	requestedIndexers := []*prowlarr.Indexer{}
+	if ts.cacheService != nil {
+		if cached := ts.cacheService.GetCachedIndexers(); len(cached) > 0 {
+			for _, idx := range cached {
+				if idx != nil && idx.Enable {
+					// If tag filter is present, ensure indexer has at least one matching tag
+					if len(requestedTags) > 0 {
+						has := false
+						for _, t := range idx.Tags {
+							for _, rt := range requestedTags {
+								if t == rt {
+									has = true
+									break
+								}
+							}
+							if has {
+								break
+							}
+						}
+						if !has {
+							continue
+						}
+					}
+					requestedIndexers = append(requestedIndexers, idx)
+				}
+			}
+		}
+	}
+
+	if len(requestedIndexers) == 0 {
+		log.Warnf("Pipeline: No suitable indexers after filtering")
+		return []*StreamRecord{}, nil
+	}
+
 	if r.ContentType == "movie" {
-		torrents, err = r.Prowlarr.SearchMoviesByTags(r.MetaInfo.Name, requestedTags)
+		torrents, err = r.Prowlarr.SearchMoviesByTagsParallelWithIndexers(r.MetaInfo.Name, requestedTags, requestedIndexers)
 	} else {
-		torrents, err = r.Prowlarr.SearchSeriesByTags(r.MetaInfo.Name, requestedTags)
+		torrents, err = r.Prowlarr.SearchSeriesByTagsParallelWithIndexers(r.MetaInfo.Name, requestedTags, requestedIndexers)
 	}
 
 	if err != nil {
@@ -320,25 +330,8 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 				return idx
 			}
 		}
-		if !attemptedLiveIndexerFetch && r != nil && r.Prowlarr != nil {
-			attemptedLiveIndexerFetch = true
-			liveIndexers, fetchErr := r.Prowlarr.GetAllIndexers()
-			if fetchErr != nil {
-				log.Warnf("Pipeline: Failed to refresh indexers for tag search: %v", fetchErr)
-				return nil
-			}
-			for _, idx := range liveIndexers {
-				if idx != nil {
-					indexersByID[idx.ID] = idx
-				}
-			}
-			if ts.cacheService != nil {
-				ts.cacheService.CacheIndexers(liveIndexers)
-			}
-			if idx, ok := indexersByID[indexerID]; ok {
-				return idx
-			}
-		}
+		// No fallback to live indexers - only use cached indexers
+		log.Debugf("Pipeline: Indexer %d not found in cached indexers", indexerID)
 		return nil
 	}
 
@@ -397,38 +390,15 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord, error) {
 	log.Debugf("Pipeline: Loading indexers from Prowlarr for %s: %s", r.ContentType, r.MetaInfo.Name)
 
-	// Get live indexers for signature comparison
-	log.Debugf("Pipeline: Fetching current indexers from Prowlarr to validate cache")
-	liveIndexers, err := r.Prowlarr.GetAllIndexers()
-	if err != nil {
-		log.Errorf("Pipeline: Failed to load live indexers: %v", err)
-		return []*StreamRecord{}, err
-	}
-
-	liveSignature := ts.generateIndexerSignature(liveIndexers)
-	log.Debugf("Pipeline: Live indexers signature: %s", liveSignature)
-
-	// Try to get cached indexers
+	// Only use cached indexers from database - never call Prowlarr directly
 	cachedIndexers := ts.cacheService.GetCachedIndexers()
-	var allIndexers []*prowlarr.Indexer
-
-	if cachedIndexers != nil {
-		cachedSignature := ts.generateIndexerSignature(cachedIndexers)
-		log.Debugf("Pipeline: Cached indexers signature: %s", cachedSignature)
-
-		if liveSignature == cachedSignature {
-			log.Debugf("Pipeline: Indexer signatures match, using %d cached indexers", len(cachedIndexers))
-			allIndexers = cachedIndexers
-		} else {
-			log.Debugf("Pipeline: Indexer signatures differ, cache invalid - updating with %d live indexers", len(liveIndexers))
-			ts.cacheService.CacheIndexers(liveIndexers)
-			allIndexers = liveIndexers
-		}
-	} else {
-		log.Debugf("Pipeline: No cached indexers found, using %d live indexers", len(liveIndexers))
-		ts.cacheService.CacheIndexers(liveIndexers)
-		allIndexers = liveIndexers
+	if len(cachedIndexers) == 0 {
+		log.Warnf("Pipeline: No cached indexers available - cache warming should refresh them every 5 minutes")
+		return []*StreamRecord{}, fmt.Errorf("no cached indexers available")
 	}
+
+	log.Debugf("Pipeline: Using %d cached indexers", len(cachedIndexers))
+	allIndexers := cachedIndexers
 
 	log.Debugf("Pipeline: Found %d indexers, filtering by tags and status", len(allIndexers))
 
@@ -950,12 +920,7 @@ func (ts *TorrentService) CreateExcludeTorrentsFilter(userData interface{}) func
 // excludeTorrents filters torrents based on user preferences
 // excludeTorrents is kept for compatibility but delegates to FilteringService.
 // It returns true when the torrent should be excluded by user preferences.
-func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{}) bool {
-	// Delegate to the centralized FilteringService for consistent filtering logic
-	fs := getFilteringService()
-	adapter := &streamRecordFilterAdapter{r}
-	return fs.CreateExcludeFilter(r.UserData)(adapter)
-}
+// excludeTorrents removed — deprecated compatibility wrapper
 
 // Adapter to implement FilterRecord for StreamRecord
 type streamRecordFilterAdapter struct {
@@ -974,30 +939,7 @@ func (a *streamRecordFilterAdapter) GetMetaInfoIMDB() uint {
 func (a *streamRecordFilterAdapter) GetRequestedSeason() int  { return a.r.Season }
 func (a *streamRecordFilterAdapter) GetRequestedEpisode() int { return a.r.Episode }
 
-// containsAvoidedQuality checks if torrent title contains avoided quality terms
-func (ts *TorrentService) containsAvoidedQuality(title, excludedQualities string) bool {
-	title = strings.ToLower(title)
-
-	// Check built-in avoided qualities
-	for _, quality := range avoidQualities {
-		if strings.Contains(title, quality) {
-			return true
-		}
-	}
-
-	// Check user-defined excluded qualities
-	if excludedQualities != "" {
-		userQualities := strings.Split(strings.ToLower(excludedQualities), ",")
-		for _, quality := range userQualities {
-			quality = strings.TrimSpace(quality)
-			if quality != "" && strings.Contains(title, quality) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
+// (removed) containsAvoidedQuality: unused helper removed as dead code
 
 // DownloadBestTorrent sends the best torrent to Transmission for downloading
 func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
@@ -1064,29 +1006,13 @@ func (ts *TorrentService) refreshIndexerTags(record *StreamRecord) {
 		return
 	}
 
-	// Always refresh indexer tags when download is triggered to ensure latest from Prowlarr
-	log.Debugf("Refreshing indexer tags for indexer ID: %d before download", indexerID)
+	// Use cached indexer data - cache warming refreshes every 5 minutes
+	log.Debugf("Using cached indexer tags for indexer ID: %d", indexerID)
 
-	// Get fresh indexer data from Prowlarr
-	client := record.Prowlarr
-	if client == nil {
-		client = ts.prowlarrClient
-	}
-
-	if client != nil {
-		liveIndexers, err := client.GetAllIndexers()
-		if err != nil {
-			log.Warnf("Failed to refresh indexer data for tags: %v", err)
-			return
-		}
-
-		// Update cache with fresh data
-		if ts.cacheService != nil {
-			ts.cacheService.CacheIndexers(liveIndexers)
-		}
-
-		// Find and update the record's indexer
-		for _, idx := range liveIndexers {
+	// Get indexer from cached data
+	if ts.cacheService != nil {
+		cachedIndexers := ts.cacheService.GetCachedIndexers()
+		for _, idx := range cachedIndexers {
 			if idx != nil && idx.ID == indexerID {
 				oldTags := []int{}
 				if record.Indexer != nil {
@@ -1094,12 +1020,14 @@ func (ts *TorrentService) refreshIndexerTags(record *StreamRecord) {
 				}
 
 				record.Indexer = idx
-				log.Debugf("Refreshed indexer %d (%s) with tags: %v (was: %v)",
+				log.Debugf("Using cached indexer %d (%s) with tags: %v (was: %v)",
 					idx.ID, idx.Name, idx.Tags, oldTags)
-				break
+				return
 			}
 		}
 	}
+
+	log.Warnf("Indexer %d not found in cached indexers", indexerID)
 }
 
 // getIndexerTagLabels converts indexer tag IDs to tag labels
@@ -1128,24 +1056,14 @@ func (ts *TorrentService) getIndexerTagLabels(record *StreamRecord) []string {
 				}
 			}
 			if indexer == nil || len(indexer.Tags) == 0 {
-				client := record.Prowlarr
-				if client == nil {
-					client = ts.prowlarrClient
-				}
-				if client != nil {
-					liveIndexers, err := client.GetAllIndexers()
-					if err != nil {
-						log.Warnf("Failed to refresh indexer info for tag labels: %v", err)
-					} else {
-						if ts.cacheService != nil {
-							ts.cacheService.CacheIndexers(liveIndexers)
-						}
-						for _, idx := range liveIndexers {
-							if idx != nil && idx.ID == indexerID {
-								indexer = idx
-								record.Indexer = idx
-								break
-							}
+				// Use cached indexers instead of fetching from Prowlarr
+				if ts.cacheService != nil {
+					cachedIndexers := ts.cacheService.GetCachedIndexers()
+					for _, idx := range cachedIndexers {
+						if idx != nil && idx.ID == indexerID {
+							indexer = idx
+							record.Indexer = idx
+							break
 						}
 					}
 				}

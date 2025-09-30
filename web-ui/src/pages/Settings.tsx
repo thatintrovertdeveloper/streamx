@@ -260,6 +260,18 @@ export default function Settings() {
     },
   })
 
+  const warmMutation = useMutation({
+    mutationFn: async () => {
+      await api.post('/api/cache/warm-episodes')
+    },
+    onSuccess: () => {
+      setToast('Episode discovery & cache warming started')
+    },
+    onError: () => {
+      setToast('Failed to start episode discovery warm')
+    }
+  })
+
   function validateForm() {
     const errs: string[] = []
 
@@ -446,6 +458,20 @@ export default function Settings() {
               }}
             >
               {cfg.isFetching ? 'Refreshing...' : '🔄 Refresh'}
+            </button>
+            <button
+              onClick={() => warmMutation.mutate()}
+              disabled={warmMutation.isLoading}
+              style={{
+                padding: '10px 20px',
+                background: warmMutation.isLoading ? '#6b7280' : '#64748b',
+                color: 'white',
+                border: 'none',
+                borderRadius: '6px',
+                cursor: warmMutation.isLoading ? 'not-allowed' : 'pointer'
+              }}
+            >
+              {warmMutation.isLoading ? 'Warming...' : 'Warm Cache'}
             </button>
             {restartRequired && (
               <div style={{ color: '#f59e0b', fontWeight: 600 }}>

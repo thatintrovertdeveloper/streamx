@@ -109,9 +109,63 @@ func (s *CacheRequestService) ProcessCacheRequest(request CacheRequest) (*CacheR
 	return result, nil
 }
 
+// EnqueueCacheRequest stores a cache request in the metadata store but does not
+// start the async processing. Useful for batch/background workflows that only
+// want to queue requests and let a separate worker/process trigger processing
+// on demand.
+func (s *CacheRequestService) EnqueueCacheRequest(request CacheRequest) (*CacheRequestResult, error) {
+	log.Debugf("Cache Request: Enqueuing request for %s %s (%s)", request.ContentType, request.Title, request.IMDBID)
+
+	requestID := fmt.Sprintf("req_%s_%d", request.IMDBID, time.Now().Unix())
+	result := &CacheRequestResult{
+		RequestID:   requestID,
+		IMDBID:      request.IMDBID,
+		Title:       request.Title,
+		ContentType: request.ContentType,
+		Year:        request.Year,
+		Status:      "pending",
+		CreatedAt:   time.Now(),
+	}
+
+	if err := s.storeCacheRequest(result); err != nil {
+		log.Errorf("Cache Request: Failed to store enqueued request: %v", err)
+		return nil, err
+	}
+
+	return result, nil
+}
+
+// StartProcessingRequest loads an existing enqueued cache_request by request ID
+// and starts async processing if it is still pending.
+func (s *CacheRequestService) StartProcessingRequest(requestID string) error {
+	key := fmt.Sprintf("cache_request_%s", requestID)
+	data, err := s.database.GetMetadata(key)
+	if err != nil {
+		return err
+	}
+	var r CacheRequestResult
+	if err := json.Unmarshal(data, &r); err != nil {
+		return err
+	}
+	if r.Status == "processing" || r.Status == "completed" {
+		return nil
+	}
+	// Mark as processing and update
+	r.Status = "processing"
+	if err := s.updateCacheRequest(&r); err != nil {
+		return err
+	}
+	// start async worker
+	go s.processCacheRequestAsync(&r)
+	return nil
+}
+
 // processCacheRequestAsync processes the cache request in the background
 func (s *CacheRequestService) processCacheRequestAsync(result *CacheRequestResult) {
 	log.Debugf("Cache Request: Starting async processing for %s", result.RequestID)
+
+	// Note: Removed cache warming check to allow cache warming to actually work
+	// The infinite loop prevention is handled differently
 
 	// Update status to processing
 	result.Status = "processing"
@@ -164,15 +218,38 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	var torrents []*prowlarr.Torrent
 	var err error
 
-	// Search for torrents based on content type
+	// Get cached indexers first to avoid multiple Prowlarr calls
+	cachedIndexers := s.cacheService.GetCachedIndexers()
+	if len(cachedIndexers) == 0 {
+		// Live fallback: attempt to fetch indexers directly from Prowlarr and cache them
+		log.Debug("Cache Request: cached indexers empty - attempting live fetch from Prowlarr")
+		if s.prowlarr != nil && s.cacheService != nil {
+			if idxs, errIdx := s.prowlarr.GetAllIndexers(); errIdx == nil && len(idxs) > 0 {
+				s.cacheService.CacheIndexers(idxs)
+				cachedIndexers = s.cacheService.GetCachedIndexers()
+				log.Infof("Cache Request: Live fetched and cached %d indexers", len(cachedIndexers))
+			} else {
+				if errIdx != nil {
+					log.Warnf("Cache Request: live fetch of indexers failed: %v", errIdx)
+				}
+				return 0, fmt.Errorf("no cached indexers available - cache warming should refresh them every 5 minutes")
+			}
+		} else {
+			return 0, fmt.Errorf("no cached indexers available - cache warming should refresh them every 5 minutes")
+		}
+	}
+
+	// Search for torrents based on content type using cached indexers
 	if contentType == "movie" {
 		searchQuery := title
 		if year > 0 {
 			searchQuery = fmt.Sprintf("%s %d", title, year)
 		}
-		torrents, err = s.prowlarr.SearchMoviesByTags(searchQuery, []int{})
+		// Use the new method with pre-loaded indexers to avoid internal GetAllIndexers calls
+		torrents, err = s.prowlarr.SearchMoviesByTagsParallelWithIndexers(searchQuery, []int{}, cachedIndexers)
 	} else if contentType == "series" {
-		torrents, err = s.prowlarr.SearchSeriesByTags(title, []int{})
+		// Use the new method with pre-loaded indexers to avoid internal GetAllIndexers calls
+		torrents, err = s.prowlarr.SearchSeriesByTagsParallelWithIndexers(title, []int{}, cachedIndexers)
 	} else {
 		return 0, fmt.Errorf("unsupported content type: %s", contentType)
 	}
@@ -377,9 +454,7 @@ func (s *CacheRequestService) titleMatches(torrentTitle, requestTitle string) bo
 // parseIMDBID converts IMDB ID string to uint
 func parseIMDBID(imdbID string) uint {
 	// Remove "tt" prefix if present
-	if strings.HasPrefix(imdbID, "tt") {
-		imdbID = imdbID[2:]
-	}
+	imdbID = strings.TrimPrefix(imdbID, "tt")
 
 	// Parse as uint
 	var result uint

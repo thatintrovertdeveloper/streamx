@@ -136,6 +136,7 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 
 		// Size
 		if uint64(torrent.Size) < minSizeBytes || uint64(torrent.Size) > maxSizeBytes {
+			log.Infof("FilteringService: excluded by size (%d bytes, range: %d-%d): %s", uint64(torrent.Size), minSizeBytes, maxSizeBytes, torrent.Title)
 			return true
 		}
 
@@ -145,11 +146,13 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 			res = 1080 // default assumption for unknown
 		}
 		if res < minRes || res > maxRes {
+			log.Infof("FilteringService: excluded by resolution (%d, range: %d-%d): %s", res, minRes, maxRes, torrent.Title)
 			return true
 		}
 
 		// Seeders
 		if int(torrent.Seeders) < minSeeders {
+			log.Infof("FilteringService: excluded by seeders (%d < %d): %s", int(torrent.Seeders), minSeeders, torrent.Title)
 			return true
 		}
 

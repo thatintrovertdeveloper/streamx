@@ -1,9 +1,11 @@
 import React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
+import { useNotifications } from '../components/NotificationProvider'
 
 export default function SettingsTab() {
   const qc = useQueryClient()
+  const { showNotification } = useNotifications()
   const cfg = useQuery({
     queryKey: ['config-yaml'],
     queryFn: async () => {
@@ -263,6 +265,19 @@ export default function SettingsTab() {
     },
   })
 
+  const warmMutation = useMutation({
+    mutationFn: async () => {
+      // Trigger full episode discovery + pre-cache (one-shot)
+      await api.post('/api/cache/warm-episodes')
+    },
+    onSuccess: () => {
+      showNotification('success', 'Episode discovery & cache warming started')
+    },
+    onError: () => {
+      showNotification('error', 'Failed to start episode discovery cache warm')
+    }
+  })
+
   function validateForm() {
     const errs: string[] = []
 
@@ -511,6 +526,13 @@ export default function SettingsTab() {
               className="btn btn-secondary"
             >
               {cfg.isFetching ? 'Refreshing...' : 'Refresh'}
+            </button>
+            <button
+              onClick={() => warmMutation.mutate()}
+              disabled={warmMutation.isPending}
+              className="btn btn-secondary"
+            >
+              {warmMutation.isPending ? 'Warming...' : 'Warm Cache'}
             </button>
             {restartRequired && (
               <div className="restart-warning">

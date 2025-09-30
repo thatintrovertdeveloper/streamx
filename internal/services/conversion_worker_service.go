@@ -61,6 +61,7 @@ func (cw *ConversionWorkerService) Start() {
                 continue
             }
             if task == nil {
+                log.Debugf("ConversionWorker: No tasks available, sleeping for %s", cw.pollInterval)
                 time.Sleep(cw.pollInterval)
                 continue
             }
@@ -71,7 +72,7 @@ func (cw *ConversionWorkerService) Start() {
                 defer cw.wg.Done()
                 defer func() { <-sem }()
 
-                log.Debugf("ConversionWorker: processing task id=%d %s S%dE%d", t.ID, t.SeriesID, t.SeasonNumber, t.EpisodeNumber)
+                log.Infof("ConversionWorker: processing task id=%d %s S%dE%d", t.ID, t.SeriesID, t.SeasonNumber, t.EpisodeNumber)
 
                 // Execute conversion
                 var procErr error

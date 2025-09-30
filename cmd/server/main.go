@@ -1453,6 +1453,10 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// Cache UI routes
 	app.Get("/cache-ui", static.HandleCacheUI)
 
+	// Manual cache warm endpoint (trigger indexers/tags refresh)
+	app.Post("/api/cache/warm", add.HandleManualWarm)
+	app.Post("/api/cache/warm-episodes", add.HandleManualEpisodeWarm)
+
 	// API Routes - Cache Management
 	app.Get("/api/cache/stats", cacheUIHandler.HandleGetCacheStats)
 	app.Get("/api/cache/content", cacheUIHandler.HandleGetCachedContent)

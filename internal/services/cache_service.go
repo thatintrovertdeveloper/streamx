@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/cache"
@@ -31,6 +32,12 @@ type CacheService struct {
 	traktService            *TraktService
 	episodeDiscoveryService *EpisodeDiscoveryService
 	episodeCoverageService  *EpisodeCoverageService
+	cacheRequestService     *CacheRequestService
+	prowlarrClient          *prowlarr.Prowlarr
+
+	// cacheWarmedCh is closed once initial cache warming completes
+	cacheWarmedCh   chan struct{}
+	cacheWarmedOnce sync.Once
 
 	// defaultPruneTopN used when no per-entry override exists
 	defaultPruneTopN int
@@ -104,8 +111,9 @@ type CacheStats struct {
 // NewCacheService creates a new cache service
 func NewCacheService(primaryCache *cache.PersistentCache, database *database.Database) *CacheService {
 	return &CacheService{
-		primaryCache: primaryCache,
-		database:     database,
+		primaryCache:  primaryCache,
+		database:      database,
+		cacheWarmedCh: make(chan struct{}),
 	}
 }
 
@@ -253,6 +261,78 @@ func (cs *CacheService) SetTraktService(traktService *TraktService) {
 func (cs *CacheService) SetEpisodeDiscoveryServices(episodeDiscoveryService *EpisodeDiscoveryService, episodeCoverageService *EpisodeCoverageService) {
 	cs.episodeDiscoveryService = episodeDiscoveryService
 	cs.episodeCoverageService = episodeCoverageService
+}
+
+// PersistSeasonLevelCache persists season-level torrent results for a series.
+// This creates a cache row with episode=0 so ambiguous/season-pack results
+// are stored and can later be converted into per-episode rows.
+func (cs *CacheService) PersistSeasonLevelCache(imdbID, title string, season int, torrents []*prowlarr.Torrent) error {
+	if cs == nil || cs.database == nil {
+		return fmt.Errorf("cache service or database unavailable")
+	}
+
+	var records []appmodel.CachedStreamRecord
+	for _, t := range torrents {
+		ti := titleparser.Parse(t.Title)
+		rec := appmodel.CachedStreamRecord{
+			ContentType: "series",
+			ID:          fmt.Sprintf("%s:s%02d", imdbID, season),
+			Season:      season,
+			Episode:     0,
+			MetaInfo: &appmodel.MetaInfo{
+				Name:     fmt.Sprintf("%s S%02d", title, season),
+				FromYear: 2000,
+				ToYear:   2030,
+			},
+			Torrent:   t,
+			TitleInfo: ti,
+		}
+		records = append(records, rec)
+	}
+
+	if len(records) == 0 {
+		return fmt.Errorf("no season records to persist")
+	}
+
+	out, err := json.Marshal(records)
+	if err != nil {
+		return fmt.Errorf("failed to marshal season records: %w", err)
+	}
+
+	cacheKey := fmt.Sprintf("series:%s:s%02d", imdbID, season)
+	if err := cs.database.SetTorrentResults(cacheKey, imdbID, fmt.Sprintf("%s S%02d", title, season), "series", out); err != nil {
+		return fmt.Errorf("failed to persist season cache: %w", err)
+	}
+	log.Infof("CacheService: Persisted season-level cache for %s S%02d (%d torrents)", title, season, len(records))
+	return nil
+}
+
+// RequestAmbiguousConversion asks the episode discovery service to convert
+// ambiguous/season-level cache rows into per-episode rows for the given imdbID.
+// Runs asynchronously and returns immediately with any immediate error.
+func (cs *CacheService) RequestAmbiguousConversion(imdbID string) error {
+	if cs == nil || cs.episodeDiscoveryService == nil {
+		return fmt.Errorf("episode discovery service unavailable")
+	}
+	go func(id string) {
+		defer func() { _ = recover() }()
+		if stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(id); err != nil {
+			log.Warnf("CacheService: ConvertAmbiguousCacheEntries failed for %s: %v", id, err)
+		} else {
+			log.Infof("CacheService: ConvertAmbiguousCacheEntries completed for %s: %v", id, stats)
+		}
+	}(imdbID)
+	return nil
+}
+
+// SetCacheRequestService sets the cache request service (to avoid circular dependencies)
+func (cs *CacheService) SetCacheRequestService(cacheRequestService *CacheRequestService) {
+	cs.cacheRequestService = cacheRequestService
+}
+
+// SetProwlarrClient sets the Prowlarr client (to avoid circular dependencies)
+func (cs *CacheService) SetProwlarrClient(prowlarrClient *prowlarr.Prowlarr) {
+	cs.prowlarrClient = prowlarrClient
 }
 
 // SetEpisodeDiscoveryForcedSeasons configures how many seasons the episode discovery
@@ -464,10 +544,30 @@ func (cs *CacheService) GetCachedIndexers() []*prowlarr.Indexer {
 	}
 
 	// Check if cache is still valid (within 5 minutes)
-	if time.Now().Unix()-cached.Timestamp > indexerCacheExpiry {
-		log.Debugf("Cached indexers expired")
-		cs.RecordMetadataCacheMiss()
-		return nil
+	age := time.Now().Unix() - cached.Timestamp
+	if age > indexerCacheExpiry {
+		// Instead of forcing callers to fail on transient expiry windows,
+		// return the stale indexers immediately and trigger a background
+		// refresh so the cache is repopulated without blocking the caller.
+		log.Warnf("Cached indexers expired (age=%ds) - returning stale indexers and refreshing in background", age)
+
+		// Trigger background refresh if we have a Prowlarr client available
+		if cs.prowlarrClient != nil {
+			go func(client *prowlarr.Prowlarr) {
+				log.Debug("Cache warming: background refresh triggered from GetCachedIndexers")
+				if idxs, err := client.GetAllIndexers(); err != nil {
+					log.Warnf("Cache warming: background refresh failed: %v", err)
+				} else {
+					cs.CacheIndexers(idxs)
+					log.Infof("Cache warming: background refresh cached %d indexers", len(idxs))
+				}
+			}(cs.prowlarrClient)
+		}
+
+		// Record a cache hit because we are returning usable (if stale) data
+		cs.RecordMetadataCacheHit()
+		log.Debugf("Retrieved %d (stale) cached indexers with signature %s", len(cached.Indexers), cached.Signature)
+		return cached.Indexers
 	}
 
 	// Record cache hit
@@ -590,35 +690,43 @@ func (cs *CacheService) WarmCache(prowlarrClient *prowlarr.Prowlarr) {
 		go cs.traktService.WarmTraktCache()
 	}
 
-	// Warm episode discovery cache for popular series
-	if cs.episodeDiscoveryService != nil && cs.episodeCoverageService != nil {
-		go cs.WarmEpisodeDiscoveryCache()
-	}
+	// Episode discovery warming is intentionally NOT started automatically here.
+	// It can be triggered on-demand via the UI to avoid heavy startup work.
 }
 
 // WarmProwlarrCache warms the Prowlarr-related caches
 func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
-	// Warm indexers cache
-	log.Info("Cache warming: Loading indexers...")
-	indexers, err := prowlarrClient.GetAllIndexers()
-	if err != nil {
-		log.Errorf("Cache warming: Failed to load indexers: %v", err)
-	} else {
-		cs.CacheIndexers(indexers)
-		log.Infof("Cache warming: Successfully cached %d indexers", len(indexers))
+	refresh := func() {
+		log.Info("Cache warming: Loading indexers...")
+		indexers, err := prowlarrClient.GetAllIndexers()
+		if err != nil {
+			log.Errorf("Cache warming: Failed to load indexers: %v", err)
+		} else {
+			cs.CacheIndexers(indexers)
+			log.Infof("Cache warming: Successfully cached %d indexers", len(indexers))
+		}
+
+		log.Info("Cache warming: Loading tags...")
+		tags, err := prowlarrClient.GetAllTags()
+		if err != nil {
+			log.Errorf("Cache warming: Failed to load tags: %v", err)
+		} else {
+			cs.CacheTags(tags)
+			log.Infof("Cache warming: Successfully cached %d tags", len(tags))
+		}
+
+		log.Info("Cache warming: Background cache warming completed")
 	}
 
-	// Warm tags cache
-	log.Info("Cache warming: Loading tags...")
-	tags, err := prowlarrClient.GetAllTags()
-	if err != nil {
-		log.Errorf("Cache warming: Failed to load tags: %v", err)
-	} else {
-		cs.CacheTags(tags)
-		log.Infof("Cache warming: Successfully cached %d tags", len(tags))
-	}
+	refresh()
 
-	log.Info("Cache warming: Background cache warming completed")
+	// Signal that initial cache warming completed so callers can run DB cleanup afterwards
+	cs.cacheWarmedOnce.Do(func() { close(cs.cacheWarmedCh) })
+
+	ticker := time.NewTicker(5 * time.Minute)
+	for range ticker.C {
+		refresh()
+	}
 }
 
 // OptimizeTorrentCache iterates torrent cache entries and keeps only the top N
@@ -628,6 +736,14 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 	if cs.database == nil {
 		log.Warn("Cache optimization: database unavailable, skipping optimization")
 		return
+	}
+
+	// Ensure initial cache warming (indexers/tags) has completed before running
+	// filtering and optimization logic which relies on cached indexer/tag data.
+	if cs.cacheWarmedCh != nil {
+		log.Debug("Cache optimization: waiting for initial cache warming to complete")
+		<-cs.cacheWarmedCh
+		log.Debug("Cache optimization: cache warming completed, proceeding with optimization")
 	}
 
 	log.Infof("Cache optimization: pruning torrent lists to top %d entries", topN)
@@ -914,9 +1030,11 @@ func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
 func (cs *CacheService) StartCacheCleanup() {
 	log.Info("Cache maintenance: Starting cache maintenance service (keeping all cache forever, refresh-only strategy)")
 
-	// Perform maintenance immediately on startup
+	// Perform maintenance once initial cache warming completes (or timeout)
 	go func() {
-		time.Sleep(30 * time.Second) // Wait for startup to complete
+		// Wait for cache warming to complete (block until WarmProwlarrCache signals completion)
+		<-cs.cacheWarmedCh
+		log.Info("Cache maintenance: initial run after cache warming")
 		cs.CleanupCaches()
 	}()
 
@@ -954,10 +1072,6 @@ func (cs *CacheService) CleanupCaches() {
 	} else {
 		log.Warn("Cache cleanup: database unavailable, skipping maintenance")
 	}
-
-	// Run cache optimization to prune torrent lists to top N per entry
-	// Use configured defaultPruneTopN when available (keeps "up to N" best torrents)
-	cs.OptimizeTorrentCache(cs.defaultPruneTopNOrDefault())
 
 	log.Info("Cache cleanup: Daily maintenance completed (keeping all cache forever, refresh-only strategy)")
 }
@@ -1059,14 +1173,18 @@ func (cs *CacheService) generateIndexerSignature(indexers []*prowlarr.Indexer) s
 func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 	log.Info("Cache warming: Starting episode discovery cache warming")
 
+	defer func() {
+		log.Info("Cache warming: Episode discovery cache warming completed")
+	}()
+
 	// Get popular series from Trakt cache
 	if cs.traktService == nil || cs.database == nil || cs.episodeDiscoveryService == nil {
 		log.Warn("Cache warming: Trakt service not available, skipping episode discovery warming")
 		return
 	}
 
-	// Get a larger set of popular shows for initial warming
-	popularShows, err := cs.traktService.traktCache.GetPopularShows(50) // Start with 50 shows
+	// Get popular shows for cache warming - use cached indexers so no need to worry about overwhelming
+	popularShows, err := cs.traktService.traktCache.GetPopularShows(50) // Use more shows since we have cached indexers
 	if err != nil {
 		log.Warnf("Cache warming: Failed to get popular shows for episode discovery: %v", err)
 		return
@@ -1074,7 +1192,13 @@ func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 
 	log.Infof("Cache warming: Warming episode discovery for %d popular shows", len(popularShows))
 
-	for _, show := range popularShows {
+	// Indexers are already loaded by WarmProwlarrCache - no need to pre-load
+
+	// Process shows sequentially to use cached indexers efficiently
+	// Each CacheRequestService call will use the same cached indexers
+	for i, show := range popularShows {
+		log.Infof("Cache warming: Processing show %d/%d: %s", i+1, len(popularShows), show.Title)
+
 		// Discover episodes for the first 2 seasons of each popular show
 		for season := 1; season <= 2; season++ {
 			log.Debugf("Cache warming: Discovering episodes for %s Season %d", show.IDs.IMDB, season)
@@ -1092,12 +1216,24 @@ func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 				log.Warnf("Cache warming: Failed to analyze coverage for %s S%d: %v", show.IDs.IMDB, season, err)
 			}
 
-			// Convert discovered episodes to torrent cache entries
-			if err := cs.episodeDiscoveryService.convertEpisodesToTorrentCache(show.IDs.IMDB, season); err != nil {
-				log.Warnf("Cache warming: Failed to convert episodes to torrent cache for %s S%d: %v", show.IDs.IMDB, season, err)
+			// Use CacheRequestService to properly cache torrents from all indexers
+			// This uses optimized parallel search with cached indexers and proper filtering
+			if cs.cacheRequestService != nil {
+				// For nightly warming we want to perform searches and populate
+				// the torrent_cache DB immediately rather than only enqueueing.
+				if _, err := cs.cacheRequestService.ProcessCacheRequest(CacheRequest{
+					IMDBID:      show.IDs.IMDB,
+					Title:       show.Title,
+					ContentType: "series",
+					Year:        0, // Year not available from Trakt
+				}); err != nil {
+					log.Warnf("Cache warming: Failed to process cache request for %s: %v", show.IDs.IMDB, err)
+				} else {
+					log.Infof("Cache warming: Successfully cached torrents for %s", show.IDs.IMDB)
+				}
+			} else {
+				log.Warnf("Cache warming: CacheRequestService not available, skipping torrent caching for %s", show.IDs.IMDB)
 			}
 		}
 	}
-
-	log.Info("Cache warming: Episode discovery cache warming completed")
 }

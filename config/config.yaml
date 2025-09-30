@@ -6,9 +6,9 @@ downloads:
     tags: private
 logLevel: debug
 prowlarr:
-    apiKey: 6e407275cb874407a8b3f3c9fe81792e
+    apiKey: d3e95fa60dbb494da1a3e1325e461d4b
     tags: ""
-    url: http://prowlarr:9696
+    url: https://indexer.electron.al
 search:
     excludedQualities: cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr
     maxResolution: "2160"

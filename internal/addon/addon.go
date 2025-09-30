@@ -17,7 +17,6 @@ import (
 	cfgfile "gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/services"
@@ -30,8 +29,7 @@ const (
 	// Cache sizes
 	primaryCacheSize = 500 * 1024 * 1024 // 500MB for torrent results (still using file cache)
 
-	// Stream processing constants
-	maxTitleDistance = 5
+	// Stream processing constants (use shared constant from utils when available)
 	maxStreamsResult = 5
 )
 
@@ -214,7 +212,7 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		add.traktService.StopNightlyPreCaching()
 		add.traktService.StartNightlyPreCaching()
 	} else {
-		add.traktService = services.NewTraktService(newClient, newCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
+		add.traktService = services.NewTraktService(newClient, newCache, add.database, add.prowlarrClient, add.cacheService, add.cacheOptimizationService, add.cinemetaClient)
 	}
 
 	if add.cacheService != nil {
@@ -732,7 +730,7 @@ type streamRecord struct {
 	Episode        int
 	BaseURL        string
 	RemoteAddress  string
-	MetaInfo       *model.MetaInfo
+	MetaInfo       *appmodel.MetaInfo
 	TitleInfo      *titleparser.MetaInfo
 	Indexer        *prowlarr.Indexer
 	Torrent        *prowlarr.Torrent
@@ -1019,7 +1017,7 @@ func New(opts ...Option) *Addon {
 	}
 
 	// Initialize services after configuration is applied
-	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
+	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheService, addon.cacheOptimizationService, addon.cinemetaClient)
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
 
 	// Cache request service for full caching pipeline (uses existing services)
@@ -1048,6 +1046,8 @@ func New(opts ...Option) *Addon {
 	// Set up circular dependency between cache and trakt services
 	addon.cacheService.SetTraktService(addon.traktService)
 	addon.cacheService.SetEpisodeDiscoveryServices(addon.episodeDiscoveryService, addon.episodeCoverageService)
+	addon.cacheService.SetCacheRequestService(addon.cacheRequestService)
+	addon.cacheService.SetProwlarrClient(addon.prowlarrClient)
 
 	// Prowlarr client may be configured via environment variables or YAML/UI later.
 	// Do not log a warning here to avoid premature/contradictory messages during startup.
@@ -1350,6 +1350,84 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 			"scheduled":      "background_execution",
 		},
 	})
+}
+
+// HandleManualWarm triggers immediate cache warming (indexers/tags) on demand
+func (add *Addon) HandleManualWarm(c *fiber.Ctx) error {
+	log.Info("Manual cache warm: Starting manual cache warm via API")
+
+	if add == nil || add.GetCacheService() == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "cache service unavailable"})
+	}
+
+	// Run warming in background to avoid blocking the HTTP response
+	go func() {
+		client := add.GetProwlarrClient()
+		if client == nil {
+			log.Warn("Manual cache warm requested but no Prowlarr client configured")
+			return
+		}
+		// One-shot warm: fetch indexers and tags now and cache them without
+		// triggering broader background pre-caching (Trakt/episode discovery).
+		if idxs, err := client.GetAllIndexers(); err != nil {
+			log.Warnf("Manual cache warm: failed to fetch indexers: %v", err)
+		} else {
+			add.GetCacheService().CacheIndexers(idxs)
+			log.Infof("Manual cache warm: cached %d indexers", len(idxs))
+		}
+		if tags, err := client.GetAllTags(); err != nil {
+			log.Warnf("Manual cache warm: failed to fetch tags: %v", err)
+		} else {
+			add.GetCacheService().CacheTags(tags)
+			log.Infof("Manual cache warm: cached %d tags", len(tags))
+		}
+
+		// Trigger cache optimization after manual warm if available
+		if add.cacheOptimizationService != nil {
+			go func() {
+				log.Info("Manual cache warm: triggering cache optimization")
+				add.cacheOptimizationService.ManualOptimizeCache()
+				log.Info("Manual cache warm: cache optimization completed")
+			}()
+		}
+	}()
+
+	return c.JSON(fiber.Map{"status": "accepted", "message": "Cache warming initiated"})
+}
+
+// HandleManualEpisodeWarm triggers the full episode discovery + pre-cache
+// pipeline on demand. This runs the same work as the nightly precache but
+// is intended to be started manually from the UI.
+func (add *Addon) HandleManualEpisodeWarm(c *fiber.Ctx) error {
+	log.Info("Manual episode warm: Starting manual episode discovery precache via API")
+
+	if add == nil || add.GetCacheService() == nil || add.GetTraktService() == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "required services unavailable"})
+	}
+
+	// Run in background to avoid blocking the HTTP response
+	go func() {
+		defer func() { _ = recover() }()
+
+		// Ensure indexers/tags are warmed one-shot
+		client := add.GetProwlarrClient()
+		if client != nil && add.GetCacheService() != nil {
+			log.Info("Manual episode warm: performing one-shot Prowlarr cache warm")
+			add.GetCacheService().WarmProwlarrCache(client)
+		}
+
+		// Warm Trakt cache
+		if add.GetTraktService() != nil {
+			log.Info("Manual episode warm: warming Trakt cache")
+			add.GetTraktService().WarmTraktCache()
+		}
+
+		// Now run the full nightly pre-caching pipeline
+		add.traktService.RunNightlyPreCaching()
+		log.Info("Manual episode warm: completed")
+	}()
+
+	return c.JSON(fiber.Map{"status": "accepted", "message": "Episode discovery precache started"})
 }
 
 // HandleManualCacheOptimization triggers manual cache optimization
@@ -2031,14 +2109,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 // downloadBestTorrent sends the best torrent to Transmission for downloading and seeding
 
-func getIPAddress(c *fiber.Ctx) string {
-	ips := c.GetReqHeaders()["Cf-Connecting-Ip"]
-	if len(ips) > 0 {
-		return ips[0]
-	}
-
-	return ""
-}
+// getIPAddress removed — unused helper
 
 func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	userDataRaw := c.Params("userData")
