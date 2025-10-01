@@ -122,6 +122,9 @@ func (add *Addon) GetProwlarrTags() string {
 func (add *Addon) GetDatabase() *database.Database             { return add.database }
 func (add *Addon) GetCacheService() *services.CacheService     { return add.cacheService }
 func (add *Addon) GetTorrentService() *services.TorrentService { return add.torrentService }
+func (add *Addon) GetCacheOptimizationService() *services.CacheOptimizationService {
+	return add.cacheOptimizationService
+}
 
 // GetTraktService exposes the Trakt service for callers that need to trigger
 // immediate precache or maintenance tasks.
@@ -952,15 +955,27 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	imdbID := "unknown"
 	title := "unknown"
 	contentType := "unknown"
-	if len(records) > 0 && records[0].MetaInfo != nil {
-		imdbID = fmt.Sprintf("%d", records[0].MetaInfo.IMDBID)
-		title = records[0].MetaInfo.Name
+	if len(records) > 0 {
+		// Extract base IMDB ID from the ID field (remove season:episode suffix if present)
+		baseID := records[0].ID
+		if strings.Contains(baseID, ":") {
+			parts := strings.Split(baseID, ":")
+			baseID = parts[0] // Only use the IMDB ID part (tt0108778)
+		}
+		imdbID = baseID
+
+		if records[0].MetaInfo != nil {
+			title = records[0].MetaInfo.Name
+		}
 		if records[0].ContentType == ContentTypeMovie {
 			contentType = "movie"
 		} else {
 			contentType = "series"
 		}
 	}
+
+	// Log what we're about to store for debugging
+	log.Infof("Cache: Storing - cacheKey=%s, imdbID=%s, title=%s, contentType=%s", cacheKey, imdbID, title, contentType)
 
 	err = add.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
 	if err != nil {

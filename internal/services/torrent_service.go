@@ -704,7 +704,10 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	} else if season > 0 {
 		cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, season)
 	} else {
-		cacheKey = fmt.Sprintf("series:%s", imdbID)
+		// For series without season/episode info, skip persistence
+		// Episode-specific entries should be used instead via PersistResultsByEpisode
+		log.Debugf("PersistResults: Skipping ambiguous series-level cache for %s (use PersistResultsByEpisode instead)", imdbID)
+		return nil
 	}
 	// Determine per-entry prune config (allow cache-level gating)
 	var entryMinSeeders int
@@ -853,7 +856,9 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		} else if k.s > 0 {
 			cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, k.s)
 		} else {
-			cacheKey = fmt.Sprintf("series:%s", imdbID)
+			// Skip ambiguous series-level entries
+			log.Debugf("PersistResultsByEpisode: Skipping ambiguous series-level group for %s", imdbID)
+			continue
 		}
 		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)

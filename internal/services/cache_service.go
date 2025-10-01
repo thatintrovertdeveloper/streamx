@@ -789,7 +789,13 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 		title := ""
 		contentType := "movie"
 		if len(pruned) > 0 {
-			imdbID = pruned[0].ID
+			// Extract base IMDB ID (remove season:episode suffix if present)
+			baseID := pruned[0].ID
+			if strings.Contains(baseID, ":") {
+				parts := strings.Split(baseID, ":")
+				baseID = parts[0]
+			}
+			imdbID = baseID
 			title = pruned[0].MetaInfo.Name
 			if pruned[0].ContentType == "series" {
 				contentType = "series"
@@ -877,7 +883,13 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 	title := ""
 	contentType := "movie"
 	if len(pruned) > 0 {
-		imdbID = pruned[0].ID
+		// Extract base IMDB ID (remove season:episode suffix if present)
+		baseID := pruned[0].ID
+		if strings.Contains(baseID, ":") {
+			parts := strings.Split(baseID, ":")
+			baseID = parts[0]
+		}
+		imdbID = baseID
 		title = pruned[0].MetaInfo.Name
 		if pruned[0].ContentType == "series" {
 			contentType = "series"

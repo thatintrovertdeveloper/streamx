@@ -24,10 +24,11 @@ import (
 
 // CacheUIHandler handles web UI requests for cached content management
 type CacheUIHandler struct {
-	database                *database.Database
-	prowlarr                *prowlarr.Prowlarr
-	cacheRequestService     *services.CacheRequestService
-	episodeDiscoveryService *services.EpisodeDiscoveryService
+	database                 *database.Database
+	prowlarr                 *prowlarr.Prowlarr
+	cacheRequestService      *services.CacheRequestService
+	episodeDiscoveryService  *services.EpisodeDiscoveryService
+	cacheOptimizationService *services.CacheOptimizationService
 }
 
 // SSE clients for cache updates
@@ -108,14 +109,15 @@ func (h *CacheUIHandler) HandleEvents(c *fiber.Ctx) error {
 }
 
 // NewCacheUIHandler creates a new cache UI handler
-func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService) *CacheUIHandler {
+func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService) *CacheUIHandler {
 	cacheRequestService := services.NewCacheRequestService(db, prowlarr, cacheService, torrentService)
 	episodeDiscovery := services.NewEpisodeDiscoveryService(db, prowlarr, cacheService, nil)
 	return &CacheUIHandler{
-		database:                db,
-		prowlarr:                prowlarr,
-		cacheRequestService:     cacheRequestService,
-		episodeDiscoveryService: episodeDiscovery,
+		database:                 db,
+		prowlarr:                 prowlarr,
+		cacheRequestService:      cacheRequestService,
+		episodeDiscoveryService:  episodeDiscovery,
+		cacheOptimizationService: cacheOptimizationService,
 	}
 }
 
@@ -760,20 +762,19 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 
 	log.Debugf("Cache UI: Getting series details for group: %s", groupKey)
 
-	// Decode and then parse the group key to get IMDB ID and series title
+	// Decode and then parse the group key to get IMDB ID
 	if decoded, err := url.QueryUnescape(groupKey); err == nil {
 		groupKey = decoded
 	}
 	parts := strings.Split(groupKey, "_")
-	if len(parts) < 3 {
+	if len(parts) < 2 {
 		return c.Status(400).JSON(fiber.Map{
-			"error": "Invalid group key format",
+			"error": "Invalid group key format (expected: series_ttXXXXXXX or movie_ttXXXXXXX)",
 		})
 	}
 
 	contentType := parts[0]
 	imdbID := parts[1]
-	seriesTitle := strings.Join(parts[2:], "_")
 
 	// Query ALL torrent entries for this series including season/episode columns
 	query := `
@@ -916,14 +917,23 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 		}
 	}
 
-	// Prefer Cinéméta name, fallback to prettified
+	// Determine series title: prefer Cinemeta metadata, fallback to extracting from first episode title
+	var seriesTitle string
 	if metaBytes, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil && len(metaBytes) > 0 {
 		var mi model.MetaInfo
 		if json.Unmarshal(metaBytes, &mi) == nil && mi.Name != "" {
 			seriesTitle = mi.Name
 		}
-	} else {
-		seriesTitle = strings.ReplaceAll(seriesTitle, "_", " ")
+	}
+
+	// If still no title, extract from first episode
+	if seriesTitle == "" && len(episodes) > 0 {
+		seriesTitle = h.extractSeriesTitle(episodes[0].Title)
+	}
+
+	// Final fallback to IMDB ID if no title found
+	if seriesTitle == "" {
+		seriesTitle = imdbID
 	}
 
 	return c.JSON(fiber.Map{
@@ -1453,11 +1463,11 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 		})
 	}
 
-	// Expected format: movie_tt1234567_normalized_title
+	// Expected format: movie_tt1234567
 	parts := strings.Split(groupKey, "_")
-	if len(parts) < 3 {
+	if len(parts) < 2 {
 		return c.Status(400).JSON(fiber.Map{
-			"error": "Invalid group key format",
+			"error": "Invalid group key format (expected: movie_ttXXXXXXX)",
 		})
 	}
 	contentType := parts[0]
@@ -1772,6 +1782,106 @@ func (h *CacheUIHandler) HandleClearCache(c *fiber.Ctx) error {
 			"cleared_at": time.Now(),
 			"type":       cacheType,
 		},
+	})
+}
+
+// HandleCleanupAmbiguousSeriesEntries removes ambiguous series-level entries when episodes exist
+func (h *CacheUIHandler) HandleCleanupAmbiguousSeriesEntries(c *fiber.Ctx) error {
+	log.Infof("Cache UI: Starting ambiguous series entries cleanup")
+
+	if h.cacheOptimizationService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Cache optimization service unavailable",
+		})
+	}
+
+	// Run the cleanup
+	h.cacheOptimizationService.CleanupAmbiguousSeriesEntries()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Ambiguous series entries cleanup completed",
+	})
+}
+
+// HandleFixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778:1:7) instead of just IMDB ID
+func (h *CacheUIHandler) HandleFixCorruptedIMDBIDs(c *fiber.Ctx) error {
+	log.Infof("Cache UI: Starting corrupted IMDB ID cleanup")
+
+	if h.database == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Database unavailable",
+		})
+	}
+
+	// Find all entries with corrupted IMDB IDs (containing colons)
+	query := `
+		SELECT cache_key, imdb_id, title
+		FROM torrent_cache 
+		WHERE imdb_id LIKE '%:%'
+		  AND scope = 'global'
+	`
+
+	rows, err := h.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache UI: Failed to query corrupted IMDB IDs: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error":   "Failed to query corrupted IMDB IDs",
+			"details": err.Error(),
+		})
+	}
+	defer rows.Close()
+
+	type CorruptedEntry struct {
+		CacheKey string
+		IMDBID   string
+		Title    string
+	}
+
+	var entries []CorruptedEntry
+	for rows.Next() {
+		var entry CorruptedEntry
+		if err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title); err != nil {
+			log.Errorf("Cache UI: Failed to scan row: %v", err)
+			continue
+		}
+		entries = append(entries, entry)
+	}
+
+	if len(entries) == 0 {
+		return c.JSON(fiber.Map{
+			"status":  "success",
+			"message": "No corrupted IMDB IDs found",
+			"fixed":   0,
+		})
+	}
+
+	log.Infof("Cache UI: Found %d entries with corrupted IMDB IDs", len(entries))
+
+	// Fix each entry
+	fixedCount := 0
+	for _, entry := range entries {
+		// Extract the actual IMDB ID (everything before the first colon)
+		parts := strings.Split(entry.IMDBID, ":")
+		correctIMDBID := parts[0]
+
+		// Update the database
+		updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
+		_, err := h.database.Exec(updateQuery, correctIMDBID, entry.CacheKey)
+		if err != nil {
+			log.Errorf("Cache UI: Failed to fix IMDB ID for %s: %v", entry.CacheKey, err)
+			continue
+		}
+
+		log.Infof("Cache UI: Fixed IMDB ID for %s: %s -> %s", entry.Title, entry.IMDBID, correctIMDBID)
+		fixedCount++
+	}
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Fixed %d corrupted IMDB IDs", fixedCount),
+		"fixed":   fixedCount,
+		"total":   len(entries),
 	})
 }
 
@@ -2224,19 +2334,13 @@ func (h *CacheUIHandler) getGroupKey(item CachedContent) string {
 	}
 
 	if item.ContentType == "series" {
-		// For series, group by IMDB ID + series title
-		seriesTitle := item.SeriesTitle
-		if seriesTitle == "" {
-			seriesTitle = h.extractSeriesTitle(item.Title)
-		}
-		// Normalize series title for consistent grouping
-		normalizedTitle := strings.ToLower(strings.ReplaceAll(seriesTitle, " ", "_"))
-		return fmt.Sprintf("series_%s_%s", normalizedIMDBID, normalizedTitle)
+		// For series, group ONLY by IMDB ID to ensure all episodes and series entries are grouped together
+		// Title variations should not create separate groups
+		return fmt.Sprintf("series_%s", normalizedIMDBID)
 	}
 
-	// For movies, group by IMDB ID + title
-	normalizedTitle := strings.ToLower(strings.ReplaceAll(item.Title, " ", "_"))
-	return fmt.Sprintf("movie_%s_%s", normalizedIMDBID, normalizedTitle)
+	// For movies, group by IMDB ID only
+	return fmt.Sprintf("movie_%s", normalizedIMDBID)
 }
 
 // storeDownloadRequest stores download request information for auditing/monitoring

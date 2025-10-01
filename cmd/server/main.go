@@ -195,7 +195,7 @@ func main() {
 	add := initializeAddon()
 
 	// Initialize cache UI handler
-	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService())
+	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService())
 
 	// Startup banner
 	log.Infof("StreamX v%s starting", version)
@@ -1471,6 +1471,8 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Delete("/api/cache/content/:cacheKey", cacheUIHandler.HandleDeleteCachedContent)
 	app.Delete("/api/cache/clear", cacheUIHandler.HandleClearCache)
 	app.Post("/api/cache/cleanup-duplicates", cacheUIHandler.HandleCleanupDuplicates)
+	app.Post("/api/cache/cleanup-ambiguous-series", cacheUIHandler.HandleCleanupAmbiguousSeriesEntries)
+	app.Post("/api/cache/fix-corrupted-imdb-ids", cacheUIHandler.HandleFixCorruptedIMDBIDs)
 
 	// Debug keys for a series/movie by IMDB id
 	app.Get("/api/cache/debug/keys/:imdbId", cacheUIHandler.HandleDebugKeys)

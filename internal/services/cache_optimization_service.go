@@ -67,8 +67,19 @@ func (cos *CacheOptimizationService) StartOptimizationScheduler() {
 
 // OptimizeCache optimizes the cache by keeping only the best quality torrents
 func (cos *CacheOptimizationService) OptimizeCache() {
-	log.Debug("Cache Optimization: Starting daily cache optimization")
+	log.Info("Cache Optimization: Starting cache optimization")
 	startTime := time.Now()
+
+	// First, fix any corrupted IMDB IDs in the database
+	log.Info("Cache Optimization: Step 1/3 - Fixing corrupted IMDB IDs")
+	cos.FixCorruptedIMDBIDs()
+
+	// Second, clean up ambiguous series-level entries
+	log.Info("Cache Optimization: Step 2/3 - Cleaning up ambiguous series entries")
+	cos.CleanupAmbiguousSeriesEntries()
+
+	// Third, optimize torrent entries
+	log.Info("Cache Optimization: Step 3/3 - Optimizing torrent quality")
 
 	// Get all torrent cache entries
 	entries, err := cos.getAllTorrentCacheEntries()
@@ -131,9 +142,12 @@ func (cos *CacheOptimizationService) OptimizeCache() {
 	}
 
 	duration := time.Since(startTime)
-	log.Debugf("Cache Optimization: Completed in %v - optimized %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
-		duration, optimizedCount, totalTorrentsBefore, totalTorrentsAfter,
-		float64(totalTorrentsBefore-totalTorrentsAfter)/float64(totalTorrentsBefore)*100)
+	reduction := 0.0
+	if totalTorrentsBefore > 0 {
+		reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
+	}
+	log.Infof("Cache Optimization: Completed in %v - optimized %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
+		duration, optimizedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
 }
 
 // TorrentCacheEntry represents a torrent cache entry from the database
@@ -250,7 +264,7 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 	for i := range entries {
 		typed = append(typed, &cacheRecordAdapter{&entries[i]})
 	}
-	
+
 	// Sort based on user's preferred method
 	var sorted []utils.StreamRecordForSorting
 	switch cos.userConfig.SortMethod {
@@ -367,13 +381,171 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	cos.OptimizeCache()
 }
 
+// FixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778:1:7) instead of just IMDB ID
+func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
+	log.Debug("Cache Optimization: Fixing corrupted IMDB IDs")
+
+	if cos.database == nil {
+		log.Error("Cache Optimization: Database unavailable for IMDB ID fix")
+		return
+	}
+
+	// Find all entries with corrupted IMDB IDs (containing colons)
+	query := `
+		SELECT cache_key, imdb_id, title
+		FROM torrent_cache 
+		WHERE imdb_id LIKE '%:%'
+		  AND scope = 'global'
+	`
+
+	rows, err := cos.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache Optimization: Failed to query corrupted IMDB IDs: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	type CorruptedEntry struct {
+		CacheKey string
+		IMDBID   string
+		Title    string
+	}
+
+	var entries []CorruptedEntry
+	for rows.Next() {
+		var entry CorruptedEntry
+		if err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title); err != nil {
+			log.Errorf("Cache Optimization: Failed to scan row: %v", err)
+			continue
+		}
+		entries = append(entries, entry)
+	}
+
+	if len(entries) == 0 {
+		log.Debug("Cache Optimization: No corrupted IMDB IDs found")
+		return
+	}
+
+	log.Infof("Cache Optimization: Found %d entries with corrupted IMDB IDs", len(entries))
+
+	// Fix each entry
+	fixedCount := 0
+	for _, entry := range entries {
+		// Extract the actual IMDB ID (everything before the first colon)
+		parts := strings.Split(entry.IMDBID, ":")
+		correctIMDBID := parts[0]
+
+		// Update the database
+		updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
+		_, err := cos.database.Exec(updateQuery, correctIMDBID, entry.CacheKey)
+		if err != nil {
+			log.Errorf("Cache Optimization: Failed to fix IMDB ID for %s: %v", entry.CacheKey, err)
+			continue
+		}
+
+		log.Debugf("Cache Optimization: Fixed IMDB ID for %s: %s -> %s", entry.Title, entry.IMDBID, correctIMDBID)
+		fixedCount++
+	}
+
+	if fixedCount > 0 {
+		log.Infof("Cache Optimization: Fixed %d corrupted IMDB IDs", fixedCount)
+	}
+}
+
+// CleanupAmbiguousSeriesEntries removes series-level entries (series:imdbID) when episode-specific entries exist
+func (cos *CacheOptimizationService) CleanupAmbiguousSeriesEntries() {
+	log.Debug("Cache Optimization: Cleaning up ambiguous series-level entries")
+
+	if cos.database == nil {
+		log.Error("Cache Optimization: Database unavailable for cleanup")
+		return
+	}
+
+	// Find all series-level entries without season/episode (cache_key pattern: series:ttXXXXXXX with no :sXX suffix)
+	query := `
+		SELECT cache_key, imdb_id, title 
+		FROM torrent_cache 
+		WHERE content_type = 'series' 
+		  AND dimension = 'series'
+		  AND scope = 'global'
+		  AND cache_key NOT LIKE '%:s%'
+	`
+
+	rows, err := cos.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache Optimization: Failed to query ambiguous series entries: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	var entriesToCheck []struct {
+		CacheKey string
+		IMDBID   string
+		Title    string
+	}
+
+	for rows.Next() {
+		var entry struct {
+			CacheKey string
+			IMDBID   string
+			Title    string
+		}
+		if err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title); err != nil {
+			log.Errorf("Cache Optimization: Failed to scan ambiguous entry: %v", err)
+			continue
+		}
+		entriesToCheck = append(entriesToCheck, entry)
+	}
+
+	if len(entriesToCheck) == 0 {
+		log.Debug("Cache Optimization: No ambiguous series-level entries found")
+		return
+	}
+
+	log.Debugf("Cache Optimization: Found %d ambiguous series-level entries to check", len(entriesToCheck))
+
+	removedCount := 0
+	for _, entry := range entriesToCheck {
+		// Check if episode-specific entries exist for this series
+		checkQuery := `
+			SELECT COUNT(*) 
+			FROM torrent_cache 
+			WHERE imdb_id = ? 
+			  AND dimension = 'episode'
+			  AND scope = 'global'
+		`
+		var episodeCount int
+		if err := cos.database.QueryRow(checkQuery, entry.IMDBID).Scan(&episodeCount); err != nil {
+			log.Warnf("Cache Optimization: Failed to check episodes for %s: %v", entry.IMDBID, err)
+			continue
+		}
+
+		// If episode-specific entries exist, remove the ambiguous series-level entry
+		if episodeCount > 0 {
+			if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
+				log.Warnf("Cache Optimization: Failed to remove ambiguous entry %s: %v", entry.CacheKey, err)
+			} else {
+				log.Infof("Cache Optimization: Removed ambiguous series-level entry '%s' (%s) - %d episodes exist",
+					entry.Title, entry.CacheKey, episodeCount)
+				removedCount++
+			}
+		}
+	}
+
+	if removedCount > 0 {
+		log.Infof("Cache Optimization: Cleaned up %d ambiguous series-level entries", removedCount)
+	} else {
+		log.Debug("Cache Optimization: No ambiguous entries needed cleanup")
+	}
+}
+
 // Sorting functions for different user preferences
 
 // sortBySize sorts records by file size (largest first)
 func sortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by size (largest first)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
@@ -391,7 +563,7 @@ func sortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForS
 func sortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by seeders (highest first)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
@@ -409,7 +581,7 @@ func sortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordF
 func sortByResolution(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by resolution (highest first)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
@@ -427,7 +599,7 @@ func sortByResolution(records []utils.StreamRecordForSorting) []utils.StreamReco
 func sortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
 	sorted := make([]utils.StreamRecordForSorting, len(records))
 	copy(sorted, records)
-	
+
 	// Simple bubble sort by date (newest first)
 	// Note: Using IndexerId as a proxy for date since PublishDate is not available
 	for i := 0; i < len(sorted); i++ {

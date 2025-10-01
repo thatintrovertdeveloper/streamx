@@ -431,6 +431,17 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
+
+	// LOG: Check if imdbID has corruption before normalization
+	if strings.Contains(imdbID, ":") {
+		log.Warnf("Database: SetTorrentResults received corrupted imdbID='%s' for cacheKey='%s', title='%s'", imdbID, cacheKey, title)
+		// Extract stack trace to see who called this
+		// Split to get just the base IMDB ID
+		parts := strings.Split(imdbID, ":")
+		imdbID = parts[0]
+		log.Warnf("Database: Corrected to imdbID='%s'", imdbID)
+	}
+
 	normalizedIMDBID := d.normalizeIMDBID(imdbID)
 	season, episode := d.extractSeasonEpisode(cacheKey, title)
 	dimension := "series"

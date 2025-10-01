@@ -36,8 +36,8 @@ RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" ./cm
 
 FROM alpine
 
-# Install runtime dependencies including cron and openssl for cert validation
-RUN apk add --no-cache ca-certificates wget curl dcron openssl
+# Install runtime dependencies including cron, openssl for cert validation, and sqlite
+RUN apk add --no-cache ca-certificates wget curl dcron openssl sqlite sqlite-libs
 
 # Ensure certificate directory exists; certificates will be refreshed at runtime by the Go server
 RUN mkdir -p /etc/ssl/local-ip-co
