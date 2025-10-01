@@ -1200,7 +1200,7 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 		return false
 	}
 
-	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
+	log.Debugf("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
 
 	requestedTags := ts.resolveProwlarrTags()
 
@@ -1263,7 +1263,7 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 		return false
 	}
 
-	log.Infof("Trakt Service: Cached %d torrents for %s", len(torrents), title)
+	log.Debugf("Trakt Service: Cached %d torrents for %s", len(torrents), title)
 	return true
 }
 
@@ -1281,7 +1281,7 @@ func (ts *TraktService) preCacheShowSeasons(imdbID, title, showType string) int 
 		return 0
 	}
 
-	log.Infof("Trakt Service: Pre-caching seasons with episode-specific strategy for %s show: %s (%s)", showType, title, imdbID)
+	log.Debugf("Trakt Service: Pre-caching seasons with episode-specific strategy for %s show: %s (%s)", showType, title, imdbID)
 
 	seasonsToCache := ts.determineSeasonStrategyWithIMDB(imdbID, title, showType)
 	successCount := 0

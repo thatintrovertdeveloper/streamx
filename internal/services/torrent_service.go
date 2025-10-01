@@ -540,15 +540,7 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 	var err error
 	totalRecords := 0
 
-	// Check if we should stop before starting
-	isStopped := func() bool {
-		select {
-		case <-stopCh:
-			return true
-		default:
-			return false
-		}
-	}
+	// stopCh is checked inline where needed
 
 	// Helper function to send all torrent records
 	sendAllRecords := func(torrents []*prowlarr.Torrent) {
@@ -591,16 +583,6 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 
 		log.Infof("Pipeline: Series search completed on %s - found %d torrents", r.Indexer.Name, len(torrents))
 		sendAllRecords(torrents)
-		if !isStopped() && len(torrents) == r.Indexer.Capabilities.LimitDefaults && r.Indexer.Capabilities.LimitDefaults > 0 {
-			log.Infof("Pipeline: Searching for season-specific torrents on %s", r.Indexer.Name)
-			seasonTorrents, seasonErr := r.Prowlarr.SearchSeasonTorrents(r.Indexer, r.MetaInfo.Name, r.Season)
-			if seasonErr != nil {
-				log.Warnf("Pipeline: Season search failed on %s: %v", r.Indexer.Name, seasonErr)
-			} else {
-				log.Infof("Pipeline: Season search completed on %s - found %d additional torrents", r.Indexer.Name, len(seasonTorrents))
-				sendAllRecords(seasonTorrents)
-			}
-		}
 	}
 
 	log.Infof("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)

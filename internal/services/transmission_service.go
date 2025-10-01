@@ -100,7 +100,7 @@ func (ts *TransmissionService) UpdateConnection(url, username, password string) 
 	if password != "" {
 		ts.password = password
 	}
-	log.Infof("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
+	log.Debugf("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
 }
 
 // GetURL returns the configured Transmission URL
@@ -116,7 +116,7 @@ func (ts *TransmissionService) SetSeedingLimits(ratioLimit, idleLimit string) {
 	if idleLimit != "" {
 		ts.idleLimit = idleLimit
 	}
-	log.Infof("TransmissionService: Seeding limits updated (ratio=%s, idle=%s)", ts.ratioLimit, ts.idleLimit)
+	log.Debugf("TransmissionService: Seeding limits updated (ratio=%s, idle=%s)", ts.ratioLimit, ts.idleLimit)
 }
 
 // GetRatioLimit returns the current seed ratio limit as a string

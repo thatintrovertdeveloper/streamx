@@ -53,6 +53,50 @@ type CacheService struct {
 	traktCacheMisses    int64
 }
 
+// optimization state
+var (
+	optimizeMu      sync.Mutex
+	optimizeRunning bool
+	optimizeLastRun time.Time
+	optimizeLastErr string
+)
+
+// StartOptimizeAsync starts OptimizeTorrentCache in a background goroutine.
+// Returns an error if an optimization is already running.
+func (cs *CacheService) StartOptimizeAsync(topN int) error {
+	optimizeMu.Lock()
+	if optimizeRunning {
+		optimizeMu.Unlock()
+		return fmt.Errorf("optimization already running")
+	}
+	optimizeRunning = true
+	optimizeLastErr = ""
+	optimizeMu.Unlock()
+
+	go func() {
+		defer func() {
+			optimizeMu.Lock()
+			optimizeRunning = false
+			optimizeLastRun = time.Now()
+			optimizeMu.Unlock()
+		}()
+
+		log.Infof("Cache optimization: async run started (topN=%d)", topN)
+		// Run the synchronous optimizer
+		cs.OptimizeTorrentCache(topN)
+		log.Infof("Cache optimization: async run finished (topN=%d)", topN)
+	}()
+
+	return nil
+}
+
+// GetOptimizeStatus returns whether an optimization run is active and the last run time and error.
+func (cs *CacheService) GetOptimizeStatus() (bool, time.Time, string) {
+	optimizeMu.Lock()
+	defer optimizeMu.Unlock()
+	return optimizeRunning, optimizeLastRun, optimizeLastErr
+}
+
 // streamRecord interface to avoid circular imports - will be cast from addon.streamRecord
 type streamRecord interface{}
 
@@ -110,10 +154,14 @@ type CacheStats struct {
 
 // NewCacheService creates a new cache service
 func NewCacheService(primaryCache *cache.PersistentCache, database *database.Database) *CacheService {
+	// Initialize defaults from YAML/user config so global behaviors (like minSeeders)
+	// follow the configured values instead of hard-coded defaults.
+	uc := config.DefaultUserConfig()
 	return &CacheService{
-		primaryCache:  primaryCache,
-		database:      database,
-		cacheWarmedCh: make(chan struct{}),
+		primaryCache:      primaryCache,
+		database:          database,
+		cacheWarmedCh:     make(chan struct{}),
+		defaultMinSeeders: uc.CacheMinSeeders,
 	}
 }
 
@@ -303,7 +351,7 @@ func (cs *CacheService) PersistSeasonLevelCache(imdbID, title string, season int
 	if err := cs.database.SetTorrentResults(cacheKey, imdbID, fmt.Sprintf("%s S%02d", title, season), "series", out); err != nil {
 		return fmt.Errorf("failed to persist season cache: %w", err)
 	}
-	log.Infof("CacheService: Persisted season-level cache for %s S%02d (%d torrents)", title, season, len(records))
+	log.Debugf("CacheService: Persisted season-level cache for %s S%02d (%d torrents)", title, season, len(records))
 	return nil
 }
 
@@ -319,7 +367,7 @@ func (cs *CacheService) RequestAmbiguousConversion(imdbID string) error {
 		if stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(id); err != nil {
 			log.Warnf("CacheService: ConvertAmbiguousCacheEntries failed for %s: %v", id, err)
 		} else {
-			log.Infof("CacheService: ConvertAmbiguousCacheEntries completed for %s: %v", id, stats)
+			log.Debugf("CacheService: ConvertAmbiguousCacheEntries completed for %s: %v", id, stats)
 		}
 	}(imdbID)
 	return nil
@@ -559,7 +607,7 @@ func (cs *CacheService) GetCachedIndexers() []*prowlarr.Indexer {
 					log.Warnf("Cache warming: background refresh failed: %v", err)
 				} else {
 					cs.CacheIndexers(idxs)
-					log.Infof("Cache warming: background refresh cached %d indexers", len(idxs))
+					log.Debugf("Cache warming: background refresh cached %d indexers", len(idxs))
 				}
 			}(cs.prowlarrClient)
 		}
@@ -703,7 +751,7 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 			log.Errorf("Cache warming: Failed to load indexers: %v", err)
 		} else {
 			cs.CacheIndexers(indexers)
-			log.Infof("Cache warming: Successfully cached %d indexers", len(indexers))
+			log.Debugf("Cache warming: Successfully cached %d indexers", len(indexers))
 		}
 
 		log.Info("Cache warming: Loading tags...")
@@ -712,7 +760,7 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 			log.Errorf("Cache warming: Failed to load tags: %v", err)
 		} else {
 			cs.CacheTags(tags)
-			log.Infof("Cache warming: Successfully cached %d tags", len(tags))
+			log.Debugf("Cache warming: Successfully cached %d tags", len(tags))
 		}
 
 		log.Info("Cache warming: Background cache warming completed")
@@ -746,7 +794,7 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 		log.Debug("Cache optimization: cache warming completed, proceeding with optimization")
 	}
 
-	log.Infof("Cache optimization: pruning torrent lists to top %d entries", topN)
+	log.Debugf("Cache optimization: pruning torrent lists to top %d entries", topN)
 
 	// Limit how many ambiguous-series conversions we perform per run to avoid
 	// overwhelming the DB on large deployments. This can be made configurable.
@@ -800,11 +848,18 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 					// create per-episode rows. We continue so the optimizer will
 					// pick up the new rows on the next run rather than race with
 					// current mutation.
-					stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
-					if err != nil {
-						log.Warnf("Cache optimization: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
-					} else {
-						log.Infof("Cache optimization: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
+					// Run ambiguous-to-episode conversion as part of cache optimization
+					// but disable forced discovery to avoid launching expensive
+					// season-wide Prowlarr searches during maintenance.
+					if cs.episodeDiscoveryService != nil {
+						cs.episodeDiscoveryService.SetDisableForcedDiscovery(true)
+						stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
+						cs.episodeDiscoveryService.SetDisableForcedDiscovery(false)
+						if err != nil {
+							log.Warnf("Cache optimization: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
+						} else {
+							log.Debugf("Cache optimization: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
+						}
 					}
 					convertCount++
 					// Skip further processing of this original ambiguous row in this pass
@@ -838,7 +893,7 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 			if err := cs.database.ClearTorrentCache(cacheKey); err != nil {
 				log.Warnf("Cache optimization: failed to delete empty cache row for %s: %v", cacheKey, err)
 			} else {
-				log.Infof("Cache optimization: deleted empty cache row for %s (all records excluded)", cacheKey)
+				log.Debugf("Cache optimization: deleted empty cache row for %s (all records excluded)", cacheKey)
 			}
 			continue
 		}
@@ -888,7 +943,7 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 			if err := cs.database.ClearTorrentCache(cacheKey); err != nil {
 				log.Warnf("Cache optimization: failed to delete empty cache row for %s: %v", cacheKey, err)
 			} else {
-				log.Infof("Cache optimization: deleted empty cache row for %s", cacheKey)
+				log.Debugf("Cache optimization: deleted empty cache row for %s", cacheKey)
 			}
 			continue
 		}
@@ -1190,50 +1245,30 @@ func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 		return
 	}
 
-	log.Infof("Cache warming: Warming episode discovery for %d popular shows", len(popularShows))
+	log.Debugf("Cache warming: Warming episode discovery for %d popular shows", len(popularShows))
 
 	// Indexers are already loaded by WarmProwlarrCache - no need to pre-load
 
 	// Process shows sequentially to use cached indexers efficiently
-	// Each CacheRequestService call will use the same cached indexers
+	// For each show we enqueue/process a single cache request for the series
+	// which avoids per-season DiscoverEpisodes calls and relies on the
+	// CacheRequestService to populate episode-specific rows when possible.
 	for i, show := range popularShows {
-		log.Infof("Cache warming: Processing show %d/%d: %s", i+1, len(popularShows), show.Title)
+		log.Debugf("Cache warming: Processing show %d/%d: %s", i+1, len(popularShows), show.Title)
 
-		// Discover episodes for the first 2 seasons of each popular show
-		for season := 1; season <= 2; season++ {
-			log.Debugf("Cache warming: Discovering episodes for %s Season %d", show.IDs.IMDB, season)
-
-			// Trigger episode discovery
-			_, err := cs.episodeDiscoveryService.DiscoverEpisodes(show.IDs.IMDB, season)
-			if err != nil {
-				log.Warnf("Cache warming: Failed to discover episodes for %s S%d: %v", show.IDs.IMDB, season, err)
-				continue
-			}
-
-			// Also trigger coverage analysis
-			_, err = cs.episodeCoverageService.AnalyzeCoverage(show.IDs.IMDB, season)
-			if err != nil {
-				log.Warnf("Cache warming: Failed to analyze coverage for %s S%d: %v", show.IDs.IMDB, season, err)
-			}
-
-			// Use CacheRequestService to properly cache torrents from all indexers
-			// This uses optimized parallel search with cached indexers and proper filtering
-			if cs.cacheRequestService != nil {
-				// For nightly warming we want to perform searches and populate
-				// the torrent_cache DB immediately rather than only enqueueing.
-				if _, err := cs.cacheRequestService.ProcessCacheRequest(CacheRequest{
-					IMDBID:      show.IDs.IMDB,
-					Title:       show.Title,
-					ContentType: "series",
-					Year:        0, // Year not available from Trakt
-				}); err != nil {
-					log.Warnf("Cache warming: Failed to process cache request for %s: %v", show.IDs.IMDB, err)
-				} else {
-					log.Infof("Cache warming: Successfully cached torrents for %s", show.IDs.IMDB)
-				}
+		if cs.cacheRequestService != nil {
+			if _, err := cs.cacheRequestService.ProcessCacheRequest(CacheRequest{
+				IMDBID:      show.IDs.IMDB,
+				Title:       show.Title,
+				ContentType: "series",
+				Year:        0,
+			}); err != nil {
+				log.Warnf("Cache warming: Failed to process cache request for %s: %v", show.IDs.IMDB, err)
 			} else {
-				log.Warnf("Cache warming: CacheRequestService not available, skipping torrent caching for %s", show.IDs.IMDB)
+				log.Debugf("Cache warming: Successfully queued/processed cache request for %s", show.IDs.IMDB)
 			}
+		} else {
+			log.Warnf("Cache warming: CacheRequestService not available, skipping torrent caching for %s", show.IDs.IMDB)
 		}
 	}
 }

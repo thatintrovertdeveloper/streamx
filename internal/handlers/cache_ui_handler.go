@@ -28,6 +28,14 @@ type CacheUIHandler struct {
 	prowlarr                *prowlarr.Prowlarr
 	cacheRequestService     *services.CacheRequestService
 	episodeDiscoveryService *services.EpisodeDiscoveryService
+	cacheService            *services.CacheService
+	// convertAll state prevents concurrent bulk conversions
+	convertAllMu        sync.Mutex
+	convertAllRunning   bool
+	convertAllQueued    int
+	convertAllLastStart time.Time
+	convertAllLastEnd   time.Time
+	convertAllLastError string
 }
 
 // SSE clients for cache updates
@@ -116,6 +124,7 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 		prowlarr:                prowlarr,
 		cacheRequestService:     cacheRequestService,
 		episodeDiscoveryService: episodeDiscovery,
+		cacheService:            cacheService,
 	}
 }
 
@@ -609,7 +618,7 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 	}
 
 	if err != nil {
-		log.Errorf("Cache UI: Failed to get cached content detail: %v", err)
+		log.Warnf("Cache UI: Failed to get cached content detail: %v", err)
 		return c.Status(404).JSON(fiber.Map{
 			"error": "Cached content not found",
 		})
@@ -852,7 +861,6 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 
 		// Aggregate torrent counts and determine a representative seeders metric
 		totalEpisodeTorrents := 0
-		var allTorrents []interface{}
 		maxSeeders := 0
 
 		for _, episodeItem := range episodeItems {
@@ -864,7 +872,6 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 			err := h.database.QueryRow(query, episodeItem.CacheKey).Scan(&torrentsData)
 			if err == nil {
 				if torrents, err := h.unmarshalTorrentArray(torrentsData); err == nil {
-					allTorrents = append(allTorrents, torrents...)
 					// inspect seeders for each torrent to update maxSeeders
 					for _, rt := range torrents {
 						if m, ok := rt.(map[string]interface{}); ok {
@@ -995,7 +1002,7 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cache UI: Getting torrent details for %s", cacheKey)
+	log.Debugf("Cache UI: Getting torrent details for %s", cacheKey)
 
 	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
 
@@ -1124,7 +1131,7 @@ func (h *CacheUIHandler) HandleGetCacheItemTorrents(c *fiber.Ctx) error {
 		cacheKey = decoded
 	}
 
-	log.Infof("Cache UI: Getting torrents for cache item %s", cacheKey)
+	log.Debugf("Cache UI: Getting torrents for cache item %s", cacheKey)
 
 	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
 	var item CachedContent
@@ -1558,7 +1565,7 @@ func (h *CacheUIHandler) HandleDebugSeriesData(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cache UI: Debug query for IMDB ID: %s", imdbID)
+	log.Debugf("Cache UI: Debug query for IMDB ID: %s", imdbID)
 
 	// Query ALL entries for this IMDB ID
 	query := `
@@ -1637,7 +1644,7 @@ func (h *CacheUIHandler) HandleDebugTorrentData(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cache UI: Debug torrent data for cache key: %s", cacheKey)
+	log.Debugf("Cache UI: Debug torrent data for cache key: %s", cacheKey)
 
 	// Query the specific cache entry
 	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
@@ -1700,7 +1707,7 @@ func (h *CacheUIHandler) HandleDeleteCachedContent(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cache UI: Deleting cached content: %s", cacheKey)
+	log.Debugf("Cache UI: Deleting cached content: %s", cacheKey)
 
 	// Delete from database (use service method to also clear memory cache)
 	var affectedRows int64 = 0
@@ -1733,7 +1740,7 @@ func (h *CacheUIHandler) HandleDeleteCachedContent(c *fiber.Ctx) error {
 func (h *CacheUIHandler) HandleClearCache(c *fiber.Ctx) error {
 	cacheType := c.Query("type", "all") // "movies", "series", or "all"
 
-	log.Infof("Cache UI: Clearing cache - type: %s", cacheType)
+	log.Debugf("Cache UI: Clearing cache - type: %s", cacheType)
 
 	var err error
 	var message string
@@ -1777,7 +1784,7 @@ func (h *CacheUIHandler) HandleClearCache(c *fiber.Ctx) error {
 
 // HandleCleanupDuplicates removes duplicate entries based on IMDB ID and title
 func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
-	log.Infof("Cache UI: Starting duplicate cleanup")
+	log.Debugf("Cache UI: Starting duplicate cleanup")
 
 	// Find duplicates based on normalized IMDB ID and title
 	query := `
@@ -1863,7 +1870,7 @@ func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 				log.Errorf("Cache UI: Failed to remove duplicate %s: %v", groupItems[i].CacheKey, err)
 			} else {
 				duplicatesRemoved++
-				log.Infof("Cache UI: Removed duplicate %s", groupItems[i].CacheKey)
+				log.Debugf("Cache UI: Removed duplicate %s", groupItems[i].CacheKey)
 			}
 		}
 	}
@@ -1880,7 +1887,7 @@ func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 
 // HandleGetDuplicatePreventionStats returns statistics about duplicate prevention
 func (h *CacheUIHandler) HandleGetDuplicatePreventionStats(c *fiber.Ctx) error {
-	log.Infof("Cache UI: Getting duplicate prevention statistics")
+	log.Debugf("Cache UI: Getting duplicate prevention statistics")
 
 	stats, err := h.database.GetDuplicatePreventionStats()
 	if err != nil {
@@ -2133,49 +2140,56 @@ func (h *CacheUIHandler) normalizeIMDBID(imdbID string) string {
 
 // isEpisodeTitle checks if a title represents a specific episode
 func (h *CacheUIHandler) isEpisodeTitle(title string) bool {
-	// Check for common episode patterns
-	episodePatterns := []string{
-		" S\\d+E\\d+",  // S01E01
-		" Season \\d+", // Season 1
-		" S\\d+",       // S01
-		" E\\d+",       // E01
+	// Match common episode patterns allowing separators (space, dot, underscore, hyphen)
+	// and also support patterns like 1x02
+	patterns := []string{
+		`(?i)\bS\d{1,2}E\d{1,2}\b`, // S01E01, boundaries to catch separators
+		`(?i)\b\d{1,2}x\d{1,2}\b`,  // 1x02
+		`(?i)\bSeason\s*\d{1,2}\b`, // Season 1
+		`(?i)\bS\d{1,2}\b`,         // S01
+		`(?i)\bE\d{1,2}\b`,         // E01
 	}
 
-	titleLower := strings.ToLower(title)
-	for _, pattern := range episodePatterns {
-		if matched, _ := regexp.MatchString(strings.ToLower(pattern), titleLower); matched {
+	for _, p := range patterns {
+		re := regexp.MustCompile(p)
+		if re.MatchString(title) {
 			return true
 		}
 	}
-
 	return false
 }
 
 // parseSeasonEpisode extracts season and episode numbers from title
 func (h *CacheUIHandler) parseSeasonEpisode(title string) (season, episode int) {
-	// Try S01E01 pattern first
-	re := regexp.MustCompile(`(?i)S(\d+)E(\d+)`)
-	matches := re.FindStringSubmatch(title)
-	if len(matches) >= 3 {
-		season, _ = strconv.Atoi(matches[1])
-		episode, _ = strconv.Atoi(matches[2])
+	// Support S01E01, 1x02, Season 1 Episode 2 and variants with separators
+	// SxxEyy (with optional separators around)
+	re := regexp.MustCompile(`(?i)S(\d{1,2})[ ._\-]*E(\d{1,2})`)
+	if m := re.FindStringSubmatch(title); len(m) >= 3 {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
 		return
 	}
 
-	// Try Season X Episode Y pattern
-	re = regexp.MustCompile(`(?i)Season (\d+).*Episode (\d+)`)
-	matches = re.FindStringSubmatch(title)
-	if len(matches) >= 3 {
-		season, _ = strconv.Atoi(matches[1])
-		episode, _ = strconv.Atoi(matches[2])
+	// 1x02 style
+	re = regexp.MustCompile(`(?i)(\d{1,2})x(\d{1,2})`)
+	if m := re.FindStringSubmatch(title); len(m) >= 3 {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
 		return
 	}
 
-	// Try S01 pattern (season only)
-	re = regexp.MustCompile(`(?i)S(\d+)`)
-	matches = re.FindStringSubmatch(title)
-	if len(matches) >= 2 {
-		season, _ = strconv.Atoi(matches[1])
+	// Season X Episode Y
+	re = regexp.MustCompile(`(?i)Season[ ._\-]*(\d{1,2}).*Episode[ ._\-]*(\d{1,2})`)
+	if m := re.FindStringSubmatch(title); len(m) >= 3 {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
+		return
+	}
+
+	// S01 (season only)
+	re = regexp.MustCompile(`(?i)\bS(\d{1,2})\b`)
+	if m := re.FindStringSubmatch(title); len(m) >= 2 {
+		season, _ = strconv.Atoi(m[1])
 		return
 	}
 
@@ -2184,13 +2198,14 @@ func (h *CacheUIHandler) parseSeasonEpisode(title string) (season, episode int) 
 
 // extractSeriesTitle extracts the series name from an episode title
 func (h *CacheUIHandler) extractSeriesTitle(title string) string {
-	// Remove episode patterns to get series name
+	// Strip common episode/season suffixes and separators (space, dot, underscore, hyphen)
 	patterns := []string{
-		`(?i)\s*S\d+E\d+.*`,      // S01E01 and everything after
-		`(?i)\s*Season\s+\d+.*`,  // Season 1 and everything after
-		`(?i)\s*S\d+.*`,          // S01 and everything after
-		`(?i)\s*E\d+.*`,          // E01 and everything after
-		`(?i)\s*Episode\s+\d+.*`, // Episode 1 and everything after
+		`(?i)[\s._\-]*S\d{1,2}[\s._\-]*E\d{1,2}.*`, // S01E01 and everything after
+		`(?i)[\s._\-]*\d{1,2}x\d{1,2}.*`,           // 1x02
+		`(?i)[\s._\-]*Season[\s._\-]*\d{1,2}.*`,    // Season 1 and everything after
+		`(?i)[\s._\-]*S\d{1,2}.*`,                  // S01 and everything after
+		`(?i)[\s._\-]*E\d{1,2}.*`,                  // E01 and everything after
+		`(?i)[\s._\-]*Episode[\s._\-]*\d{1,2}.*`,   // Episode 1 and everything after
 	}
 
 	seriesTitle := title
@@ -2211,6 +2226,194 @@ func (h *CacheUIHandler) extractSeriesTitle(title string) string {
 	}
 
 	return seriesTitle
+}
+
+// HandleParseTitle exposes a simple API to parse a free-form title and return
+// whether it's an episode, extracted season/episode numbers and the series title.
+func (h *CacheUIHandler) HandleParseTitle(c *fiber.Ctx) error {
+	// Accept either query param ?title=... or JSON body { "title": "..." }
+	title := c.Query("title", "")
+	if title == "" {
+		var body struct {
+			Title string `json:"title"`
+		}
+		if err := c.BodyParser(&body); err == nil {
+			title = body.Title
+		}
+	}
+
+	if strings.TrimSpace(title) == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "title parameter is required"})
+	}
+
+	isEpisode := h.isEpisodeTitle(title)
+	season, episode := 0, 0
+	seriesTitle := strings.TrimSpace(title)
+	if isEpisode {
+		season, episode = h.parseSeasonEpisode(title)
+		seriesTitle = h.extractSeriesTitle(title)
+	}
+
+	return c.JSON(fiber.Map{
+		"status": "success",
+		"data": fiber.Map{
+			"title":        title,
+			"is_episode":   isEpisode,
+			"season":       season,
+			"episode":      episode,
+			"series_title": seriesTitle,
+		},
+	})
+}
+
+// HandleConvertAllAmbiguous scans the database for all ambiguous series rows
+// (season==0 or episode==0) and attempts to convert them into per-episode
+// cache rows using EpisodeDiscoveryService.ConvertAmbiguousCacheEntries.
+// Returns an aggregated stats map per IMDB id.
+func (h *CacheUIHandler) HandleConvertAllAmbiguous(c *fiber.Ctx) error {
+	if h == nil || h.database == nil || h.episodeDiscoveryService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+
+	// Prevent concurrent bulk conversions
+	h.convertAllMu.Lock()
+	if h.convertAllRunning {
+		h.convertAllMu.Unlock()
+		return c.Status(409).JSON(fiber.Map{"status": "busy", "message": "convert-ambiguous-all already running"})
+	}
+	h.convertAllRunning = true
+	h.convertAllMu.Unlock()
+
+	// Gather IMDB ids to process
+	rows, err := h.database.Query(`SELECT DISTINCT imdb_id FROM torrent_cache WHERE content_type = 'series' AND scope = 'global' AND (season = 0 OR episode = 0)`)
+	if err != nil {
+		// reset running flag on immediate failure
+		h.convertAllMu.Lock()
+		h.convertAllRunning = false
+		h.convertAllMu.Unlock()
+		log.Errorf("Cache UI: Failed to query ambiguous series IMDBs: %v", err)
+		return c.Status(500).JSON(fiber.Map{"error": "failed to query database", "details": err.Error()})
+	}
+	defer rows.Close()
+
+	var imdbs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil && strings.TrimSpace(id) != "" {
+			imdbs = append(imdbs, id)
+		}
+	}
+
+	if len(imdbs) == 0 {
+		h.convertAllMu.Lock()
+		h.convertAllRunning = false
+		h.convertAllMu.Unlock()
+		return c.JSON(fiber.Map{"status": "ok", "message": "no ambiguous series entries found"})
+	}
+
+	// Record queued count
+	h.convertAllMu.Lock()
+	h.convertAllQueued = len(imdbs)
+	h.convertAllMu.Unlock()
+
+	// Start background single-process worker
+	go func(ids []string) {
+		defer func() {
+			h.convertAllMu.Lock()
+			h.convertAllRunning = false
+			h.convertAllQueued = 0
+			h.convertAllLastEnd = time.Now()
+			h.convertAllMu.Unlock()
+		}()
+
+		h.convertAllMu.Lock()
+		h.convertAllLastStart = time.Now()
+		h.convertAllMu.Unlock()
+
+		for _, id := range ids {
+			log.Infof("Cache UI: convert-ambiguous-all processing %s", id)
+
+			// Disable forced discovery to avoid triggering season-wide Prowlarr searches
+			if h.episodeDiscoveryService != nil {
+				h.episodeDiscoveryService.SetDisableForcedDiscovery(true)
+			}
+
+			if _, err := h.episodeDiscoveryService.ConvertAmbiguousCacheEntries(id); err != nil {
+				log.Warnf("Cache UI: ConvertAmbiguousCacheEntries failed for %s: %v", id, err)
+				h.convertAllMu.Lock()
+				h.convertAllLastError = err.Error()
+				h.convertAllMu.Unlock()
+			}
+
+			// Re-enable forced discovery after conversion for this series
+			if h.episodeDiscoveryService != nil {
+				h.episodeDiscoveryService.SetDisableForcedDiscovery(false)
+			}
+
+			// brief sleep to avoid hammering DB/indexers
+			time.Sleep(200 * time.Millisecond)
+		}
+
+		log.Info("Cache UI: convert-ambiguous-all background worker completed")
+	}(imdbs)
+
+	return c.JSON(fiber.Map{"status": "queued", "queued_count": len(imdbs)})
+}
+
+// HandleConvertStatus reports current status of the convert-ambiguous-all background job
+func (h *CacheUIHandler) HandleConvertStatus(c *fiber.Ctx) error {
+	h.convertAllMu.Lock()
+	running := h.convertAllRunning
+	queued := h.convertAllQueued
+	lastStart := h.convertAllLastStart
+	lastEnd := h.convertAllLastEnd
+	lastErr := h.convertAllLastError
+	h.convertAllMu.Unlock()
+
+	return c.JSON(fiber.Map{
+		"status":       "success",
+		"running":      running,
+		"queued_count": queued,
+		"last_start":   lastStart,
+		"last_end":     lastEnd,
+		"last_error":   lastErr,
+	})
+}
+
+// HandleOptimizeCache starts an asynchronous cache optimization run.
+// Accepts optional query params: topN (int) and convertLimit (int).
+func (h *CacheUIHandler) HandleOptimizeCache(c *fiber.Ctx) error {
+	if h == nil || h.database == nil || h.cacheRequestService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+
+	// Parse params
+	topN := 5
+	if v := c.Query("topN"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			topN = n
+		}
+	}
+
+	// Use CacheService attached to handler
+	if h.cacheService == nil {
+		return c.Status(500).JSON(fiber.Map{"error": "cache service not available"})
+	}
+
+	if err := h.cacheService.StartOptimizeAsync(topN); err != nil {
+		return c.Status(409).JSON(fiber.Map{"status": "busy", "message": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"status": "queued", "topN": topN})
+}
+
+// HandleOptimizeStatus reports current optimization job status
+func (h *CacheUIHandler) HandleOptimizeStatus(c *fiber.Ctx) error {
+	if h.cacheService == nil {
+		return c.Status(500).JSON(fiber.Map{"error": "cache service not available"})
+	}
+	running, last, lastErr := h.cacheService.GetOptimizeStatus()
+	return c.JSON(fiber.Map{"status": "success", "running": running, "last_run": last, "last_error": lastErr})
 }
 
 // getGroupKey creates a unique key for grouping series/movies
@@ -2495,4 +2698,158 @@ func (h *CacheUIHandler) HandleMigrateCacheKeys(c *fiber.Ctx) error {
 			"other_formats": otherCount,
 		},
 	})
+}
+
+// HandleFullMaintenance runs convert -> optimize -> cleanup as a single async job.
+// Optional query param: topN (int) controls optimizer topN.
+func (h *CacheUIHandler) HandleFullMaintenance(c *fiber.Ctx) error {
+	if h == nil || h.database == nil || h.cacheService == nil || h.episodeDiscoveryService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+
+	topN := 5
+	if v := c.Query("topN"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			topN = n
+		}
+	}
+
+	// Prevent concurrent full maintenance
+	h.convertAllMu.Lock()
+	if h.convertAllRunning {
+		h.convertAllMu.Unlock()
+		return c.Status(409).JSON(fiber.Map{"status": "busy", "message": "maintenance already running"})
+	}
+	h.convertAllRunning = true
+	h.convertAllLastStart = time.Now()
+	h.convertAllLastError = ""
+	h.convertAllMu.Unlock()
+
+	go func(tn int) {
+		defer func() {
+			h.convertAllMu.Lock()
+			h.convertAllRunning = false
+			h.convertAllLastEnd = time.Now()
+			h.convertAllMu.Unlock()
+		}()
+
+		log.Info("Full maintenance: starting sequence")
+
+		// 1) Convert ambiguous entries
+		rows, err := h.database.Query(`SELECT DISTINCT imdb_id FROM torrent_cache WHERE content_type = 'series' AND scope = 'global' AND (season = 0 OR episode = 0)`)
+		if err != nil {
+			log.Errorf("Full maintenance: failed to query ambiguous IMDBs: %v", err)
+			h.convertAllMu.Lock()
+			h.convertAllLastError = err.Error()
+			h.convertAllMu.Unlock()
+			return
+		}
+		var imdbs []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil && strings.TrimSpace(id) != "" {
+				imdbs = append(imdbs, id)
+			}
+		}
+		rows.Close()
+
+		for _, id := range imdbs {
+			log.Infof("Full maintenance: converting ambiguous for %s", id)
+			h.episodeDiscoveryService.SetDisableForcedDiscovery(true)
+			if _, err := h.episodeDiscoveryService.ConvertAmbiguousCacheEntries(id); err != nil {
+				log.Warnf("Full maintenance: conversion failed for %s: %v", id, err)
+				h.convertAllMu.Lock()
+				h.convertAllLastError = err.Error()
+				h.convertAllMu.Unlock()
+			}
+			h.episodeDiscoveryService.SetDisableForcedDiscovery(false)
+			time.Sleep(150 * time.Millisecond)
+		}
+
+		// 2) Optimize (prune)
+		log.Info("Full maintenance: starting optimizer")
+		if err := h.cacheService.StartOptimizeAsync(tn); err != nil {
+			log.Warnf("Full maintenance: optimizer failed to start: %v", err)
+			h.convertAllMu.Lock()
+			h.convertAllLastError = err.Error()
+			h.convertAllMu.Unlock()
+		} else {
+			// wait for optimizer to finish
+			for {
+				running, _, _ := h.cacheService.GetOptimizeStatus()
+				if !running {
+					break
+				}
+				time.Sleep(1 * time.Second)
+			}
+		}
+
+		// 3) Cleanup duplicates (keep best per group)
+		log.Info("Full maintenance: cleaning up duplicates")
+		q := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE content_type = 'series' ORDER BY imdb_id, title, created_at DESC`
+		rows2, err := h.database.Query(q)
+		if err != nil {
+			log.Warnf("Full maintenance: failed to query for duplicates: %v", err)
+			h.convertAllMu.Lock()
+			h.convertAllLastError = err.Error()
+			h.convertAllMu.Unlock()
+			return
+		}
+		defer rows2.Close()
+
+		var items []CachedContent
+		for rows2.Next() {
+			var item CachedContent
+			var torrentsData []byte
+			if err := rows2.Scan(&item.CacheKey, &item.IMDBID, &item.Title, &item.ContentType, &torrentsData, &item.CreatedAt); err != nil {
+				continue
+			}
+			if len(torrentsData) > 0 {
+				if torrents, err := h.unmarshalTorrentArray(torrentsData); err == nil {
+					item.TorrentCount = len(torrents)
+				}
+			}
+			item.IMDBID = h.normalizeIMDBID(item.IMDBID)
+			if item.ContentType == "series" {
+				item.IsEpisode = h.isEpisodeTitle(item.Title)
+				if item.IsEpisode {
+					item.Season, item.Episode = h.parseSeasonEpisode(item.Title)
+					item.SeriesTitle = h.extractSeriesTitle(item.Title)
+				}
+			}
+			items = append(items, item)
+		}
+
+		groups := make(map[string][]CachedContent)
+		for _, it := range items {
+			if it.IMDBID == "" {
+				continue
+			}
+			gk := h.getGroupKey(it)
+			groups[gk] = append(groups[gk], it)
+		}
+
+		for _, groupItems := range groups {
+			if len(groupItems) <= 1 {
+				continue
+			}
+			sort.Slice(groupItems, func(i, j int) bool {
+				if groupItems[i].TorrentCount != groupItems[j].TorrentCount {
+					return groupItems[i].TorrentCount > groupItems[j].TorrentCount
+				}
+				return groupItems[i].CreatedAt.After(groupItems[j].CreatedAt)
+			})
+			for i := 1; i < len(groupItems); i++ {
+				if _, err := h.database.Exec("DELETE FROM torrent_cache WHERE cache_key = ?", groupItems[i].CacheKey); err != nil {
+					log.Warnf("Full maintenance: failed to remove duplicate %s: %v", groupItems[i].CacheKey, err)
+				} else {
+					log.Debugf("Full maintenance: removed duplicate %s", groupItems[i].CacheKey)
+				}
+			}
+		}
+
+		log.Info("Full maintenance: sequence completed")
+	}(topN)
+
+	return c.JSON(fiber.Map{"status": "queued", "topN": topN})
 }

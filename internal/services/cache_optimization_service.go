@@ -98,7 +98,7 @@ func (cos *CacheOptimizationService) OptimizeCache() {
 				if _, err := cos.database.GetTorrentResults(newKey); err != nil {
 					// Not existing: migrate
 					if errSet := cos.database.SetTorrentResults(newKey, normalized, entry.Title, entry.ContentType, entry.Torrents); errSet == nil {
-						log.Infof("Cache Optimization: Migrated cache key %s -> %s", entry.CacheKey, newKey)
+						log.Debugf("Cache Optimization: Migrated cache key %s -> %s", entry.CacheKey, newKey)
 						// Remove old key
 						if errClr := cos.database.ClearTorrentCache(entry.CacheKey); errClr != nil {
 							log.Warnf("Cache Optimization: failed to clear old cache key %s: %v", entry.CacheKey, errClr)

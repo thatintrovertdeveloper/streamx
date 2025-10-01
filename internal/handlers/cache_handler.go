@@ -3,19 +3,19 @@ package handlers
 import (
 	"time"
 
-	"gitlab.com/dx616b/streamx/internal/services"
-	"gitlab.com/dx616b/streamx/internal/database"
 	"github.com/gofiber/fiber/v2"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/database"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/services"
 )
 
 // CacheHandler handles cache management endpoints
 type CacheHandler struct {
-	metadataService *services.MetadataService
-	traktCache      *database.TraktCache
-	getCacheStats   func() interface{}
+	metadataService   *services.MetadataService
+	traktCache        *database.TraktCache
+	getCacheStats     func() interface{}
 	clearIndexerCache func()
-	clearTagsCache  func()
+	clearTagsCache    func()
 }
 
 // NewCacheHandler creates a new cache handler
@@ -27,11 +27,11 @@ func NewCacheHandler(
 	clearTagsCache func(),
 ) *CacheHandler {
 	return &CacheHandler{
-		metadataService:    metadataService,
-		traktCache:         traktCache,
-		getCacheStats:      getCacheStats,
-		clearIndexerCache:  clearIndexerCache,
-		clearTagsCache:     clearTagsCache,
+		metadataService:   metadataService,
+		traktCache:        traktCache,
+		getCacheStats:     getCacheStats,
+		clearIndexerCache: clearIndexerCache,
+		clearTagsCache:    clearTagsCache,
 	}
 }
 
@@ -47,9 +47,9 @@ func (ch *CacheHandler) HandleCacheStats(c *fiber.Ctx) error {
 // HandleCacheRefresh clears specified cache types
 func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 	cacheType := c.Query("type", "all")
-	
+
 	refreshed := []string{}
-	
+
 	switch cacheType {
 	case "indexers":
 		ch.clearIndexerCache()
@@ -65,7 +65,7 @@ func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 		refreshed = append(refreshed, "trakt")
 	case "all":
 		ch.clearIndexerCache()
-		ch.clearTagsCache() 
+		ch.clearTagsCache()
 		ch.metadataService.ClearMetadataCache()
 		ch.traktCache.ClearCache()
 		refreshed = []string{"indexers", "tags", "metadata", "trakt"}
@@ -74,9 +74,9 @@ func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 			"error": "Invalid cache type. Use: indexers, tags, metadata, trakt, or all",
 		})
 	}
-	
-        log.Infof("Cache refresh: Cleared %v caches via API request", refreshed)
-	
+
+	log.Debugf("Cache refresh: Cleared %v caches via API request", refreshed)
+
 	return c.JSON(fiber.Map{
 		"message":   "Cache refreshed successfully",
 		"refreshed": refreshed,
@@ -89,11 +89,11 @@ func (ch *CacheHandler) HandleManualCleanup(c *fiber.Ctx) error {
 	// This would trigger the cleanup service
 	// For now, return success message
 	log.Info("Manual cache cleanup triggered via API request")
-	
+
 	return c.JSON(fiber.Map{
 		"message": "Manual cache cleanup triggered",
 		"details": fiber.Map{
-			"cleanup_type": "manual_trigger",
+			"cleanup_type":   "manual_trigger",
 			"retention_days": 30,
 			"targets": []string{
 				"file_cache (primary torrents)",

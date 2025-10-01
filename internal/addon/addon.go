@@ -161,7 +161,7 @@ func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 	add.prowlarrURL = url
 	add.prowlarrAPIKey = apiKey
 	add.prowlarrTags = strings.TrimSpace(tags)
-	log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
+	log.Debugf("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
 
 	// Propagate the new client to services that hold a reference
 	add.PropagateProwlarr()
@@ -223,7 +223,7 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		newCache.ClearCache()
 	}
 
-	log.Infof("Addon: Trakt API key updated")
+	log.Debugf("Addon: Trakt API key updated")
 }
 
 // SetTmdbAPIKey updates TMDB API key
@@ -233,7 +233,7 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 		return
 	}
 	add.tmdbAPIKey = apiKey
-	log.Infof("Addon: TMDB API key updated")
+	log.Debugf("Addon: TMDB API key updated")
 }
 
 // GetTmdbAPIKey returns the TMDB API key
@@ -327,7 +327,7 @@ func (add *Addon) HandleClearTmdbImagesCache(c *fiber.Ctx) error {
 				"error": "Failed to clear specific TMDB images cache entry",
 			})
 		}
-		log.Infof("Cleared TMDB images cache for %s/%s", tmdbId, mediaType)
+		log.Debugf("Cleared TMDB images cache for %s/%s", tmdbId, mediaType)
 		return c.JSON(fiber.Map{
 			"message": fmt.Sprintf("Cleared TMDB images cache for %s/%s", tmdbId, mediaType),
 		})
@@ -341,7 +341,7 @@ func (add *Addon) HandleClearTmdbImagesCache(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cleared all TMDB images cache")
+	log.Debugf("Cleared all TMDB images cache")
 	return c.JSON(fiber.Map{
 		"message": "Cleared all TMDB images cache",
 	})
@@ -353,7 +353,7 @@ func (add *Addon) StartBackgroundServices() {
 		return
 	}
 	add.backgroundStarted = true
-	log.Infof("Addon: Starting background services")
+	log.Debugf("Addon: Starting background services")
 	go add.transmissionService.StartSettingsSync()
 	go add.torrentService.StartTorrentCleanup()
 	add.cacheService.WarmCache(add.prowlarrClient)
@@ -364,7 +364,7 @@ func (add *Addon) StartBackgroundServices() {
 		// Create conversion worker with modest concurrency
 		add.conversionWorker = services.NewConversionWorker(add.database, add.episodeDiscoveryService, 2, 5*time.Second)
 		add.conversionWorker.Start()
-		log.Infof("Addon: Conversion worker started")
+		log.Debugf("Addon: Conversion worker started")
 	}
 }
 
@@ -372,13 +372,13 @@ func (add *Addon) StartBackgroundServices() {
 func (add *Addon) StopBackgroundServices() {
 	if add.conversionWorker != nil {
 		add.conversionWorker.Stop()
-		log.Infof("Addon: Conversion worker stopped")
+		log.Debugf("Addon: Conversion worker stopped")
 	}
 }
 
 // ReloadConfiguration triggers reload of configuration from disk/UI and notifies hooks
 func (add *Addon) ReloadConfiguration() {
-	log.Infof("Addon: ReloadConfiguration requested")
+	log.Debugf("Addon: ReloadConfiguration requested")
 	// In this simplified implementation we just invoke hooks so the outer process can react
 	m := map[string]interface{}{}
 	for _, h := range add.configChangeHooks {
@@ -411,7 +411,7 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 
 	// Store as default user data (this could be used by services that need default search settings)
 	add.defaultUserData = defaults
-	log.Infof("Addon: Default search settings loaded from YAML config")
+	log.Debugf("Addon: Default search settings loaded from YAML config")
 }
 
 // No global providers needed - user config is the single source of truth
@@ -785,7 +785,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		// Try legacy format: an array of streamRecord (precaching wrote raw arrays)
 		var legacy []*streamRecord
 		if err2 := json.Unmarshal(data, &legacy); err2 == nil {
-			log.Infof("Retrieved %d cached stream records (legacy array format) for key: %s", len(legacy), cacheKey)
+			log.Debugf("Retrieved %d cached stream records (legacy array format) for key: %s", len(legacy), cacheKey)
 
 			// Migrate legacy array format into new wrapper { records, timestamp }
 			wrapped := struct {
@@ -815,7 +815,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 				if errSet := add.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); errSet != nil {
 					log.Warnf("Cache: Legacy migration write failed for key %s: %v", cacheKey, errSet)
 				} else {
-					log.Infof("Cache: Migrated legacy cached entry to wrapped format for key: %s", cacheKey)
+					log.Debugf("Cache: Migrated legacy cached entry to wrapped format for key: %s", cacheKey)
 				}
 			} else {
 				log.Debugf("Cache: Failed to marshal migrated wrapper for key %s: %v", cacheKey, err3)
@@ -827,7 +827,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		// Try canonical format: array of CachedStreamRecord (used by PersistResults)
 		var canonical []appmodel.CachedStreamRecord
 		if err3 := json.Unmarshal(data, &canonical); err3 == nil && len(canonical) > 0 {
-			log.Infof("Retrieved %d cached stream records (canonical format) for key: %s", len(canonical), cacheKey)
+			log.Debugf("Retrieved %d cached stream records (canonical format) for key: %s", len(canonical), cacheKey)
 
 			// Convert canonical format to streamRecord format
 			var converted []*streamRecord
@@ -851,7 +851,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 				converted = append(converted, record)
 			}
 
-			log.Infof("Converted %d canonical records to streamRecord format for key: %s", len(converted), cacheKey)
+			log.Debugf("Converted %d canonical records to streamRecord format for key: %s", len(converted), cacheKey)
 			return converted
 		}
 
@@ -862,11 +862,11 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	// Check if cache is still valid (expire after 6 hours for userData routes to allow recovery from failures)
 	cacheAge := time.Now().Unix() - cached.Timestamp
 	if cacheAge > 6*60*60 { // 6 hours
-		log.Infof("Cache: Cached results expired (%d hours old), will fetch fresh results (key: %s)", cacheAge/3600, cacheKey)
+		log.Debugf("Cache: Cached results expired (%d hours old), will fetch fresh results (key: %s)", cacheAge/3600, cacheKey)
 		return nil
 	}
 
-	log.Infof("Retrieved %d cached stream records for key: %s (cached %d hours ago)", len(cached.Records), cacheKey, cacheAge/3600)
+	log.Debugf("Retrieved %d cached stream records for key: %s (cached %d hours ago)", len(cached.Records), cacheKey, cacheAge/3600)
 	return cached.Records
 }
 
@@ -875,7 +875,7 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 	// First try the standard cache key
 	records := add.getCachedStreamRecords(cacheKey)
 	if len(records) > 0 {
-		log.Infof("Cache: Found %d records using standard cache key: %s", len(records), cacheKey)
+		log.Debugf("Cache: Found %d records using standard cache key: %s", len(records), cacheKey)
 		return records
 	}
 
@@ -908,7 +908,7 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 					for _, episodeCacheKey := range candidates {
 						episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
 						if len(episodeRecords) > 0 {
-							log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
+							log.Debugf("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
 							return episodeRecords
 						}
 						log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
@@ -929,13 +929,13 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	// Don't cache empty or very small result sets to avoid caching failures
 	if len(records) == 0 {
-		log.Infof("Cache: Skipping cache for empty results (key: %s)", cacheKey)
+		log.Debugf("Cache: Skipping cache for empty results (key: %s)", cacheKey)
 		return
 	}
 
 	// Don't cache very small result sets that might indicate partial failures
 	if len(records) < 3 {
-		log.Infof("Cache: Skipping cache for small result set (%d results) - might indicate indexer issues (key: %s)", len(records), cacheKey)
+		log.Debugf("Cache: Skipping cache for small result set (%d results) - might indicate indexer issues (key: %s)", len(records), cacheKey)
 		return
 	}
 
@@ -964,7 +964,7 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	if err != nil {
 		log.Errorf("Failed to cache stream records: %v", err)
 	} else {
-		log.Infof("Cached %d stream records for key: %s", len(records), cacheKey)
+		log.Debugf("Cached %d stream records for key: %s", len(records), cacheKey)
 	}
 
 	// If this is a series search, also enqueue a full cache request that runs the
@@ -986,7 +986,7 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 }
 
 func New(opts ...Option) *Addon {
-	log.Infof("Addon: Initializing StreamX addon")
+	log.Debugf("Addon: Initializing StreamX addon")
 
 	// Initialize SQLite database (fallback to original caching if it fails)
 	db, err := database.New("/cache/streamx.db")
@@ -1011,7 +1011,7 @@ func New(opts ...Option) *Addon {
 		cacheOptimizationService: services.NewCacheOptimizationService(db),   // Cache optimization service
 	}
 
-	log.Infof("Addon: Applying %d configuration options", len(opts))
+	log.Debugf("Addon: Applying %d configuration options", len(opts))
 	for _, opt := range opts {
 		opt(addon)
 	}
@@ -1028,12 +1028,19 @@ func New(opts ...Option) *Addon {
 		addon.cacheRequestService.SetProwlarrClient(addon.prowlarrClient)
 	}
 
-	// Apply pruneTopN from YAML defaultUserData into CacheService
+	// Apply pruneTopN and minSeeders from YAML defaultUserData into CacheService
 	if addon.defaultUserData != nil && addon.cacheService != nil {
 		if v := addon.defaultUserData.GetPruneTopN(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				addon.cacheService.SetDefaultPruneTopN(n)
-				log.Infof("CacheService: Set default pruneTopN=%d from YAML", n)
+				log.Debugf("CacheService: Set default pruneTopN=%d from YAML", n)
+			}
+		}
+		if v := addon.defaultUserData.GetMinSeeders(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				// allow zero to mean no minimum; SetDefaultMinSeeders will sanitize negative
+				addon.cacheService.SetDefaultMinSeeders(n)
+				log.Debugf("CacheService: Set default minSeeders=%d from YAML", n)
 			}
 		}
 	}
@@ -1052,7 +1059,7 @@ func New(opts ...Option) *Addon {
 	// Prowlarr client may be configured via environment variables or YAML/UI later.
 	// Do not log a warning here to avoid premature/contradictory messages during startup.
 	if addon.prowlarrClient != nil {
-		log.Infof("Addon: Prowlarr client initialized successfully (env)")
+		log.Debugf("Addon: Prowlarr client initialized successfully (env)")
 	}
 
 	// NOTE: Do not start background services here. They must be started by
@@ -1063,7 +1070,7 @@ func New(opts ...Option) *Addon {
 	// behavior. The caller (main.go) should call add.StartBackgroundServices()
 	// after applyYAMLConfiguration(yamlCfg, add).
 
-	log.Infof("Addon: StreamX addon initialization completed")
+	log.Debugf("Addon: StreamX addon initialization completed")
 	return addon
 }
 
@@ -1180,7 +1187,7 @@ func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cache refresh: Cleared %v caches via API request", refreshed)
+	log.Debugf("Cache refresh: Cleared %v caches via API request", refreshed)
 
 	return c.JSON(fiber.Map{
 		"message":   "Cache refreshed successfully",
@@ -1373,13 +1380,13 @@ func (add *Addon) HandleManualWarm(c *fiber.Ctx) error {
 			log.Warnf("Manual cache warm: failed to fetch indexers: %v", err)
 		} else {
 			add.GetCacheService().CacheIndexers(idxs)
-			log.Infof("Manual cache warm: cached %d indexers", len(idxs))
+			log.Debugf("Manual cache warm: cached %d indexers", len(idxs))
 		}
 		if tags, err := client.GetAllTags(); err != nil {
 			log.Warnf("Manual cache warm: failed to fetch tags: %v", err)
 		} else {
 			add.GetCacheService().CacheTags(tags)
-			log.Infof("Manual cache warm: cached %d tags", len(tags))
+			log.Debugf("Manual cache warm: cached %d tags", len(tags))
 		}
 
 		// Trigger cache optimization after manual warm if available
@@ -1409,21 +1416,118 @@ func (add *Addon) HandleManualEpisodeWarm(c *fiber.Ctx) error {
 	go func() {
 		defer func() { _ = recover() }()
 
-		// Ensure indexers/tags are warmed one-shot
+		// Ensure indexers/tags are warmed one-shot (start background warm)
 		client := add.GetProwlarrClient()
-		if client != nil && add.GetCacheService() != nil {
-			log.Info("Manual episode warm: performing one-shot Prowlarr cache warm")
-			add.GetCacheService().WarmProwlarrCache(client)
+		cs := add.GetCacheService()
+		if client != nil && cs != nil {
+			log.Info("Manual episode warm: starting background Prowlarr cache warm (manual)")
+			// Start background warm; WarmProwlarrCache blocks (runs ticker loop),
+			// so run it in a goroutine and poll the cache for indexers below.
+			go cs.WarmProwlarrCache(client)
+
+			// Poll for cached indexers and when available trigger episode discovery
+			go func() {
+				log.Info("Manual episode warm: waiting for cached indexers before episode discovery (manual)")
+				for i := 0; i < 150; i++ {
+					idxs := cs.GetCachedIndexers()
+					if len(idxs) > 0 {
+						log.Debugf("Manual episode warm: found %d cached indexers (manual), starting episode discovery", len(idxs))
+						go cs.WarmEpisodeDiscoveryCache()
+
+						// Start proactive episode discovery service (periodic) as user requested manual start
+						if add.episodeDiscoveryService != nil {
+							go add.episodeDiscoveryService.StartProactiveDiscovery(add.GetTraktService())
+							log.Info("Manual episode warm: started proactive episode discovery service (manual)")
+						}
+
+						// Start conversion worker if not already running
+						if add.conversionWorker == nil && add.episodeDiscoveryService != nil && add.database != nil {
+							add.conversionWorker = services.NewConversionWorker(add.database, add.episodeDiscoveryService, 2, 5*time.Second)
+							add.conversionWorker.Start()
+							log.Info("Manual episode warm: started conversion worker (manual)")
+						}
+
+						// Ensure Trakt nightly scheduler is running if Trakt available
+						if add.traktService != nil {
+							go add.traktService.StartNightlyPreCaching()
+							log.Info("Manual episode warm: ensured Trakt nightly pre-caching scheduler is running (manual)")
+						}
+
+						return
+					}
+					time.Sleep(200 * time.Millisecond)
+				}
+				log.Warn("Manual episode warm: indexers not available after wait (manual), skipping episode discovery")
+			}()
 		}
 
-		// Warm Trakt cache
-		if add.GetTraktService() != nil {
-			log.Info("Manual episode warm: warming Trakt cache")
-			add.GetTraktService().WarmTraktCache()
+		// Warm Trakt cache and trigger full episode discovery pre-cache
+		// Use CacheService's dedicated warm method so episode discovery runs
+		// within CacheService context (avoids duplicated logic and ensures
+		// indexers/tags are used from the same warmed cache).
+		// Trakt warming is run if Trakt service is available.
+		cs = add.GetCacheService()
+		if cs == nil {
+			log.Warn("Manual episode warm: CacheService not initialized - skipping episode warm")
+		} else {
+			client := add.GetProwlarrClient()
+			if client == nil {
+				log.Warn("Manual episode warm: no Prowlarr client configured")
+			} else {
+				// Start background warming of Prowlarr indexers/tags.
+				// Use WarmCache which launches WarmProwlarrCache in a goroutine.
+				go cs.WarmCache(client)
+				// Additionally, start proactive episode discovery and conversion
+				// worker on-demand since the user explicitly requested a manual warm.
+				if add.episodeDiscoveryService != nil {
+					go add.episodeDiscoveryService.StartProactiveDiscovery(add.GetTraktService())
+					log.Info("Manual episode warm: started proactive episode discovery service (manual)")
+				}
+				if add.conversionWorker == nil && add.episodeDiscoveryService != nil && add.database != nil {
+					// Start conversion worker with modest concurrency for manual runs
+					add.conversionWorker = services.NewConversionWorker(add.database, add.episodeDiscoveryService, 2, 5*time.Second)
+					add.conversionWorker.Start()
+					log.Info("Manual episode warm: started conversion worker (manual)")
+				}
+				// Ensure nightly Trakt scheduler is running so Trakt-driven pre-cache
+				// also happens in the background if Trakt is configured.
+				if add.traktService != nil {
+					go add.traktService.StartNightlyPreCaching()
+					log.Info("Manual episode warm: ensured Trakt nightly pre-caching scheduler is running (manual)")
+				}
+				// Wait for indexers to appear in cache, then trigger episode discovery.
+				go func() {
+					log.Info("Manual episode warm: waiting for cached indexers before episode discovery")
+					// Poll for cached indexers for up to ~30s
+					for i := 0; i < 150; i++ {
+						idxs := cs.GetCachedIndexers()
+						if len(idxs) > 0 {
+							log.Debugf("Manual episode warm: found %d cached indexers, starting episode discovery", len(idxs))
+							go cs.WarmEpisodeDiscoveryCache()
+							return
+						}
+						time.Sleep(200 * time.Millisecond)
+					}
+					log.Warn("Manual episode warm: indexers not available after wait, skipping episode discovery")
+				}()
+			}
 		}
-
-		// Now run the full nightly pre-caching pipeline
-		add.traktService.RunNightlyPreCaching()
+		// Warm Trakt cache and run full nightly pre-cache in background so UI triggers
+		// the same work as the manual /cache/precache endpoint.
+		ts := add.GetTraktService()
+		if ts == nil {
+			log.Warn("Manual episode warm: Trakt service not initialized - skipping Trakt warm/precache")
+		} else {
+			log.Debugf("Manual episode warm: Trakt service present - configured=%v", ts.IsConfigured())
+			go func() {
+				// Warm Trakt cache (lightweight)
+				ts.WarmTraktCache()
+				// If configured, run full nightly pre-caching (movies + shows)
+				if ts.IsConfigured() {
+					ts.RunNightlyPreCaching()
+				}
+			}()
+		}
 		log.Info("Manual episode warm: completed")
 	}()
 
@@ -1464,9 +1568,9 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 	go func() {
 		defer func() { _ = recover() }()
 		topN := add.cacheService.GetDefaultPruneTopN()
-		log.Infof("Admin: Starting full prune with topN=%d (background)", topN)
+		log.Debugf("Admin: Starting full prune with topN=%d (background)", topN)
 		add.cacheService.OptimizeTorrentCache(topN)
-		log.Infof("Admin: Full prune completed (background)")
+		log.Debugf("Admin: Full prune completed (background)")
 	}()
 
 	return c.Status(202).JSON(fiber.Map{"status": "accepted", "message": "Full prune started"})
@@ -1578,7 +1682,7 @@ func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
 		if err := cfgfile.SaveConfig(path, cfg); err != nil {
 			log.Warnf("Failed to persist downloads config to YAML: %v", err)
 		} else {
-			log.Infof("Persisted downloads config to %s", path)
+			log.Debugf("Persisted downloads config to %s", path)
 		}
 	}
 
@@ -1605,20 +1709,25 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		contentID = contentIDRaw // Fallback to original if decode fails
 	}
 
-	log.Infof("Request: Stream request for %s ID: %s (decoded from: %s) (userData: %t)", contentType, contentID, contentIDRaw, userDataRaw != "")
+	log.Debugf("Request: Stream request for %s ID: %s (decoded from: %s) (userData: %t)", contentType, contentID, contentIDRaw, userDataRaw != "")
 
 	var userData *UserData
 
 	if userDataRaw == "" {
-		// Base route - use environment configuration if available
+		// Base route - use environment/YAML configuration if available
 		if add.prowlarrClient != nil {
-			log.Infof("Config: Using environment configuration with optimized default settings")
-			userData = NewUserDataWithDefaults()
-			// Use environment tags if available
+			log.Debugf("Config: Using environment/YAML configuration with optimized default settings")
+			// Prefer YAML-provided defaults when present so runtime changes propagate immediately
+			if add.defaultUserData != nil {
+				userData = add.defaultUserData
+			} else {
+				userData = NewUserDataWithDefaults()
+			}
+			// Use environment tags if available (override YAML if env present)
 			if add.prowlarrTags != "" {
 				userConfig := userData.GetUserConfig()
 				userConfig.ProwlarrTags = add.prowlarrTags
-				log.Infof("Config: Using environment tags: %s", add.prowlarrTags)
+				log.Debugf("Config: Using environment tags: %s", add.prowlarrTags)
 			}
 		} else {
 			log.Warnf("Config: No environment configuration available, requiring UI setup")
@@ -1628,7 +1737,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	} else {
 		// userData route - parse userData
-		log.Infof("Config: Parsing user-provided configuration data")
+		log.Debugf("Config: Parsing user-provided configuration data")
 		userData, err = parseUserData(add, c)
 		if err != nil {
 			log.Errorf("Config: Failed to parse user data: %v", err)
@@ -1636,7 +1745,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				"error": "Invalid configuration data.",
 			})
 		}
-		log.Infof("Config: User configuration loaded successfully")
+		log.Debugf("Config: User configuration loaded successfully")
 	}
 
 	// Get user-configured timeout
@@ -1649,7 +1758,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	cacheKey := add.cacheService.GetCacheKey(contentType, contentID, userData)
 
 	// Check cache first for unfiltered results (including episode-specific cache for series)
-	log.Infof("Pipeline: Checking cache for unfiltered results with key: %s", cacheKey)
+	log.Debugf("Pipeline: Checking cache for unfiltered results with key: %s", cacheKey)
 	unfilteredRecords := add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, cacheKey)
 
 	// If no results found with specific cache key, try multiple fallback strategies
@@ -1674,13 +1783,13 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 	var records []*streamRecord
 	if len(unfilteredRecords) > 0 {
-		log.Infof("Pipeline: Found %d cached unfiltered results, using cached data", len(unfilteredRecords))
+		log.Debugf("Pipeline: Found %d cached unfiltered results, using cached data", len(unfilteredRecords))
 		records = unfilteredRecords
 	} else {
-		log.Infof("Pipeline: No cached results found, running torrent service pipeline")
+		log.Debugf("Pipeline: No cached results found, running torrent service pipeline")
 
 		// Use torrent service to execute the search pipeline
-		log.Infof("Pipeline: Starting torrent service pipeline execution with %ds timeout", timeoutSeconds)
+		log.Debugf("Pipeline: Starting torrent service pipeline execution with %ds timeout", timeoutSeconds)
 
 		// Execute the pipeline using torrent service methods
 		sourceFunc := add.torrentService.SourceFromContextWithUserData(c, userData, add.prowlarrClient, add.prowlarrURL, add.prowlarrAPIKey, add.prowlarrTags, contentID)
@@ -1778,7 +1887,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else if len(unfilteredRecords) < 10 {
 			log.Warnf("Pipeline: Only %d results collected - consider checking indexer performance", len(unfilteredRecords))
 		} else {
-			log.Infof("Pipeline: Pipeline execution completed - collected %d records", len(unfilteredRecords))
+			log.Debugf("Pipeline: Pipeline execution completed - collected %d records", len(unfilteredRecords))
 		}
 
 		// Cache the unfiltered results
@@ -1788,7 +1897,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 
 	// Now apply filtering to the records using centralized FilteringService
-	log.Infof("Pipeline: Applying filtering to %d unfiltered records", len(records))
+	log.Debugf("Pipeline: Applying filtering to %d unfiltered records", len(records))
 	filteredRecords := make([]*streamRecord, 0, len(records))
 	fs := services.NewFilteringService()
 	excludeFilter := fs.CreateExcludeFilter(userData)
@@ -1810,7 +1919,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 
-	log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
+	log.Debugf("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
 
 	// If no records passed filters, fall back to best unfiltered results using the centralized service
 	if len(filteredRecords) == 0 && len(records) > 0 {

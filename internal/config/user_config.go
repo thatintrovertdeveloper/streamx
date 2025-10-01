@@ -42,13 +42,13 @@ func DefaultUserConfig() *UserConfig {
 		MaxResolution:     2160, // 4K maximum
 		MinSizeGB:         0.5,  // 0.5GB minimum to avoid low quality
 		MaxSizeGB:         25.0, // 25GB maximum to avoid oversized files
-		MinSeeders:        10,   // 10 seeders minimum for reliability
+		MinSeeders:        5,    // 5 seeders minimum (default)
 		ExcludedQualities: []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr"},
 		SearchTimeout:     60,        // 60 seconds for good balance
 		SortMethod:        "quality", // Quality score method
 		PruneTopN:         5,         // Keep top 5 torrents per cache entry
 		MinScore:          30.0,      // Minimum quality score
-		CacheMinSeeders:   10,        // Minimum seeders for cache optimization
+		CacheMinSeeders:   5,         // Minimum seeders for cache optimization
 	}
 }
 

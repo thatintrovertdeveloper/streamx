@@ -770,6 +770,27 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 			}
 		}
 
+		// Also support cache-specific min seeders under `cache.cacheMinSeeders`
+		if cacheSection, ok := yamlCfg["cache"].(map[string]interface{}); ok {
+			if cms, ok := cacheSection["cacheMinSeeders"].(string); ok && cms != "" {
+				if n, err := strconv.Atoi(cms); err == nil && add.GetCacheService() != nil {
+					add.GetCacheService().SetDefaultMinSeeders(n)
+					log.Infof("Applied cacheMinSeeders=%d from YAML to CacheService", n)
+				}
+			} else if cmsf, ok := cacheSection["cacheMinSeeders"].(float64); ok {
+				// YAML numeric values may be decoded as float64
+				if add.GetCacheService() != nil {
+					add.GetCacheService().SetDefaultMinSeeders(int(cmsf))
+					log.Infof("Applied cacheMinSeeders=%d from YAML to CacheService", int(cmsf))
+				}
+			} else if cmsi, ok := cacheSection["cacheMinSeeders"].(int); ok {
+				if add.GetCacheService() != nil {
+					add.GetCacheService().SetDefaultMinSeeders(cmsi)
+					log.Infof("Applied cacheMinSeeders=%d from YAML to CacheService", cmsi)
+				}
+			}
+		}
+
 		// If forcedDiscoverySeasons provided in YAML, apply to episode discovery service
 		if v, ok := search["forcedDiscoverySeasons"].(string); ok && v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
@@ -1460,6 +1481,21 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// API Routes - Cache Management
 	app.Get("/api/cache/stats", cacheUIHandler.HandleGetCacheStats)
 	app.Get("/api/cache/content", cacheUIHandler.HandleGetCachedContent)
+	// Title parsing helper
+	app.Post("/api/cache/parse-title", cacheUIHandler.HandleParseTitle)
+	app.Get("/api/cache/parse-title", cacheUIHandler.HandleParseTitle)
+	// Convert all ambiguous series rows into per-episode rows
+	app.Post("/api/cache/convert-ambiguous-all", cacheUIHandler.HandleConvertAllAmbiguous)
+	// Support GET for convenience (same behavior as POST)
+	app.Get("/api/cache/convert-ambiguous-all", cacheUIHandler.HandleConvertAllAmbiguous)
+	// Status for background conversion job
+	app.Get("/api/cache/convert-status", cacheUIHandler.HandleConvertStatus)
+	app.Post("/api/cache/optimize", cacheUIHandler.HandleOptimizeCache)
+	// Support GET so clients can call either POST or GET to start optimization
+	app.Get("/api/cache/optimize", cacheUIHandler.HandleOptimizeCache)
+	app.Get("/api/cache/optimize-status", cacheUIHandler.HandleOptimizeStatus)
+	app.Post("/api/cache/full-maintenance", cacheUIHandler.HandleFullMaintenance)
+	app.Get("/api/cache/full-maintenance", cacheUIHandler.HandleFullMaintenance)
 	app.Get("/api/events", cacheUIHandler.HandleEvents)
 	app.Get("/api/cache/content/:cacheKey", cacheUIHandler.HandleGetCachedContentDetail)
 	app.Get("/api/cache/series/:groupKey", cacheUIHandler.HandleGetSeriesDetails)

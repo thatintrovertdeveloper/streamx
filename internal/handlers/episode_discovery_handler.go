@@ -210,7 +210,7 @@ func (h *EpisodeDiscoveryHandler) HandleGetCoverageRecommendations(c *fiber.Ctx)
 		})
 	}
 
-	log.Infof("EpisodeDiscovery: Coverage recommendations request for %s S%d", seriesID, season)
+	log.Debugf("EpisodeDiscovery: Coverage recommendations request for %s S%d", seriesID, season)
 
 	// Get coverage recommendations
 	recommendations, err := h.coverageService.GetCoverageRecommendations(seriesID, season)
@@ -264,7 +264,7 @@ func (h *EpisodeDiscoveryHandler) HandleExportCoverageReport(c *fiber.Ctx) error
 		})
 	}
 
-	log.Infof("EpisodeDiscovery: Export coverage report request for %s (format: %s)", seriesID, format)
+	log.Debugf("EpisodeDiscovery: Export coverage report request for %s (format: %s)", seriesID, format)
 
 	// Export coverage report
 	data, err := h.coverageService.ExportCoverageReport(seriesID, format)
@@ -306,7 +306,7 @@ func (h *EpisodeDiscoveryHandler) HandleGetSeriesWithDiscovery(c *fiber.Ctx) err
 		})
 	}
 
-	log.Infof("EpisodeDiscovery: Series with discovery request for %s S%d", seriesID, season)
+	log.Debugf("EpisodeDiscovery: Series with discovery request for %s S%d", seriesID, season)
 
 	// Get series with episode discovery
 	result, err := h.seriesService.GetSeriesWithEpisodeDiscovery(seriesID, season)

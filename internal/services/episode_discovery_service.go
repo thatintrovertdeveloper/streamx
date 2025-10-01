@@ -30,6 +30,9 @@ type EpisodeDiscoveryService struct {
 	seriesNameCache     map[string]*cachedSeriesName
 	seriesNameCacheLock sync.RWMutex
 	seriesNameCacheTTL  time.Duration
+	// allow disabling forced discovery when called from maintenance APIs
+	disableForcedDiscovery   bool
+	disableForcedDiscoveryMu sync.RWMutex
 }
 
 type cachedSeriesName struct {
@@ -269,13 +272,26 @@ func (s *EpisodeDiscoveryService) extractEpisodesFromResults(seriesID string, se
 			if episodeNum > 0 {
 				quality := NormalizeQuality(s.extractQuality(result.Title))
 
+				// Try to resolve indexer name from cached indexers if available
+				indexerName := "unknown"
+				if result.IndexerId > 0 {
+					if idxs, err := s.getCachedIndexers(); err == nil {
+						for _, idx := range idxs {
+							if idx != nil && idx.ID == result.IndexerId {
+								indexerName = idx.Name
+								break
+							}
+						}
+					}
+				}
+
 				episodeDiscovery := database.EpisodeDiscovery{
 					SeriesID:      seriesID,
 					SeasonNumber:  season,
 					EpisodeNumber: episodeNum,
 					TorrentTitle:  result.Title,
 					Quality:       quality,
-					IndexerName:   "unknown",
+					IndexerName:   indexerName,
 					DiscoveredAt:  time.Now(),
 				}
 
@@ -830,6 +846,15 @@ func (s *EpisodeDiscoveryService) getCommonSeriesName(imdbID string) string {
 	return "" // Return empty if not found
 }
 
+// SetDisableForcedDiscovery sets the flag that disables forced discovery
+// during ConvertAmbiguousCacheEntries. When true, the service will skip
+// calls to DiscoverEpisodesForce and season-wide forced discovery.
+func (s *EpisodeDiscoveryService) SetDisableForcedDiscovery(disable bool) {
+	s.disableForcedDiscoveryMu.Lock()
+	defer s.disableForcedDiscoveryMu.Unlock()
+	s.disableForcedDiscovery = disable
+}
+
 // convertEpisodesToTorrentCache converts discovered episodes to torrent cache entries (only if Prowlarr has real results)
 func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string, season int) error {
 	log.Debugf("EpisodeDiscovery: Converting discovered episodes to real torrent cache for %s S%d", seriesID, season)
@@ -840,9 +865,9 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 		return fmt.Errorf("failed to get discovered episodes: %w", err)
 	}
 
-	log.Infof("EpisodeDiscovery: Found %d discovered episodes in database for %s S%d", len(episodes), seriesID, season)
+	log.Debugf("EpisodeDiscovery: Found %d discovered episodes in database for %s S%d", len(episodes), seriesID, season)
 	for _, ep := range episodes {
-		log.Infof("EpisodeDiscovery: DB episode - S%dE%d: %s (indexer: %s)", ep.SeasonNumber, ep.EpisodeNumber, ep.TorrentTitle, ep.IndexerName)
+		log.Debugf("EpisodeDiscovery: DB episode - S%dE%d: %s (indexer: %s)", ep.SeasonNumber, ep.EpisodeNumber, ep.TorrentTitle, ep.IndexerName)
 	}
 
 	if len(episodes) == 0 {
@@ -868,20 +893,20 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 		defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
 		f := fs.CreateExcludeFilter(defaultUserData)
 
-		log.Infof("EpisodeDiscovery: Processing %d torrents for episode %d before filtering", len(recs), ep)
+		log.Debugf("EpisodeDiscovery: Processing %d torrents for episode %d before filtering", len(recs), ep)
 		kept := make([]appmodel.CachedStreamRecord, 0, len(recs))
 		for _, rec := range recs {
 			// adapt to cacheRecordAdapter which exists in this package
 			adapter := &cacheRecordAdapter{&rec}
 			if f(adapter) {
 				// excluded by filter
-				log.Infof("EpisodeDiscovery: Filtered out torrent: %s (seeders: %d)", rec.Torrent.Title, rec.Torrent.Seeders)
+				log.Debugf("EpisodeDiscovery: Filtered out torrent: %s (seeders: %d)", rec.Torrent.Title, rec.Torrent.Seeders)
 				continue
 			}
 			// minSeeders filtering is now handled by the user config filter above
 			kept = append(kept, rec)
 		}
-		log.Infof("EpisodeDiscovery: Kept %d torrents for episode %d after filtering", len(kept), ep)
+		log.Debugf("EpisodeDiscovery: Kept %d torrents for episode %d after filtering", len(kept), ep)
 
 		if len(kept) == 0 {
 			continue
@@ -926,7 +951,7 @@ func (s *EpisodeDiscoveryService) createTorrentCacheEntry(seriesID string, seaso
 		return nil
 	}
 
-	log.Infof("EpisodeDiscovery: Found %d real Prowlarr torrents for %s S%dE%d", len(records), seriesID, season, episode)
+	log.Debugf("EpisodeDiscovery: Found %d real Prowlarr torrents for %s S%dE%d", len(records), seriesID, season, episode)
 
 	// Serialize
 	torrentData, err := json.Marshal(records)
@@ -989,7 +1014,7 @@ func (s *EpisodeDiscoveryService) buildEpisodeRecordsFromProwlarr(seriesID strin
 			continue
 		}
 
-		log.Infof("EpisodeDiscovery: Found %d torrents on %s for %s S%dE%d", len(torrents), idx.Name, seriesID, season, episode)
+		log.Debugf("EpisodeDiscovery: Found %d torrents on %s for %s S%dE%d", len(torrents), idx.Name, seriesID, season, episode)
 
 		for _, t := range torrents {
 			ti := titleparser.Parse(t.Title)
@@ -1012,7 +1037,7 @@ func (s *EpisodeDiscoveryService) buildEpisodeRecordsFromProwlarr(seriesID strin
 	}
 
 	if totalTorrents > 0 {
-		log.Infof("EpisodeDiscovery: Total %d torrents found from %d indexers for %s S%dE%d, %d matched",
+		log.Debugf("EpisodeDiscovery: Total %d torrents found from %d indexers for %s S%dE%d, %d matched",
 			totalTorrents, len(indexers), seriesID, season, episode, len(out))
 		if len(out) == 0 {
 			log.Warnf("EpisodeDiscovery: Found %d torrents but none matched the specific episode S%dE%d for %s",
@@ -1047,7 +1072,7 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 		return results, nil
 	}
 
-	log.Infof("EpisodeDiscovery: Found %d total torrents for %s Season %d", len(torrents), title, season)
+	log.Debugf("EpisodeDiscovery: Found %d total torrents for %s Season %d", len(torrents), title, season)
 	episodeCounts := make(map[int]int)
 
 	for _, t := range torrents {
@@ -1070,7 +1095,7 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 			if indexer != nil {
 				indexerName = indexer.Name
 			}
-			log.Infof("EpisodeDiscovery: Processing torrent from %s: %s (seeders: %d)", indexerName, t.Title, t.Seeders)
+			log.Debugf("EpisodeDiscovery: Processing torrent from %s: %s (seeders: %d)", indexerName, t.Title, t.Seeders)
 
 			results[ep] = append(results[ep], appmodel.CachedStreamRecord{
 				ContentType: "series",
@@ -1087,7 +1112,7 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 	}
 
 	for ep, count := range episodeCounts {
-		log.Infof("EpisodeDiscovery: Bucketed %d torrents for episode %d", count, ep)
+		log.Debugf("EpisodeDiscovery: Bucketed %d torrents for episode %d", count, ep)
 	}
 
 	return results, nil
@@ -1125,7 +1150,7 @@ func (s *EpisodeDiscoveryService) ConvertExistingDiscoveredEpisodes() error {
 		}{seriesID, season})
 	}
 
-	log.Infof("EpisodeDiscovery: Found %d series/season combinations to convert", len(seriesSeasons))
+	log.Debugf("EpisodeDiscovery: Found %d series/season combinations to convert", len(seriesSeasons))
 
 	// Convert each series/season combination (only if Prowlarr has real results)
 	for _, ss := range seriesSeasons {
@@ -1279,12 +1304,20 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 
 		// After persisting buckets, run a forced discovery refresh for each season
 		// we created so episode_coverage and any missing episode caches are filled.
-		for sn := range seasonAdded {
-			if _, err := s.DiscoverEpisodesForce(seriesID, sn); err != nil {
-				log.Warnf("ConvertAmbiguousCacheEntries: failed to refresh discovery for %s S%d: %v", seriesID, sn, err)
-			} else {
-				log.Debugf("ConvertAmbiguousCacheEntries: refreshed discovery for %s S%d", seriesID, sn)
+		// This can be disabled during bulk maintenance runs via disableForcedDiscovery.
+		s.disableForcedDiscoveryMu.RLock()
+		disabled := s.disableForcedDiscovery
+		s.disableForcedDiscoveryMu.RUnlock()
+		if !disabled {
+			for sn := range seasonAdded {
+				if _, err := s.DiscoverEpisodesForce(seriesID, sn); err != nil {
+					log.Warnf("ConvertAmbiguousCacheEntries: failed to refresh discovery for %s S%d: %v", seriesID, sn, err)
+				} else {
+					log.Debugf("ConvertAmbiguousCacheEntries: refreshed discovery for %s S%d", seriesID, sn)
+				}
 			}
+		} else {
+			log.Debugf("ConvertAmbiguousCacheEntries: forced discovery disabled for bulk run, skipping DiscoverEpisodesForce for %s", seriesID)
 		}
 
 		// If we didn't parse any episodes from the ambiguous row, attempt a
@@ -1296,11 +1329,19 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 			if trySeasons <= 0 {
 				trySeasons = 3
 			}
-			log.Debugf("ConvertAmbiguousCacheEntries: no parsed buckets for %s, attempting forced discovery for first %d seasons", seriesID, trySeasons)
-			for sSeason := 1; sSeason <= trySeasons; sSeason++ {
-				// Run season-wide conversion only (avoid per-episode SxxEyy searches)
-				if err := s.convertEpisodesToTorrentCache(seriesID, sSeason); err != nil {
-					log.Debugf("ConvertAmbiguousCacheEntries: convertEpisodesToTorrentCache failed for %s S%d: %v", seriesID, sSeason, err)
+			// Attempt forced discovery only when not disabled for maintenance
+			s.disableForcedDiscoveryMu.RLock()
+			disabled := s.disableForcedDiscovery
+			s.disableForcedDiscoveryMu.RUnlock()
+			if disabled {
+				log.Debugf("ConvertAmbiguousCacheEntries: forced discovery disabled for bulk run, skipping season-wide discovery for %s", seriesID)
+			} else {
+				log.Debugf("ConvertAmbiguousCacheEntries: no parsed buckets for %s, attempting forced discovery for first %d seasons", seriesID, trySeasons)
+				for sSeason := 1; sSeason <= trySeasons; sSeason++ {
+					// Run season-wide conversion only (avoid per-episode SxxEyy searches)
+					if err := s.convertEpisodesToTorrentCache(seriesID, sSeason); err != nil {
+						log.Debugf("ConvertAmbiguousCacheEntries: convertEpisodesToTorrentCache failed for %s S%d: %v", seriesID, sSeason, err)
+					}
 				}
 			}
 
@@ -1319,7 +1360,7 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 				if err := s.database.ClearTorrentCache(cacheKey); err != nil {
 					log.Warnf("ConvertAmbiguousCacheEntries: failed to delete ambiguous row %s after forced discovery: %v", cacheKey, err)
 				} else {
-					log.Infof("ConvertAmbiguousCacheEntries: removed ambiguous row %s after forced discovery (created %d episode rows)", cacheKey, episodeRows)
+					log.Debugf("ConvertAmbiguousCacheEntries: removed ambiguous row %s after forced discovery (created %d episode rows)", cacheKey, episodeRows)
 					stats["original_rows_deleted"]++
 				}
 			}
@@ -1332,7 +1373,7 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 		if err := s.database.ClearTorrentCache(cacheKey); err != nil {
 			log.Warnf("ConvertAmbiguousCacheEntries: failed to delete original ambiguous row %s: %v", cacheKey, err)
 		} else {
-			log.Infof("ConvertAmbiguousCacheEntries: removed ambiguous original row %s (moved %d buckets)", cacheKey, persistedAny)
+			log.Debugf("ConvertAmbiguousCacheEntries: removed ambiguous original row %s (moved %d buckets)", cacheKey, persistedAny)
 			stats["original_rows_deleted"]++
 		}
 	}
@@ -1358,7 +1399,7 @@ func parseSeasonEpisodeFromString(s string) (int, int) {
 // ForceRefreshTorrentCache refreshes torrent cache with real Prowlarr data for a specific series/season
 // Only creates cache entries if real Prowlarr results are found
 func (s *EpisodeDiscoveryService) ForceRefreshTorrentCache(seriesID string, season int) error {
-	log.Infof("EpisodeDiscovery: Force refreshing torrent cache for %s S%d with real Prowlarr data", seriesID, season)
+	log.Debugf("EpisodeDiscovery: Force refreshing torrent cache for %s S%d with real Prowlarr data", seriesID, season)
 
 	// Get discovered episodes from database
 	episodes, err := s.database.GetDiscoveredEpisodes(seriesID, season)
@@ -1371,7 +1412,7 @@ func (s *EpisodeDiscoveryService) ForceRefreshTorrentCache(seriesID string, seas
 		return nil
 	}
 
-	log.Infof("EpisodeDiscovery: Refreshing %d episodes for %s S%d", len(episodes), seriesID, season)
+	log.Debugf("EpisodeDiscovery: Refreshing %d episodes for %s S%d", len(episodes), seriesID, season)
 
 	// Force refresh each episode with real Prowlarr data
 	for _, episode := range episodes {
@@ -1381,7 +1422,7 @@ func (s *EpisodeDiscoveryService) ForceRefreshTorrentCache(seriesID string, seas
 		}
 	}
 
-	log.Infof("EpisodeDiscovery: Successfully refreshed torrent cache for %s S%d", seriesID, season)
+	log.Debugf("EpisodeDiscovery: Successfully refreshed torrent cache for %s S%d", seriesID, season)
 	return nil
 }
 
@@ -1403,7 +1444,7 @@ func (s *EpisodeDiscoveryService) forceRefreshEpisodeCache(seriesID string, seas
 		return nil
 	}
 
-	log.Infof("EpisodeDiscovery: Found %d real Prowlarr torrents for %s S%dE%d", len(records), seriesID, season, episode)
+	log.Debugf("EpisodeDiscovery: Found %d real Prowlarr torrents for %s S%dE%d", len(records), seriesID, season, episode)
 
 	// Serialize
 	torrentData, err := json.Marshal(records)
@@ -1422,7 +1463,7 @@ func (s *EpisodeDiscoveryService) forceRefreshEpisodeCache(seriesID string, seas
 		return fmt.Errorf("failed to store torrent cache: %w", err)
 	}
 
-	log.Infof("EpisodeDiscovery: Refreshed real torrent cache for %s S%dE%d with %d torrents", seriesID, season, episode, len(records))
+	log.Debugf("EpisodeDiscovery: Refreshed real torrent cache for %s S%dE%d with %d torrents", seriesID, season, episode, len(records))
 	return nil
 }
 

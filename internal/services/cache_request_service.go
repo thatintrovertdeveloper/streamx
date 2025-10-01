@@ -204,7 +204,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		cacheKey = fmt.Sprintf("movie:%s", imdbID)
 		// For movies, skip if already cached at movie-level key
 		if _, err := s.database.GetTorrentResults(cacheKey); err == nil {
-			log.Infof("Cache Request: Content already cached for %s (movie)", imdbID)
+			log.Debugf("Cache Request: Content already cached for %s (movie)", imdbID)
 			return 0, fmt.Errorf("content already cached")
 		}
 	} else {
@@ -227,7 +227,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 			if idxs, errIdx := s.prowlarr.GetAllIndexers(); errIdx == nil && len(idxs) > 0 {
 				s.cacheService.CacheIndexers(idxs)
 				cachedIndexers = s.cacheService.GetCachedIndexers()
-				log.Infof("Cache Request: Live fetched and cached %d indexers", len(cachedIndexers))
+				log.Debugf("Cache Request: Live fetched and cached %d indexers", len(cachedIndexers))
 			} else {
 				if errIdx != nil {
 					log.Warnf("Cache Request: live fetch of indexers failed: %v", errIdx)
@@ -341,7 +341,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 			kept = append(kept, r)
 		}
 		if removed > 0 {
-			log.Infof("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
+			log.Debugf("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
 		}
 		filtered = kept
 	}
@@ -363,7 +363,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 			complete = append(complete, r)
 		}
 		if removed > 0 {
-			log.Infof("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
+			log.Debugf("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
 		}
 		filtered = complete
 		if len(filtered) == 0 {
@@ -398,7 +398,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		if len(cfg) > 0 && s.database != nil {
 			if data, err := json.Marshal(cfg); err == nil {
 				if err := s.database.SetMetadata(pruneKey, "prune_cfg", data); err == nil {
-					log.Infof("CacheRequest: Stored per-entry prune config for %s: %v", cacheKey, cfg)
+					log.Debugf("CacheRequest: Stored per-entry prune config for %s: %v", cacheKey, cfg)
 				} else {
 					log.Warnf("CacheRequest: failed to persist prune config for %s: %v", cacheKey, err)
 				}
@@ -417,7 +417,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		}
 	}
 
-	log.Infof("Cache Request: Successfully cached %d torrents for %s (after filters)", len(filtered), title)
+	log.Debugf("Cache Request: Successfully cached %d torrents for %s (after filters)", len(filtered), title)
 	return len(filtered), nil
 }
 
@@ -508,7 +508,7 @@ func (s *CacheRequestService) GetCacheRequests() ([]*CacheRequestResult, error) 
 
 // CleanupOldRequests removes old cache requests
 func (s *CacheRequestService) CleanupOldRequests(retentionDays int) error {
-	log.Infof("Cache Request: Cleaning up requests older than %d days", retentionDays)
+	log.Debugf("Cache Request: Cleaning up requests older than %d days", retentionDays)
 
 	// This would require querying all cache_request entries and checking their dates
 	// For now, we'll implement a simple cleanup that removes entries older than retention days
