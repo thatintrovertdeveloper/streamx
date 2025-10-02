@@ -195,7 +195,7 @@ func main() {
 	add := initializeAddon()
 
 	// Initialize cache UI handler
-	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService())
+	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService(), add.GetTraktService())
 
 	// Startup banner
 	log.Infof("StreamX v%s starting", version)
@@ -642,6 +642,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 	log.Debugf("Applying YAML configuration (source=%s), keys: %v", origin, getMapKeys(yamlCfg))
 
 	// Apply Prowlarr configuration
+	prowlarrConfigured := false
 	if prowlarrValue, exists := yamlCfg["prowlarr"]; exists {
 		log.Debugf("Prowlarr section exists, type: %T, value: %+v", prowlarrValue, prowlarrValue)
 		if prowlarr, ok := prowlarrValue.(map[string]interface{}); ok {
@@ -656,6 +657,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 					// Propagate the new client to services that hold a reference
 					add.PropagateProwlarr()
 					log.Infof("Applied Prowlarr configuration from YAML")
+					prowlarrConfigured = true
 				}
 			}
 		} else {
@@ -663,6 +665,19 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		}
 	} else {
 		log.Debugf("No Prowlarr section found in YAML")
+	}
+
+	// Fallback to environment variables if not configured via YAML
+	if !prowlarrConfigured {
+		if prowlarrURL := os.Getenv("PROWLARR_URL"); prowlarrURL != "" {
+			if prowlarrAPIKey := os.Getenv("PROWLARR_API_KEY"); prowlarrAPIKey != "" {
+				prowlarrTags := os.Getenv("PROWLARR_TAGS")
+				add.SetProwlarr(prowlarrURL, prowlarrAPIKey, prowlarrTags)
+				// Propagate the new client to services that hold a reference
+				add.PropagateProwlarr()
+				log.Infof("Applied Prowlarr configuration from environment variables")
+			}
+		}
 	}
 
 	// Apply Trakt configuration
@@ -1473,6 +1488,22 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/api/cache/cleanup-duplicates", cacheUIHandler.HandleCleanupDuplicates)
 	app.Post("/api/cache/cleanup-ambiguous-series", cacheUIHandler.HandleCleanupAmbiguousSeriesEntries)
 	app.Post("/api/cache/fix-corrupted-imdb-ids", cacheUIHandler.HandleFixCorruptedIMDBIDs)
+	app.Post("/api/cache/force-precache-refresh", cacheUIHandler.HandleForcePrecacheRefresh)
+	app.Post("/api/cache/force-refresh-movies", cacheUIHandler.HandleForceRefreshMovies)
+	app.Post("/api/cache/force-refresh-shows", cacheUIHandler.HandleForceRefreshShows)
+
+	// Comprehensive precaching endpoints
+	app.Post("/api/cache/precache-popular-content", cacheUIHandler.HandlePreCachePopularContent)
+	app.Post("/api/cache/precache-popular-content-force", cacheUIHandler.HandlePreCachePopularContentForce)
+	app.Post("/api/cache/precache-genre-content", cacheUIHandler.HandlePreCacheGenreContent)
+
+	// Year-based precaching endpoints
+	app.Post("/api/cache/precache-year-content", cacheUIHandler.HandlePreCacheYearContent)
+	app.Post("/api/cache/precache-year-content-force", cacheUIHandler.HandlePreCacheYearContentForce)
+	app.Post("/api/cache/precache-recent-years", cacheUIHandler.HandlePreCacheRecentYears)
+	app.Post("/api/cache/precache-recent-years-force", cacheUIHandler.HandlePreCacheRecentYearsForce)
+	app.Post("/api/cache/precache-current-year", cacheUIHandler.HandlePreCacheCurrentYear)
+	app.Post("/api/cache/precache-current-year-force", cacheUIHandler.HandlePreCacheCurrentYearForce)
 
 	// Debug keys for a series/movie by IMDB id
 	app.Get("/api/cache/debug/keys/:imdbId", cacheUIHandler.HandleDebugKeys)

@@ -162,11 +162,19 @@ func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 		log.Warn("Addon: SetProwlarr called with empty url or apiKey; ignoring")
 		return
 	}
+
+	log.Infof("Addon: Creating Prowlarr client with URL: %s", url)
 	add.prowlarrClient = prowlarr.New(url, apiKey)
+
+	if add.prowlarrClient == nil {
+		log.Errorf("Addon: Failed to create Prowlarr client for URL: %s", url)
+		return
+	}
+
 	add.prowlarrURL = url
 	add.prowlarrAPIKey = apiKey
 	add.prowlarrTags = strings.TrimSpace(tags)
-	log.Infof("Addon: Prowlarr updated (tags=%s)", add.prowlarrTags)
+	log.Infof("Addon: Prowlarr updated successfully (tags=%s)", add.prowlarrTags)
 
 	// Propagate the new client to services that hold a reference
 	add.PropagateProwlarr()
@@ -176,27 +184,38 @@ func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 // hold a reference to it so they can start using the configured client.
 func (add *Addon) PropagateProwlarr() {
 	if add.prowlarrClient == nil {
+		log.Warn("Addon: PropagateProwlarr called but prowlarrClient is nil")
 		return
 	}
+
+	log.Infof("Addon: Propagating Prowlarr client to services")
+
 	// Propagate to services that use Prowlarr
 	if add.episodeDiscoveryService != nil {
 		add.episodeDiscoveryService.SetProwlarrClient(add.prowlarrClient)
+		log.Debug("Addon: Propagated Prowlarr client to episodeDiscoveryService")
 	}
 	if add.torrentService != nil {
 		add.torrentService.SetProwlarrClient(add.prowlarrClient)
+		log.Debug("Addon: Propagated Prowlarr client to torrentService")
 	}
 	if add.traktService != nil {
 		add.traktService.SetProwlarrClient(add.prowlarrClient)
+		log.Debug("Addon: Propagated Prowlarr client to traktService")
 	}
 	if add.cacheService != nil {
 		// Cache service warm routines accept a client param; keep for compatibility
+		log.Debug("Addon: Cache service does not need Prowlarr client propagation")
 	}
 	if add.cacheRequestService != nil {
 		add.cacheRequestService.SetProwlarrClient(add.prowlarrClient)
+		log.Debug("Addon: Propagated Prowlarr client to cacheRequestService")
 	}
 	for _, hook := range add.prowlarrPropagationHooks {
 		hook(add.prowlarrClient)
 	}
+
+	log.Infof("Addon: Prowlarr client propagation completed")
 }
 
 // SetTraktAPIKey updates Trakt client and associated cache
@@ -792,6 +811,13 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		if err2 := json.Unmarshal(data, &legacy); err2 == nil {
 			log.Infof("Retrieved %d cached stream records (legacy array format) for key: %s", len(legacy), cacheKey)
 
+			// Ensure all legacy records have the Prowlarr client set
+			for _, record := range legacy {
+				if record != nil && record.Prowlarr == nil {
+					record.Prowlarr = add.prowlarrClient
+				}
+			}
+
 			// Migrate legacy array format into new wrapper { records, timestamp }
 			wrapped := struct {
 				Records   []*streamRecord `json:"records"`
@@ -852,6 +878,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 					TitleInfo:      cr.TitleInfo,
 					Torrent:        cr.Torrent,
 					SearchBySeason: cr.SearchBySeason,
+					Prowlarr:       add.prowlarrClient, // Set the Prowlarr client for cached records
 				}
 				converted = append(converted, record)
 			}
@@ -869,6 +896,13 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	if cacheAge > 6*60*60 { // 6 hours
 		log.Infof("Cache: Cached results expired (%d hours old), will fetch fresh results (key: %s)", cacheAge/3600, cacheKey)
 		return nil
+	}
+
+	// Ensure all cached records have the Prowlarr client set
+	for _, record := range cached.Records {
+		if record != nil && record.Prowlarr == nil {
+			record.Prowlarr = add.prowlarrClient
+		}
 	}
 
 	log.Infof("Retrieved %d cached stream records for key: %s (cached %d hours ago)", len(cached.Records), cacheKey, cacheAge/3600)
@@ -1874,15 +1908,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			sanitizedFileName = strings.TrimSuffix(sanitizedFileName, ".torrent")
 		}
 
-		// Prefer authoritative metadata name when available to avoid parser-derived mislabels
-		var displayName string
-		if r.MetaInfo != nil && r.MetaInfo.Name != "" {
-			displayName = r.MetaInfo.Name
-		} else {
-			// Use enhanced stream name with quality indicators
-			displayName = utils.FormatEnhancedStreamName(r.TitleInfo, r.TitleInfo.Quality, r.TitleInfo.Resolution)
-		}
-
 		// Calculate quality score for this stream
 		var qualityScore float64
 		if contentType == "series" {
@@ -1937,8 +1962,35 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			}
 		}
 
-		// Use enhanced title formatting with more detailed information
-		enhancedTitle := utils.FormatDetailedStreamTitle(
+		// Create clean, simple name for Stremio display with StreamX branding, resolution, quality and seeders
+		var cleanName string
+		resolution := utils.FormatResolution(r.TitleInfo.Resolution)
+		quality := strings.ToUpper(r.TitleInfo.Quality)
+
+		// Build the second line with resolution, quality and seeders
+		var secondLineParts []string
+		if resolution != "" {
+			secondLineParts = append(secondLineParts, resolution)
+		}
+		if quality != "" {
+			secondLineParts = append(secondLineParts, quality)
+		}
+		if r.Torrent.Seeders > 0 {
+			secondLineParts = append(secondLineParts, fmt.Sprintf("👥%d", r.Torrent.Seeders))
+		}
+
+		secondLine := strings.Join(secondLineParts, " • ")
+
+		if contentType == "series" && behaviorHints.Season > 0 && behaviorHints.Episode > 0 {
+			// For series: "▲ StreamX ▼\n4K • WEB-DL • 👥240"
+			cleanName = fmt.Sprintf("▲ StreamX ▼\n%s", secondLine)
+		} else {
+			// For movies: "▲ StreamX ▼\n4K • WEB-DL • 👥240"
+			cleanName = fmt.Sprintf("▲ StreamX ▼\n%s", secondLine)
+		}
+
+		// Create detailed title with quality information (multiline for better readability)
+		enhancedTitle := utils.FormatDetailedStreamTitleMultiline(
 			r.TitleInfo,
 			uint64(r.Torrent.Size),
 			r.Torrent.Seeders,
@@ -1948,17 +2000,23 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			r.Torrent.Subs,
 		)
 
-		// Add StreamX branding to the stream title. For series include SxxEyy
-		var brandedTitle string
+		// Create detailed title with title at top, then quality details
+		var detailedTitle string
 		if contentType == "series" && behaviorHints.Season > 0 && behaviorHints.Episode > 0 {
-			brandedTitle = fmt.Sprintf("S%02dE%02d • StreamX • %s", behaviorHints.Season, behaviorHints.Episode, enhancedTitle)
+			// For series: "Show Name S01E01\n[quality details]"
+			detailedTitle = fmt.Sprintf("%s S%02dE%02d\n%s", r.TitleInfo.Title, behaviorHints.Season, behaviorHints.Episode, enhancedTitle)
 		} else {
-			brandedTitle = fmt.Sprintf("StreamX • %s", enhancedTitle)
+			// For movies: "Movie Name (Year)\n[quality details]"
+			if r.TitleInfo.Year > 0 {
+				detailedTitle = fmt.Sprintf("%s (%d)\n%s", r.TitleInfo.Title, r.TitleInfo.Year, enhancedTitle)
+			} else {
+				detailedTitle = fmt.Sprintf("%s\n%s", r.TitleInfo.Title, enhancedTitle)
+			}
 		}
 
 		streamItem = StreamItem{
-			Name:          displayName,
-			Title:         brandedTitle,
+			Name:          cleanName,
+			Title:         detailedTitle,
 			InfoHash:      r.Torrent.InfoHash,
 			FileIndex:     0,
 			BehaviorHints: behaviorHints,
@@ -2045,15 +2103,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 // groupByResolution groups torrents by resolution and takes the top N from each group
 
 // downloadBestTorrent sends the best torrent to Transmission for downloading and seeding
-
-func getIPAddress(c *fiber.Ctx) string {
-	ips := c.GetReqHeaders()["Cf-Connecting-Ip"]
-	if len(ips) > 0 {
-		return ips[0]
-	}
-
-	return ""
-}
 
 func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	userDataRaw := c.Params("userData")

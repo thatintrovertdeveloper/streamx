@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/go-resty/resty/v2"
-    "gitlab.com/dx616b/streamx/internal/logging"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 const (
@@ -18,27 +18,60 @@ const (
 	tvCategory     = "5000"
 )
 
+// maskAPIKey masks API keys for logging
+func maskAPIKey(key string) string {
+	if key == "" {
+		return "[not configured]"
+	}
+	if len(key) > 8 {
+		return key[:4] + "****" + key[len(key)-4:]
+	}
+	return "****"
+}
+
 type Prowlarr struct {
 	client *resty.Client
 	apiURL string
+	apiKey string
 }
 
 func New(apiURL string, apiKey string) *Prowlarr {
+	if apiURL == "" || apiKey == "" {
+		log.Errorf("Prowlarr: New() called with empty parameters - apiURL: '%s', apiKey: '%s'", apiURL, maskAPIKey(apiKey))
+		return nil
+	}
+
 	client := resty.New().
 		// SetDebug(true).
 		SetBaseURL(apiURL).
 		SetHeader("X-Api-Key", apiKey).
 		SetRedirectPolicy(NotFollowMagnet())
 
-	return &Prowlarr{
+	if client == nil {
+		log.Errorf("Prowlarr: Failed to create resty client for URL: %s", apiURL)
+		return nil
+	}
+
+	prowlarr := &Prowlarr{
 		client: client,
 		apiURL: apiURL,
+		apiKey: apiKey,
 	}
+
+	log.Infof("Prowlarr: Successfully created client for URL: %s", apiURL)
+	return prowlarr
 }
 
 func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
+	if j == nil {
+		return nil, errors.New("Prowlarr client is nil")
+	}
+	if j.client == nil {
+		return nil, errors.New("Prowlarr HTTP client is nil")
+	}
+
 	log.Infof("Getting all indexers from Prowlarr: %s", j.apiURL)
-	
+
 	result := []*Indexer{}
 	resp, err := j.client.
 		R().
@@ -67,7 +100,7 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 
 func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
 	log.Infof("Getting all tags from Prowlarr: %s", j.apiURL)
-	
+
 	result := []*Tag{}
 	resp, err := j.client.
 		R().
@@ -96,7 +129,7 @@ func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
 
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
-	
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -121,7 +154,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 	}
 
 	log.Infof("Prowlarr: Processing %d torrents from %s", len(result), indexer.Name)
-	
+
 	for _, torrent := range result {
 		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
@@ -135,7 +168,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season int) ([]*Torrent, error) {
 	searchQuery := fmt.Sprintf("%s{Season:%02d}", name, season)
 	log.Infof("Prowlarr: Starting season search for '%s' on indexer %s (ID: %d)", searchQuery, indexer.Name, indexer.ID)
-	
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -173,7 +206,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 
 func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting series search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
-	
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
@@ -210,15 +243,15 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 // SearchMoviesByTags searches for movies across all indexers with specified tags
 func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' with tags %v", name, tags)
-	
+
 	result := []*Torrent{}
 	req := j.client.R().
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").  // Increase from default 50 to 100
+		SetQueryParam("limit", "100"). // Increase from default 50 to 100
 		SetResult(&result)
-	
+
 	// Add tags if specified
 	if len(tags) > 0 {
 		var tagStrings []string
@@ -230,7 +263,7 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 	} else {
 		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
 	}
-	
+
 	resp, err := req.Get("/api/v1/search")
 	if err != nil {
 		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
@@ -245,7 +278,7 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 	}
 
 	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
-	
+
 	for _, torrent := range result {
 		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
@@ -256,18 +289,18 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 	return result, nil
 }
 
-// SearchSeriesByTags searches for series across all indexers with specified tags  
+// SearchSeriesByTags searches for series across all indexers with specified tags
 func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting series search for '%s' with tags %v", name, tags)
-	
+
 	result := []*Torrent{}
 	req := j.client.R().
 		SetQueryParam("query", name).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").  // Increase from default 50 to 100
+		SetQueryParam("limit", "100"). // Increase from default 50 to 100
 		SetResult(&result)
-	
+
 	// Add tags if specified
 	if len(tags) > 0 {
 		var tagStrings []string
@@ -279,7 +312,7 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 	} else {
 		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
 	}
-	
+
 	resp, err := req.Get("/api/v1/search")
 	if err != nil {
 		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
@@ -294,7 +327,7 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 	}
 
 	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
-	
+
 	for _, torrent := range result {
 		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
 		torrent.InfoHash = strings.ToLower(torrent.InfoHash)

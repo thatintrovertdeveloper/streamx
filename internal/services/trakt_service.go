@@ -1013,7 +1013,17 @@ func (ts *TraktService) WarmTraktCache() {
 
 // PreCachePopularMovies pre-caches popular movies for better performance
 func (ts *TraktService) PreCachePopularMovies() {
-	log.Debug("Trakt Service: Pre-caching popular movies...")
+	ts.preCachePopularMoviesWithForce(false)
+}
+
+// PreCachePopularMoviesForce pre-caches popular movies with force refresh
+func (ts *TraktService) PreCachePopularMoviesForce() {
+	ts.preCachePopularMoviesWithForce(true)
+}
+
+// preCachePopularMoviesWithForce pre-caches popular movies with optional force refresh
+func (ts *TraktService) preCachePopularMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching popular movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	if !ts.IsConfigured() {
 		log.Warn("Trakt Service: Skipping popular movies pre-cache - Trakt not configured")
@@ -1026,23 +1036,40 @@ func (ts *TraktService) PreCachePopularMovies() {
 		return
 	}
 
-	movies, err := ts.traktCache.GetPopularMovies(50) // Top 50 popular movies
+	// Increase limit to cache more popular movies
+	movies, err := ts.traktCache.GetPopularMovies(100) // Top 100 popular movies
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get popular movies: %v", err)
 		return
 	}
 
-	ts.preCacheMoviesFromList(movies, "popular movies")
+	ts.preCacheMoviesFromListWithForce(movies, "popular movies", forceRefresh)
 
 	boxOffice, err := ts.traktCache.GetBoxOfficeMovies()
 	if err == nil {
-		ts.preCacheMoviesFromList(boxOffice, "box office movies")
+		ts.preCacheMoviesFromListWithForce(boxOffice, "box office movies", forceRefresh)
+	}
+
+	// Also cache anticipated movies
+	anticipated, err := ts.traktCache.GetAnticipatedMovies(50)
+	if err == nil {
+		ts.preCacheMoviesFromListWithForce(anticipated, "anticipated movies", forceRefresh)
 	}
 }
 
 // PreCacheTrendingMovies pre-caches trending movies for better performance
 func (ts *TraktService) PreCacheTrendingMovies() {
-	log.Debug("Trakt Service: Pre-caching trending movies...")
+	ts.preCacheTrendingMoviesWithForce(false)
+}
+
+// PreCacheTrendingMoviesForce pre-caches trending movies with force refresh
+func (ts *TraktService) PreCacheTrendingMoviesForce() {
+	ts.preCacheTrendingMoviesWithForce(true)
+}
+
+// preCacheTrendingMoviesWithForce pre-caches trending movies with optional force refresh
+func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching trending movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	if !ts.IsConfigured() {
 		log.Warn("Trakt Service: Skipping trending movies pre-cache - Trakt not configured")
@@ -1055,23 +1082,46 @@ func (ts *TraktService) PreCacheTrendingMovies() {
 		return
 	}
 
-	movies, err := ts.traktCache.GetTrendingMovies(50) // Top 50 trending movies
+	// Increase limit to cache more trending movies
+	movies, err := ts.traktCache.GetTrendingMovies(100) // Top 100 trending movies
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get trending movies: %v", err)
 		return
 	}
 
-	ts.preCacheMoviesFromList(movies, "trending movies")
+	ts.preCacheMoviesFromListWithForce(movies, "trending movies", forceRefresh)
 
-	mostWatched, err := ts.traktCache.GetMostWatchedMovies("weekly", 50)
+	// Cache most watched movies (weekly and monthly)
+	mostWatchedWeekly, err := ts.traktCache.GetMostWatchedMovies("weekly", 50)
 	if err == nil {
-		ts.preCacheMoviesFromList(mostWatched, "most watched movies (weekly)")
+		ts.preCacheMoviesFromListWithForce(mostWatchedWeekly, "most watched movies (weekly)", forceRefresh)
+	}
+
+	mostWatchedMonthly, err := ts.traktCache.GetMostWatchedMovies("monthly", 50)
+	if err == nil {
+		ts.preCacheMoviesFromListWithForce(mostWatchedMonthly, "most watched movies (monthly)", forceRefresh)
+	}
+
+	// Cache top rated movies
+	topRated, err := ts.traktCache.GetTopRatedMovies(50)
+	if err == nil {
+		ts.preCacheMoviesFromListWithForce(topRated, "top rated movies", forceRefresh)
 	}
 }
 
 // PreCachePopularShows pre-caches popular shows with season-based strategy
 func (ts *TraktService) PreCachePopularShows() {
-	log.Debug("Trakt Service: Pre-caching popular shows with season-based strategy...")
+	ts.preCachePopularShowsWithForce(false)
+}
+
+// PreCachePopularShowsForce pre-caches popular shows with force refresh
+func (ts *TraktService) PreCachePopularShowsForce() {
+	ts.preCachePopularShowsWithForce(true)
+}
+
+// preCachePopularShowsWithForce pre-caches popular shows with optional force refresh
+func (ts *TraktService) preCachePopularShowsWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching popular shows with season-based strategy%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	if !ts.IsConfigured() {
 		log.Warn("Trakt Service: Skipping popular shows pre-cache - Trakt not configured")
@@ -1090,12 +1140,22 @@ func (ts *TraktService) PreCachePopularShows() {
 		return
 	}
 
-	ts.preCacheShowsFromList(shows, "popular", "popular shows")
+	ts.preCacheShowsFromListWithForce(shows, "popular", "popular shows", forceRefresh)
 }
 
 // PreCacheTrendingShows pre-caches trending shows with season-based strategy
 func (ts *TraktService) PreCacheTrendingShows() {
-	log.Debug("Trakt Service: Pre-caching trending shows with season-based strategy...")
+	ts.preCacheTrendingShowsWithForce(false)
+}
+
+// PreCacheTrendingShowsForce pre-caches trending shows with force refresh
+func (ts *TraktService) PreCacheTrendingShowsForce() {
+	ts.preCacheTrendingShowsWithForce(true)
+}
+
+// preCacheTrendingShowsWithForce pre-caches trending shows with optional force refresh
+func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching trending shows with season-based strategy%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	if !ts.IsConfigured() {
 		log.Warn("Trakt Service: Skipping trending shows pre-cache - Trakt not configured")
@@ -1114,16 +1174,33 @@ func (ts *TraktService) PreCacheTrendingShows() {
 		return
 	}
 
-	ts.preCacheShowsFromList(shows, "trending", "trending shows")
+	ts.preCacheShowsFromListWithForce(shows, "trending", "trending shows", forceRefresh)
 
 	mostWatched, err := ts.traktCache.GetMostWatchedShows("weekly", 50)
 	if err == nil {
-		ts.preCacheShowsFromList(mostWatched, "trending", "most watched shows (weekly)")
+		ts.preCacheShowsFromListWithForce(mostWatched, "most_watched", "most watched shows (weekly)", forceRefresh)
+	}
+
+	// Also cache monthly most watched shows
+	mostWatchedMonthly, err := ts.traktCache.GetMostWatchedShows("monthly", 50)
+	if err == nil {
+		ts.preCacheShowsFromListWithForce(mostWatchedMonthly, "most_watched", "most watched shows (monthly)", forceRefresh)
+	}
+
+	// Cache top rated shows
+	topRated, err := ts.traktCache.GetTopRatedShows(50)
+	if err == nil {
+		ts.preCacheShowsFromListWithForce(topRated, "top_rated", "top rated shows", forceRefresh)
 	}
 }
 
 // preCacheMovieContent pre-caches torrents for a specific movie
 func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
+	return ts.preCacheMovieContentWithForce(imdbID, title, false)
+}
+
+// preCacheMovieContentWithForce pre-caches torrents for a specific movie with optional force refresh
+func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forceRefresh bool) bool {
 	if ts.prowlarrClient == nil {
 		return false
 	}
@@ -1133,7 +1210,16 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 		return false
 	}
 
-	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
+	// Check if already cached (unless force refresh)
+	cacheKey := fmt.Sprintf("movie:%s", imdbID)
+	if !forceRefresh && ts.database != nil {
+		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+			log.Debugf("Trakt Service: Movie %s (%s) already cached, skipping", title, imdbID)
+			return true
+		}
+	}
+
+	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)%s", title, imdbID, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	requestedTags := ts.resolveProwlarrTags()
 
@@ -1169,9 +1255,6 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 		records = append(records, record)
 	}
 
-	// Cache the results using a cache key
-	cacheKey := fmt.Sprintf("movie:%s", imdbID)
-
 	// Serialize torrent records for caching
 	torrentData, err := json.Marshal(records)
 	if err != nil {
@@ -1196,6 +1279,11 @@ func (ts *TraktService) preCacheMovieContent(imdbID, title string) bool {
 
 // preCacheShowContent pre-caches torrents for a specific show
 func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
+	return ts.preCacheShowContentWithForce(imdbID, title, false)
+}
+
+// preCacheShowContentWithForce pre-caches torrents for a specific show with optional force refresh
+func (ts *TraktService) preCacheShowContentWithForce(imdbID, title string, forceRefresh bool) bool {
 	if ts.prowlarrClient == nil {
 		return false
 	}
@@ -1205,7 +1293,16 @@ func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
 		return false
 	}
 
-	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)", title, imdbID)
+	// Check if already cached (unless force refresh)
+	cacheKey := fmt.Sprintf("series:%s", imdbID)
+	if !forceRefresh && ts.database != nil {
+		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+			log.Debugf("Trakt Service: Show %s (%s) already cached, skipping", title, imdbID)
+			return true
+		}
+	}
+
+	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)%s", title, imdbID, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	requestedTags := ts.resolveProwlarrTags()
 
@@ -1240,9 +1337,6 @@ func (ts *TraktService) preCacheShowContent(imdbID, title string) bool {
 		}
 		records = append(records, record)
 	}
-
-	// Cache the results using a cache key
-	cacheKey := fmt.Sprintf("series:%s", imdbID)
 
 	// Serialize torrent records for caching
 	torrentData, err := json.Marshal(records)
@@ -1744,6 +1838,10 @@ func (ts *TraktService) RunNightlyPreCaching() {
 	ts.PreCachePopularShows()  // includes anticipated
 	ts.PreCacheTrendingShows() // includes most watched
 
+	// Phase 3: Recent years content (automated year-based precaching)
+	log.Info("Trakt Service: Phase 3 - Pre-caching recent years content...")
+	ts.PreCacheRecentYears()
+
 	duration := time.Since(startTime)
 	log.Infof("Trakt Service: Nightly pre-caching completed in %v", duration)
 
@@ -1980,11 +2078,16 @@ type TraktShow struct {
 }
 
 func (ts *TraktService) preCacheMoviesFromList(movies []*trakt.TraktMovie, label string) {
+	ts.preCacheMoviesFromListWithForce(movies, label, false)
+}
+
+// preCacheMoviesFromListWithForce pre-caches movies from a list with optional force refresh
+func (ts *TraktService) preCacheMoviesFromListWithForce(movies []*trakt.TraktMovie, label string, forceRefresh bool) {
 	count := 0
 	failed := 0
 	for _, movie := range movies {
 		if movie.IDs.IMDB != "" {
-			if ts.preCacheMovieContent(movie.IDs.IMDB, movie.Title) {
+			if ts.preCacheMovieContentWithForce(movie.IDs.IMDB, movie.Title, forceRefresh) {
 				count++
 			} else {
 				failed++
@@ -2000,6 +2103,11 @@ func (ts *TraktService) preCacheMoviesFromList(movies []*trakt.TraktMovie, label
 }
 
 func (ts *TraktService) preCacheShowsFromList(shows []*trakt.TraktShow, showType, label string) {
+	ts.preCacheShowsFromListWithForce(shows, showType, label, false)
+}
+
+// preCacheShowsFromListWithForce pre-caches shows from a list with optional force refresh
+func (ts *TraktService) preCacheShowsFromListWithForce(shows []*trakt.TraktShow, showType, label string, forceRefresh bool) {
 	count := 0
 	failed := 0
 	for _, show := range shows {
@@ -2218,4 +2326,305 @@ func (ts *TraktService) getEpisodeCountFromTrakt(imdbID string) (int, error) {
 
 	log.Debugf("Trakt Service: Total episodes from Trakt for series %s: %d", imdbID, totalEpisodes)
 	return totalEpisodes, nil
+}
+
+// PreCacheGenreMovies pre-caches movies by genre
+func (ts *TraktService) PreCacheGenreMovies(genre string) {
+	ts.preCacheGenreMoviesWithForce(genre, false)
+}
+
+// PreCacheGenreMoviesForce pre-caches movies by genre with force refresh
+func (ts *TraktService) PreCacheGenreMoviesForce(genre string) {
+	ts.preCacheGenreMoviesWithForce(genre, true)
+}
+
+// preCacheGenreMoviesWithForce pre-caches movies by genre with optional force refresh
+func (ts *TraktService) preCacheGenreMoviesWithForce(genre string, forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching %s movies%s", genre, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping genre movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping genre movies - SQLite database not available")
+		return
+	}
+
+	movies, err := ts.traktCache.GetMoviesByGenre(genre, 50)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get %s movies: %v", genre, err)
+		return
+	}
+
+	ts.preCacheMoviesFromListWithForce(movies, fmt.Sprintf("%s movies", genre), forceRefresh)
+}
+
+// PreCacheGenreShows pre-caches shows by genre
+func (ts *TraktService) PreCacheGenreShows(genre string) {
+	ts.preCacheGenreShowsWithForce(genre, false)
+}
+
+// PreCacheGenreShowsForce pre-caches shows by genre with force refresh
+func (ts *TraktService) PreCacheGenreShowsForce(genre string) {
+	ts.preCacheGenreShowsWithForce(genre, true)
+}
+
+// preCacheGenreShowsWithForce pre-caches shows by genre with optional force refresh
+func (ts *TraktService) preCacheGenreShowsWithForce(genre string, forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching %s shows%s", genre, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping genre shows pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping genre shows - SQLite database not available")
+		return
+	}
+
+	shows, err := ts.traktCache.GetShowsByGenre(genre, 50)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get %s shows: %v", genre, err)
+		return
+	}
+
+	ts.preCacheShowsFromListWithForce(shows, "genre", fmt.Sprintf("%s shows", genre), forceRefresh)
+}
+
+// PreCacheTopRatedMovies pre-caches top rated movies
+func (ts *TraktService) PreCacheTopRatedMovies() {
+	ts.preCacheTopRatedMoviesWithForce(false)
+}
+
+// PreCacheTopRatedMoviesForce pre-caches top rated movies with force refresh
+func (ts *TraktService) PreCacheTopRatedMoviesForce() {
+	ts.preCacheTopRatedMoviesWithForce(true)
+}
+
+// preCacheTopRatedMoviesWithForce pre-caches top rated movies with optional force refresh
+func (ts *TraktService) preCacheTopRatedMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching top rated movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping top rated movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping top rated movies - SQLite database not available")
+		return
+	}
+
+	movies, err := ts.traktCache.GetTopRatedMovies(50)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get top rated movies: %v", err)
+		return
+	}
+
+	ts.preCacheMoviesFromListWithForce(movies, "top rated movies", forceRefresh)
+}
+
+// PreCacheTopRatedShows pre-caches top rated shows
+func (ts *TraktService) PreCacheTopRatedShows() {
+	ts.preCacheTopRatedShowsWithForce(false)
+}
+
+// PreCacheTopRatedShowsForce pre-caches top rated shows with force refresh
+func (ts *TraktService) PreCacheTopRatedShowsForce() {
+	ts.preCacheTopRatedShowsWithForce(true)
+}
+
+// preCacheTopRatedShowsWithForce pre-caches top rated shows with optional force refresh
+func (ts *TraktService) preCacheTopRatedShowsWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching top rated shows%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping top rated shows pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping top rated shows - SQLite database not available")
+		return
+	}
+
+	shows, err := ts.traktCache.GetTopRatedShows(50)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get top rated shows: %v", err)
+		return
+	}
+
+	ts.preCacheShowsFromListWithForce(shows, "top_rated", "top rated shows", forceRefresh)
+}
+
+// PreCachePopularContent pre-caches the most popular content that users are likely to watch
+func (ts *TraktService) PreCachePopularContent() {
+	ts.preCachePopularContentWithForce(false)
+}
+
+// PreCachePopularContentForce pre-caches popular content with force refresh
+func (ts *TraktService) PreCachePopularContentForce() {
+	ts.preCachePopularContentWithForce(true)
+}
+
+// preCachePopularContentWithForce pre-caches comprehensive popular content
+func (ts *TraktService) preCachePopularContentWithForce(forceRefresh bool) {
+	log.Infof("Trakt Service: Starting comprehensive popular content pre-caching%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping popular content pre-cache - Trakt not configured")
+		return
+	}
+
+	// Pre-cache movies from multiple sources
+	log.Info("Trakt Service: Pre-caching popular movies...")
+	ts.preCachePopularMoviesWithForce(forceRefresh)
+	ts.preCacheTrendingMoviesWithForce(forceRefresh)
+	ts.preCacheTopRatedMoviesWithForce(forceRefresh)
+
+	// Pre-cache shows from multiple sources
+	log.Info("Trakt Service: Pre-caching popular shows...")
+	ts.preCachePopularShowsWithForce(forceRefresh)
+	ts.preCacheTrendingShowsWithForce(forceRefresh)
+	ts.preCacheTopRatedShowsWithForce(forceRefresh)
+
+	// Pre-cache popular genres
+	popularGenres := []string{"action", "comedy", "drama", "horror", "sci-fi", "romance", "thriller"}
+
+	log.Info("Trakt Service: Pre-caching popular genre movies...")
+	for _, genre := range popularGenres {
+		ts.preCacheGenreMoviesWithForce(genre, forceRefresh)
+	}
+
+	log.Info("Trakt Service: Pre-caching popular genre shows...")
+	for _, genre := range popularGenres {
+		ts.preCacheGenreShowsWithForce(genre, forceRefresh)
+	}
+
+	log.Info("Trakt Service: Comprehensive popular content pre-caching completed")
+}
+
+// PreCacheMoviesByYear pre-caches movies from a specific year
+func (ts *TraktService) PreCacheMoviesByYear(year int) {
+	ts.preCacheMoviesByYearWithForce(year, false)
+}
+
+// PreCacheMoviesByYearForce pre-caches movies from a specific year with force refresh
+func (ts *TraktService) PreCacheMoviesByYearForce(year int) {
+	ts.preCacheMoviesByYearWithForce(year, true)
+}
+
+// preCacheMoviesByYearWithForce pre-caches movies from a specific year with optional force refresh
+func (ts *TraktService) preCacheMoviesByYearWithForce(year int, forceRefresh bool) {
+	log.Infof("Trakt Service: Pre-caching movies from year %d%s", year, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warnf("Trakt Service: Skipping movies from year %d - Trakt not configured", year)
+		return
+	}
+
+	// Check if Trakt cache is available
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warnf("Trakt Service: Skipping movies from year %d - SQLite database not available", year)
+		return
+	}
+
+	movies, err := ts.traktCache.GetMoviesByYear(year, 100) // Top 100 movies from the year
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get movies from year %d: %v", year, err)
+		return
+	}
+
+	ts.preCacheMoviesFromListWithForce(movies, "year", forceRefresh)
+}
+
+// PreCacheShowsByYear pre-caches shows from a specific year
+func (ts *TraktService) PreCacheShowsByYear(year int) {
+	ts.preCacheShowsByYearWithForce(year, false)
+}
+
+// PreCacheShowsByYearForce pre-caches shows from a specific year with force refresh
+func (ts *TraktService) PreCacheShowsByYearForce(year int) {
+	ts.preCacheShowsByYearWithForce(year, true)
+}
+
+// preCacheShowsByYearWithForce pre-caches shows from a specific year with optional force refresh
+func (ts *TraktService) preCacheShowsByYearWithForce(year int, forceRefresh bool) {
+	log.Infof("Trakt Service: Pre-caching shows from year %d%s", year, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warnf("Trakt Service: Skipping shows from year %d - Trakt not configured", year)
+		return
+	}
+
+	// Check if Trakt cache is available
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warnf("Trakt Service: Skipping shows from year %d - SQLite database not available", year)
+		return
+	}
+
+	shows, err := ts.traktCache.GetShowsByYear(year, 50) // Top 50 shows from the year
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get shows from year %d: %v", year, err)
+		return
+	}
+
+	ts.preCacheShowsFromListWithForce(shows, "year", fmt.Sprintf("shows from year %d", year), forceRefresh)
+}
+
+// PreCacheRecentYears pre-caches movies and shows from recent years
+func (ts *TraktService) PreCacheRecentYears() {
+	ts.preCacheRecentYearsWithForce(false)
+}
+
+// PreCacheRecentYearsForce pre-caches movies and shows from recent years with force refresh
+func (ts *TraktService) PreCacheRecentYearsForce() {
+	ts.preCacheRecentYearsWithForce(true)
+}
+
+// preCacheRecentYearsWithForce pre-caches content from recent years
+func (ts *TraktService) preCacheRecentYearsWithForce(forceRefresh bool) {
+	log.Infof("Trakt Service: Pre-caching content from recent years%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	currentYear := time.Now().Year()
+
+	// Pre-cache movies and shows from the last 3 years
+	for year := currentYear; year >= currentYear-2; year-- {
+		log.Infof("Trakt Service: Pre-caching content from year %d", year)
+
+		// Pre-cache movies from this year
+		ts.preCacheMoviesByYearWithForce(year, forceRefresh)
+
+		// Pre-cache shows from this year
+		ts.preCacheShowsByYearWithForce(year, forceRefresh)
+	}
+
+	log.Info("Trakt Service: Recent years pre-caching completed")
+}
+
+// PreCacheCurrentYear pre-caches content from the current year only
+func (ts *TraktService) PreCacheCurrentYear() {
+	ts.preCacheCurrentYearWithForce(false)
+}
+
+// PreCacheCurrentYearForce pre-caches current year content with force refresh
+func (ts *TraktService) PreCacheCurrentYearForce() {
+	ts.preCacheCurrentYearWithForce(true)
+}
+
+// preCacheCurrentYearWithForce pre-caches content from the current year only
+func (ts *TraktService) preCacheCurrentYearWithForce(forceRefresh bool) {
+	currentYear := time.Now().Year()
+	log.Infof("Trakt Service: Pre-caching content from current year %d%s", currentYear, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	// Pre-cache movies from current year
+	ts.preCacheMoviesByYearWithForce(currentYear, forceRefresh)
+
+	// Pre-cache shows from current year
+	ts.preCacheShowsByYearWithForce(currentYear, forceRefresh)
+
+	log.Infof("Trakt Service: Current year %d pre-caching completed", currentYear)
 }

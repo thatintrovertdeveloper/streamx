@@ -658,3 +658,131 @@ func (t *Trakt) GetMostWatchedShows(period string, limit int) ([]*TraktShow, err
 	log.Infof("Trakt: Successfully fetched %d most watched shows", len(shows))
 	return shows, nil
 }
+
+// GetMoviesByGenre fetches movies filtered by genre
+func (t *Trakt) GetMoviesByGenre(genre string, limit int) ([]*TraktMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("Trakt client not configured")
+	}
+
+	if genre == "" {
+		return nil, fmt.Errorf("genre cannot be empty")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+
+	log.Infof("Trakt: Fetching movies by genre '%s' (limit: %d)", genre, limit)
+
+	var result []*TraktMovie
+	resp, err := t.client.R().
+		SetQueryParam("genres", genre).
+		SetQueryParam("limit", strconv.Itoa(limit)).
+		SetResult(&result).
+		Get("/movies/popular")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch movies by genre: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Trakt: Retrieved %d movies for genre '%s'", len(result), genre)
+	return result, nil
+}
+
+// GetShowsByGenre fetches shows filtered by genre
+func (t *Trakt) GetShowsByGenre(genre string, limit int) ([]*TraktShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("Trakt client not configured")
+	}
+
+	if genre == "" {
+		return nil, fmt.Errorf("genre cannot be empty")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+
+	log.Infof("Trakt: Fetching shows by genre '%s' (limit: %d)", genre, limit)
+
+	var result []*TraktShow
+	resp, err := t.client.R().
+		SetQueryParam("genres", genre).
+		SetQueryParam("limit", strconv.Itoa(limit)).
+		SetResult(&result).
+		Get("/shows/popular")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch shows by genre: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Trakt: Retrieved %d shows for genre '%s'", len(result), genre)
+	return result, nil
+}
+
+// GetTopRatedMovies fetches top rated movies
+func (t *Trakt) GetTopRatedMovies(limit int) ([]*TraktMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("Trakt client not configured")
+	}
+
+	if limit <= 0 {
+		limit = 50
+	}
+
+	log.Infof("Trakt: Fetching top rated movies (limit: %d)", limit)
+
+	var result []*TraktMovie
+	resp, err := t.client.R().
+		SetQueryParam("limit", strconv.Itoa(limit)).
+		SetResult(&result).
+		Get("/movies/rated")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch top rated movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Trakt: Retrieved %d top rated movies", len(result))
+	return result, nil
+}
+
+// GetTopRatedShows fetches top rated shows
+func (t *Trakt) GetTopRatedShows(limit int) ([]*TraktShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("Trakt client not configured")
+	}
+
+	if limit <= 0 {
+		limit = 50
+	}
+
+	log.Infof("Trakt: Fetching top rated shows (limit: %d)", limit)
+
+	var result []*TraktShow
+	resp, err := t.client.R().
+		SetQueryParam("limit", strconv.Itoa(limit)).
+		SetResult(&result).
+		Get("/shows/rated")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch top rated shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Trakt: Retrieved %d top rated shows", len(result))
+	return result, nil
+}

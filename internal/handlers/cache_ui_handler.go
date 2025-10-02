@@ -29,6 +29,7 @@ type CacheUIHandler struct {
 	cacheRequestService      *services.CacheRequestService
 	episodeDiscoveryService  *services.EpisodeDiscoveryService
 	cacheOptimizationService *services.CacheOptimizationService
+	traktService             *services.TraktService
 }
 
 // SSE clients for cache updates
@@ -109,7 +110,7 @@ func (h *CacheUIHandler) HandleEvents(c *fiber.Ctx) error {
 }
 
 // NewCacheUIHandler creates a new cache UI handler
-func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService) *CacheUIHandler {
+func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService, traktService *services.TraktService) *CacheUIHandler {
 	cacheRequestService := services.NewCacheRequestService(db, prowlarr, cacheService, torrentService)
 	episodeDiscovery := services.NewEpisodeDiscoveryService(db, prowlarr, cacheService, nil)
 	return &CacheUIHandler{
@@ -118,6 +119,7 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 		cacheRequestService:      cacheRequestService,
 		episodeDiscoveryService:  episodeDiscovery,
 		cacheOptimizationService: cacheOptimizationService,
+		traktService:             traktService,
 	}
 }
 
@@ -1885,6 +1887,93 @@ func (h *CacheUIHandler) HandleFixCorruptedIMDBIDs(c *fiber.Ctx) error {
 	})
 }
 
+// HandleForcePrecacheRefresh handles requests to force refresh all precached content
+func (h *CacheUIHandler) HandleForcePrecacheRefresh(c *fiber.Ctx) error {
+	log.Info("Cache UI: Starting force precache refresh")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Trakt service not available",
+		})
+	}
+
+	// Run force refresh in background
+	go func() {
+		log.Info("Cache UI: Force refreshing popular movies")
+		h.traktService.PreCachePopularMoviesForce()
+
+		log.Info("Cache UI: Force refreshing trending movies")
+		h.traktService.PreCacheTrendingMoviesForce()
+
+		log.Info("Cache UI: Force refreshing popular shows")
+		h.traktService.PreCachePopularShowsForce()
+
+		log.Info("Cache UI: Force refreshing trending shows")
+		h.traktService.PreCacheTrendingShowsForce()
+
+		log.Info("Cache UI: Force precache refresh completed")
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Force precache refresh initiated - this will take several minutes to complete",
+	})
+}
+
+// HandleForceRefreshMovies handles requests to force refresh only movies
+func (h *CacheUIHandler) HandleForceRefreshMovies(c *fiber.Ctx) error {
+	log.Info("Cache UI: Starting force refresh for movies only")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Trakt service not available",
+		})
+	}
+
+	// Run force refresh in background
+	go func() {
+		log.Info("Cache UI: Force refreshing popular movies")
+		h.traktService.PreCachePopularMoviesForce()
+
+		log.Info("Cache UI: Force refreshing trending movies")
+		h.traktService.PreCacheTrendingMoviesForce()
+
+		log.Info("Cache UI: Force movie refresh completed")
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Force movie refresh initiated - this will take several minutes to complete",
+	})
+}
+
+// HandleForceRefreshShows handles requests to force refresh only shows
+func (h *CacheUIHandler) HandleForceRefreshShows(c *fiber.Ctx) error {
+	log.Info("Cache UI: Starting force refresh for shows only")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Trakt service not available",
+		})
+	}
+
+	// Run force refresh in background
+	go func() {
+		log.Info("Cache UI: Force refreshing popular shows")
+		h.traktService.PreCachePopularShowsForce()
+
+		log.Info("Cache UI: Force refreshing trending shows")
+		h.traktService.PreCacheTrendingShowsForce()
+
+		log.Info("Cache UI: Force show refresh completed")
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Force show refresh initiated - this will take several minutes to complete",
+	})
+}
+
 // HandleCleanupDuplicates removes duplicate entries based on IMDB ID and title
 func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 	log.Infof("Cache UI: Starting duplicate cleanup")
@@ -2598,5 +2687,246 @@ func (h *CacheUIHandler) HandleMigrateCacheKeys(c *fiber.Ctx) error {
 			"series_format": seriesCount,
 			"other_formats": otherCount,
 		},
+	})
+}
+
+// HandlePreCachePopularContent handles comprehensive popular content precaching
+func (h *CacheUIHandler) HandlePreCachePopularContent(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting comprehensive popular content precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger comprehensive popular content precaching
+	go func() {
+		h.traktService.PreCachePopularContent()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Comprehensive popular content precaching started",
+	})
+}
+
+// HandlePreCachePopularContentForce handles comprehensive popular content precaching with force refresh
+func (h *CacheUIHandler) HandlePreCachePopularContentForce(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting comprehensive popular content precaching (force refresh)")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger comprehensive popular content precaching with force refresh
+	go func() {
+		h.traktService.PreCachePopularContentForce()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Comprehensive popular content precaching started (force refresh)",
+	})
+}
+
+// HandlePreCacheGenreContent handles genre-based content precaching
+func (h *CacheUIHandler) HandlePreCacheGenreContent(c *fiber.Ctx) error {
+	genre := c.Query("genre", "")
+	if genre == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Genre parameter is required",
+		})
+	}
+
+	log.Infof("[cache_ui_handler] Cache UI: Starting genre-based precaching for '%s'", genre)
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger genre-based precaching
+	go func() {
+		h.traktService.PreCacheGenreMovies(genre)
+		h.traktService.PreCacheGenreShows(genre)
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Genre-based precaching started for '%s'", genre),
+	})
+}
+
+// HandlePreCacheYearContent handles year-based content precaching
+func (h *CacheUIHandler) HandlePreCacheYearContent(c *fiber.Ctx) error {
+	yearStr := c.Query("year", "")
+	if yearStr == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Year parameter is required",
+		})
+	}
+
+	year, err := strconv.Atoi(yearStr)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Invalid year parameter",
+		})
+	}
+
+	log.Infof("[cache_ui_handler] Cache UI: Starting year-based precaching for year %d", year)
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger year-based precaching
+	go func() {
+		h.traktService.PreCacheMoviesByYear(year)
+		h.traktService.PreCacheShowsByYear(year)
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Year-based precaching started for year %d", year),
+	})
+}
+
+// HandlePreCacheYearContentForce handles year-based content precaching with force refresh
+func (h *CacheUIHandler) HandlePreCacheYearContentForce(c *fiber.Ctx) error {
+	yearStr := c.Query("year", "")
+	if yearStr == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Year parameter is required",
+		})
+	}
+
+	year, err := strconv.Atoi(yearStr)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Invalid year parameter",
+		})
+	}
+
+	log.Infof("[cache_ui_handler] Cache UI: Starting year-based precaching for year %d (force refresh)", year)
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger year-based precaching with force refresh
+	go func() {
+		h.traktService.PreCacheMoviesByYearForce(year)
+		h.traktService.PreCacheShowsByYearForce(year)
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Year-based precaching started for year %d (force refresh)", year),
+	})
+}
+
+// HandlePreCacheRecentYears handles recent years content precaching
+func (h *CacheUIHandler) HandlePreCacheRecentYears(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting recent years precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger recent years precaching
+	go func() {
+		h.traktService.PreCacheRecentYears()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Recent years precaching started",
+	})
+}
+
+// HandlePreCacheRecentYearsForce handles recent years content precaching with force refresh
+func (h *CacheUIHandler) HandlePreCacheRecentYearsForce(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting recent years precaching (force refresh)")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger recent years precaching with force refresh
+	go func() {
+		h.traktService.PreCacheRecentYearsForce()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Recent years precaching started (force refresh)",
+	})
+}
+
+// HandlePreCacheCurrentYear handles current year content precaching
+func (h *CacheUIHandler) HandlePreCacheCurrentYear(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting current year precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger current year precaching
+	go func() {
+		h.traktService.PreCacheCurrentYear()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Current year precaching started",
+	})
+}
+
+// HandlePreCacheCurrentYearForce handles current year content precaching with force refresh
+func (h *CacheUIHandler) HandlePreCacheCurrentYearForce(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting current year precaching (force refresh)")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	// Trigger current year precaching with force refresh
+	go func() {
+		h.traktService.PreCacheCurrentYearForce()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "Current year precaching started (force refresh)",
 	})
 }

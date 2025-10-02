@@ -597,6 +597,200 @@ func (tc *TraktCache) deduplicateShows(shows []*trakt.TraktShow) []*trakt.TraktS
 	return unique
 }
 
+// GetMoviesByGenre returns movies filtered by genre
+func (tc *TraktCache) GetMoviesByGenre(genre string, limit int) ([]*trakt.TraktMovie, error) {
+	if genre == "" {
+		return nil, fmt.Errorf("genre cannot be empty")
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("movies_genre_%s_%d", genre, limit)
+
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached movies for genre '%s'", len(movies), genre)
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d movies for genre '%s' from API", limit, genre)
+	movies, err := tc.client.GetMoviesByGenre(genre, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch movies by genre: %v", err)
+	}
+
+	tc.cacheMovies(category, movies, "genre")
+	deduplicated := tc.deduplicateMovies(movies)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetShowsByGenre returns shows filtered by genre
+func (tc *TraktCache) GetShowsByGenre(genre string, limit int) ([]*trakt.TraktShow, error) {
+	if genre == "" {
+		return nil, fmt.Errorf("genre cannot be empty")
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("shows_genre_%s_%d", genre, limit)
+
+	if shows := tc.getCachedShows(category); shows != nil {
+		log.Debugf("Trakt Cache: Using %d cached shows for genre '%s'", len(shows), genre)
+		deduplicated := tc.deduplicateShows(shows)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d shows for genre '%s' from API", limit, genre)
+	shows, err := tc.client.GetShowsByGenre(genre, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch shows by genre: %v", err)
+	}
+
+	tc.cacheShows(category, shows, "genre")
+	deduplicated := tc.deduplicateShows(shows)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetTopRatedMovies returns top rated movies
+func (tc *TraktCache) GetTopRatedMovies(limit int) ([]*trakt.TraktMovie, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("top_rated_movies_%d", limit)
+
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached top rated movies", len(movies))
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d top rated movies from API", limit)
+	movies, err := tc.client.GetTopRatedMovies(limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch top rated movies: %v", err)
+	}
+
+	tc.cacheMovies(category, movies, "top_rated")
+	deduplicated := tc.deduplicateMovies(movies)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetTopRatedShows returns top rated shows
+func (tc *TraktCache) GetTopRatedShows(limit int) ([]*trakt.TraktShow, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("top_rated_shows_%d", limit)
+
+	if shows := tc.getCachedShows(category); shows != nil {
+		log.Debugf("Trakt Cache: Using %d cached top rated shows", len(shows))
+		deduplicated := tc.deduplicateShows(shows)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	log.Debugf("Trakt Cache: Fetching %d top rated shows from API", limit)
+	shows, err := tc.client.GetTopRatedShows(limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch top rated shows: %v", err)
+	}
+
+	tc.cacheShows(category, shows, "top_rated")
+	deduplicated := tc.deduplicateShows(shows)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetMoviesByYear caches and retrieves movies from a specific year
+func (tc *TraktCache) GetMoviesByYear(year int, limit int) ([]*trakt.TraktMovie, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("movies_year_%d_%d", year, limit)
+
+	// Try cache first
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached movies for year %d", len(movies), year)
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	// Fetch from API with double limit for deduplication
+	fetchLimit := limit * 2
+	log.Debugf("Trakt Cache: Fetching %d movies for year %d from API", fetchLimit, year)
+
+	if tc.client == nil {
+		return nil, fmt.Errorf("Trakt client not available")
+	}
+
+	// Note: Trakt API doesn't have a direct year endpoint, so we'll use popular movies and filter by year
+	// This is a limitation - we'll need to fetch popular movies and filter them
+	movies, err := tc.client.GetPopularMovies(fetchLimit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch movies for year %d: %v", year, err)
+	}
+
+	// Filter movies by year
+	var yearMovies []*trakt.TraktMovie
+	for _, movie := range movies {
+		if movie.Year == year {
+			yearMovies = append(yearMovies, movie)
+		}
+	}
+
+	// Cache the results
+	tc.cacheMovies(category, yearMovies, "year")
+	deduplicated := tc.deduplicateMovies(yearMovies)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
+// GetShowsByYear caches and retrieves shows from a specific year
+func (tc *TraktCache) GetShowsByYear(year int, limit int) ([]*trakt.TraktShow, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("shows_year_%d_%d", year, limit)
+
+	// Try cache first
+	if shows := tc.getCachedShows(category); shows != nil {
+		log.Debugf("Trakt Cache: Using %d cached shows for year %d", len(shows), year)
+		deduplicated := tc.deduplicateShows(shows)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	// Fetch from API with double limit for deduplication
+	fetchLimit := limit * 2
+	log.Debugf("Trakt Cache: Fetching %d shows for year %d from API", fetchLimit, year)
+
+	if tc.client == nil {
+		return nil, fmt.Errorf("Trakt client not available")
+	}
+
+	// Note: Trakt API doesn't have a direct year endpoint, so we'll use popular shows and filter by year
+	// This is a limitation - we'll need to fetch popular shows and filter them
+	shows, err := tc.client.GetPopularShows(fetchLimit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch shows for year %d: %v", year, err)
+	}
+
+	// Filter shows by year
+	var yearShows []*trakt.TraktShow
+	for _, show := range shows {
+		if show.Year == year {
+			yearShows = append(yearShows, show)
+		}
+	}
+
+	// Cache the results
+	tc.cacheShows(category, yearShows, "year")
+	deduplicated := tc.deduplicateShows(yearShows)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
 // Helper function for min
 func min(a, b int) int {
 	if a < b {
