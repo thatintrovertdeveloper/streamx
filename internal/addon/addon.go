@@ -898,10 +898,25 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		return nil
 	}
 
-	// Ensure all cached records have the Prowlarr client set
+	// Ensure all cached records have the Prowlarr client set and InfoHash populated
 	for _, record := range cached.Records {
 		if record != nil && record.Prowlarr == nil {
 			record.Prowlarr = add.prowlarrClient
+		}
+		// Pre-populate InfoHash for cached records to avoid timing issues
+		if record != nil && record.Torrent != nil && record.Torrent.InfoHash == "" {
+			// Try to get cached InfoHash first
+			if cachedInfoHash, err := add.database.GetInfoHash(string(record.Torrent.GID)); err == nil {
+				record.Torrent.InfoHash = cachedInfoHash
+			} else if record.Prowlarr != nil {
+				// Fetch InfoHash on-demand for this specific torrent
+				enrichedTorrent, err := record.Prowlarr.FetchInfoHash(record.Torrent)
+				if err == nil && enrichedTorrent.InfoHash != "" {
+					record.Torrent.InfoHash = enrichedTorrent.InfoHash
+					// Cache it for future use
+					add.database.SetInfoHash(string(record.Torrent.GID), record.Torrent.InfoHash)
+				}
+			}
 		}
 	}
 
@@ -1737,6 +1752,23 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 							Prowlarr:       parsedResult.Prowlarr,
 							UserData:       userData,
 						}
+
+						// Pre-populate InfoHash to avoid timing issues on first request
+						if addonRecord.Torrent.InfoHash == "" {
+							// Try to get cached InfoHash first
+							if cachedInfoHash, err := add.database.GetInfoHash(string(addonRecord.Torrent.GID)); err == nil {
+								addonRecord.Torrent.InfoHash = cachedInfoHash
+							} else if addonRecord.Prowlarr != nil {
+								// Fetch InfoHash on-demand for this specific torrent
+								enrichedTorrent, err := addonRecord.Prowlarr.FetchInfoHash(addonRecord.Torrent)
+								if err == nil && enrichedTorrent.InfoHash != "" {
+									addonRecord.Torrent.InfoHash = enrichedTorrent.InfoHash
+									// Cache it for future use
+									add.database.SetInfoHash(string(addonRecord.Torrent.GID), addonRecord.Torrent.InfoHash)
+								}
+							}
+						}
+
 						unfilteredRecords = append(unfilteredRecords, addonRecord)
 					}
 				}
@@ -1878,21 +1910,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	for i, r := range records {
 		var streamItem StreamItem
 
-		// Lazy InfoHash enrichment - only for the final streams we're returning
-		if r.Torrent.InfoHash == "" {
-			// Try to get cached InfoHash first
-			if cachedInfoHash, err := add.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
-				r.Torrent.InfoHash = cachedInfoHash
-			} else {
-				// Fetch InfoHash on-demand for this specific torrent
-				enrichedTorrent, err := r.Prowlarr.FetchInfoHash(r.Torrent)
-				if err == nil && enrichedTorrent.InfoHash != "" {
-					r.Torrent.InfoHash = enrichedTorrent.InfoHash
-					// Cache it for future use
-					add.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
-				}
-			}
-		}
+		// InfoHash should already be populated from earlier in the pipeline
 
 		// Use native Stremio torrent streaming
 		indexerName := "Prowlarr"

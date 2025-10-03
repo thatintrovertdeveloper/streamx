@@ -58,10 +58,13 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 	titleInfo := r.GetTitleInfo()
 	torrent := r.GetTorrent()
 
-	// Resolution score (0-100) - Visual quality
+	// Resolution score (0-120) - Visual quality with 1080p preference
 	resolutionScore := float64(titleInfo.Resolution) / 21.6 // 2160p = 100
-	if resolutionScore > 100 {
-		resolutionScore = 100
+	if titleInfo.Resolution == 1080 {
+		resolutionScore = 120 // 1080p gets higher score than 4K
+	}
+	if resolutionScore > 120 {
+		resolutionScore = 120 // Cap at 120
 	}
 
 	// Source quality score (0-100) - Encoding quality
@@ -149,10 +152,13 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 		episodeScore = 0 // Different season - lowest priority
 	}
 
-	// Resolution score (0-100) - Visual quality
+	// Resolution score (0-120) - Visual quality with 1080p preference
 	resolutionScore := float64(titleInfo.Resolution) / 21.6 // 2160p = 100
-	if resolutionScore > 100 {
-		resolutionScore = 100
+	if titleInfo.Resolution == 1080 {
+		resolutionScore = 120 // 1080p gets higher score than 4K
+	}
+	if resolutionScore > 120 {
+		resolutionScore = 120 // Cap at 120
 	}
 
 	// Source quality score (0-100) - Encoding quality
