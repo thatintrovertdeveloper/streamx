@@ -50,6 +50,9 @@ export type CombinedRow = {
   max_seeders?: number
   has_magnet?: boolean
   dimension?: string
+  isSeriesGroup?: boolean
+  episodeCount?: number
+  episodes?: CacheItem[]
 }
 
 export type TraktResult = {

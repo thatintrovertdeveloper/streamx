@@ -1,73 +1,27 @@
 import React, { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
 import StatsGrid from '../components/StatsGrid'
 import DataTable from '../components/DataTable'
 import Pagination from '../components/Pagination'
 import ConfirmationDialog from '../components/ConfirmationDialog'
-import DatabaseMaintenancePanel from '../components/DatabaseMaintenancePanel'
-import DatabaseAnalytics from '../components/DatabaseAnalytics'
-import DatabaseFilters from '../components/DatabaseFilters'
-import DatabaseTestSuite from '../components/DatabaseTestSuite'
 import { CacheItem, SelectedItem, CombinedRow } from '../types'
 
 export default function DatabaseTab() {
   const { showNotification } = useNotifications()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  
-  // Helper function to format bytes
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes'
-    const k = 1024
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
-  }
   
   const [page, setPage] = useState(1)
   const [limit] = useState(50)
+  const [useInternalScroll, setUseInternalScroll] = useState<boolean | undefined>(undefined)
   const [searchQuery, setSearchQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [contentType, setContentType] = useState<string>('')
   const [selected, setSelected] = useState<Record<string, SelectedItem>>({})
   const [working, setWorking] = useState(false)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'cached' | 'not_cached'>('all')
-  const [sortKey, setSortKey] = useState<'title' | 'type' | 'year' | 'status'>('title')
+  const [sortKey, setSortKey] = useState<'title' | 'type'>('title')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
-  const [useInternalScroll, setUseInternalScroll] = useState<boolean | undefined>(undefined)
-  
-  // Enhanced filters
-  const [qualityFilter, setQualityFilter] = useState<string>('')
-  const [yearRange, setYearRange] = useState<{ min: number; max: number }>({ min: 1900, max: new Date().getFullYear() + 1 })
-  const [activeView, setActiveView] = useState<'table' | 'analytics' | 'maintenance' | 'testing'>('table')
-  
-  // Advanced filters
-  const [dimensionFilter, setDimensionFilter] = useState<string>('')
-  const [minSeeders, setMinSeeders] = useState<number>(0)
-  const [maxSeeders, setMaxSeeders] = useState<number>(0)
-  const [hasMagnet, setHasMagnet] = useState<boolean | null>(null)
-  const [minTorrents, setMinTorrents] = useState<number>(0)
-  const [maxTorrents, setMaxTorrents] = useState<number>(0)
-
-  // Modal state for cached content
-  const [cachedContentModal, setCachedContentModal] = useState<{
-    isOpen: boolean
-    title: string
-    imdbId: string
-    type: string
-    cacheKey: string
-    torrents: any[]
-  }>({
-    isOpen: false,
-    title: '',
-    imdbId: '',
-    type: '',
-    cacheKey: '',
-    torrents: []
-  })
   
   const [confirmationDialog, setConfirmationDialog] = useState<{
     isOpen: boolean
@@ -129,8 +83,8 @@ export default function DatabaseTab() {
       try {
         const payload = JSON.parse((ev as any).data || '{}')
         if (payload.action === 'upsert' || payload.action === 'delete') {
-          queryClient.invalidateQueries(['cache-content'])
-          queryClient.invalidateQueries(['cache-stats'])
+          queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+          queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
         }
       } catch (err) {
         // ignore
@@ -155,91 +109,68 @@ export default function DatabaseTab() {
   const combinedRows = React.useMemo<CombinedRow[]>(() => {
     const extractYearFromTitle = (title: string): number | undefined => {
       if (!title) return undefined
-      // Try multiple patterns for year extraction
-      const patterns = [
-        /\((\d{4})\)/,           // (2023)
-        /\[(\d{4})\]/,           // [2023]
-        /\b(\d{4})\b/,           // 2023
-        /(\d{4})\s*$/,           // 2023 at end
-        /(\d{4})\s*:/,           // 2023: at start
-        /\((\d{4})\s*-\s*\d{4}\)/, // (2023-2024)
-      ]
-      
-      for (const pattern of patterns) {
-        const match = title.match(pattern)
-        if (match) {
-          const year = Number(match[1])
-          // Validate year range
-          if (year >= 1900 && year <= new Date().getFullYear() + 5) {
-            return year
-          }
-        }
-      }
+      // look for a 4-digit year like (2020) or 2020
+      const m = title.match(/(?:\(|\b)(19\d{2}|20\d{2})(?:\)|\b)/)
+      if (m) return Number(m[1])
       return undefined
     }
 
-    return cachedContent.map((item: any) => {
-      const yearFromCache = item.year ?? undefined
+    // Process each item directly from the backend (backend already provides grouped series)
+    const result: CombinedRow[] = []
+
+    cachedContent.forEach((item: CacheItem) => {
+      const yearFromCache = (item as any).year ?? undefined
       const year = yearFromCache ?? extractYearFromTitle(item.title)
       
-      return {
-        key: item.cache_key,
-        source: 'cache',
-        title: item.title,
-        imdb_id: item.imdb_id,
-        content_type: item.content_type,
-        torrents: item.torrent_count,
-        created_at: item.created_at,
-        last_accessed: item.last_accessed,
-        status: 'Cached',
-        cache_key: item.cache_key,
-        cacheItem: item,
-        year,
-        season: item.season,
-        episode: item.episode,
-        is_episode: item.is_episode,
-        series_title: item.series_title,
-        seeders: item.seeders,
-        best_quality: item.best_quality,
-        max_seeders: item.max_seeders,
-        has_magnet: item.has_magnet,
-        dimension: item.dimension,
+      // For series, use the backend-provided data directly
+      if (item.content_type === 'series') {
+        result.push({
+          key: item.cache_key,
+          source: 'cache',
+          title: item.title, // Use the backend title which already has episode count
+          imdb_id: item.imdb_id,
+          content_type: item.content_type,
+          torrents: item.torrent_count, // Use the backend-provided torrent count
+          created_at: item.created_at,
+          status: 'Cached',
+          cache_key: item.cache_key,
+          cacheItem: item,
+          year,
+          isSeriesGroup: true,
+          episodeCount: 0, // Will be populated when episodes are loaded
+          episodes: [] // Will be populated when episodes are loaded
+        })
+      } else {
+        // For movies, add as individual entries
+        result.push({
+          key: item.cache_key,
+          source: 'cache',
+          title: item.title,
+          imdb_id: item.imdb_id,
+          content_type: item.content_type,
+          torrents: item.torrent_count,
+          created_at: item.created_at,
+          status: 'Cached',
+          cache_key: item.cache_key,
+          cacheItem: item,
+          year,
+        })
       }
     })
+
+    return result
   }, [cachedContent])
 
   const filteredRows = React.useMemo(() => {
-    return combinedRows.filter(row => {
-      // Status filter
-      if (statusFilter === 'cached' && row.status !== 'Cached') return false
-      if (statusFilter === 'not_cached' && row.status === 'Cached') return false
-      
-      // Content type filter
-      if (contentType && row.content_type !== contentType) return false
-      
-      // Quality filter
-      if (qualityFilter && row.best_quality !== qualityFilter) return false
-      
-      // Dimension filter
-      if (dimensionFilter && row.dimension !== dimensionFilter) return false
-      
-      // Year range filter
-      if (row.year && (row.year < yearRange.min || row.year > yearRange.max)) return false
-      
-      // Seeders filter
-      if (minSeeders > 0 && (row.max_seeders || 0) < minSeeders) return false
-      if (maxSeeders > 0 && (row.max_seeders || 0) > maxSeeders) return false
-      
-      // Torrent count filter
-      if (minTorrents > 0 && (row.torrents || 0) < minTorrents) return false
-      if (maxTorrents > 0 && (row.torrents || 0) > maxTorrents) return false
-      
-      // Magnet availability filter
-      if (hasMagnet !== null && row.has_magnet !== hasMagnet) return false
-      
-      return true
-    })
-  }, [combinedRows, statusFilter, contentType, qualityFilter, dimensionFilter, yearRange, minSeeders, maxSeeders, minTorrents, maxTorrents, hasMagnet])
+    // Filter by content type
+    let filtered = combinedRows
+    if (contentType === 'movie') {
+      filtered = filtered.filter(row => row.content_type === 'movie')
+    } else if (contentType === 'series') {
+      filtered = filtered.filter(row => row.content_type === 'series')
+    }
+    return filtered
+  }, [combinedRows, contentType])
 
   const visibleRows = React.useMemo(() => {
     const dir = sortDir === 'asc' ? 1 : -1
@@ -250,20 +181,16 @@ export default function DatabaseTab() {
         case 'type':
           primaryResult = a.content_type.localeCompare(b.content_type)
           break
-        case 'year':
-          primaryResult = (a.year || 0) - (b.year || 0)
-          break
-        case 'status':
-          primaryResult = a.status.localeCompare(b.status)
-          break
         case 'title':
         default:
           primaryResult = a.title.localeCompare(b.title)
           break
       }
       
+      // Apply sort direction to primary result
       primaryResult *= dir
       
+      // If primary sort is equal, use title as secondary sort for consistency
       if (primaryResult === 0 && sortKey !== 'title') {
         return a.title.localeCompare(b.title)
       }
@@ -272,7 +199,7 @@ export default function DatabaseTab() {
     })
   }, [filteredRows, sortKey, sortDir])
 
-  const handleHeaderSort = (column: 'title' | 'type' | 'year' | 'status') => {
+  const handleHeaderSort = (column: 'title' | 'type') => {
     if (sortKey === column) {
       setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))
     } else {
@@ -321,195 +248,27 @@ export default function DatabaseTab() {
     e.preventDefault()
     setPage(1)
     setSubmittedQuery(searchQuery)
-    queryClient.invalidateQueries(['cache-content'])
+    queryClient.invalidateQueries({ queryKey: ['cache-content'] })
     listQuery.refetch()
   }
 
-  const handleApplyFilters = () => {
-    setPage(1)
-    setSubmittedQuery(searchQuery)
-    queryClient.invalidateQueries(['cache-content'])
-    listQuery.refetch()
-  }
 
-  const handleResetFilters = () => {
-    setSearchQuery('')
-    setSubmittedQuery('')
-    setContentType('')
-    setStatusFilter('all')
-    setQualityFilter('')
-    setYearRange({ min: 1900, max: new Date().getFullYear() + 1 })
-    setSortKey('title')
-    setSortDir('asc')
-    setPage(1)
-    // Reset advanced filters
-    setDimensionFilter('')
-    setMinSeeders(0)
-    setMaxSeeders(0)
-    setHasMagnet(null)
-    setMinTorrents(0)
-    setMaxTorrents(0)
-    queryClient.invalidateQueries(['cache-content'])
-    listQuery.refetch()
-  }
-
-  const showCachedContent = async (item: CacheItem) => {
-    if (!item.imdb_id) {
-      showNotification('error', 'No IMDB ID available for this item')
-      return
-    }
-
-    try {
-      // Use the working torrents endpoint instead of the broken content detail endpoint
-      const response = await api.get(`/api/cache/item/${encodeURIComponent(item.cache_key)}/torrents`)
-      
-      if (response.data && response.data.data && response.data.data.torrents) {
-        // Open modal with cached content
-        setCachedContentModal({
-          isOpen: true,
-          title: response.data.data.title || item.title,
-          imdbId: response.data.data.imdb_id || item.imdb_id,
-          type: response.data.data.content_type || item.content_type,
-          cacheKey: response.data.data.cache_key || item.cache_key,
-          torrents: response.data.data.torrents
-        })
-      } else {
-        showNotification('error', 'No cached content found for this item')
-      }
-    } catch (error) {
-      console.error('Failed to get cached content:', error)
-      showNotification('error', 'Failed to load cached content')
-    }
-  }
-
-  const openDetails = (item: CacheItem) => {
-    if (item.imdb_id) {
-      // Navigate to details page with item information
-      const params = new URLSearchParams({
-        title: encodeURIComponent(item.title),
-        imdbId: item.imdb_id,
-        type: item.content_type,
-        cacheKey: encodeURIComponent(item.cache_key), // Properly encode the cache key
-        fromDatabase: 'true' // Indicate this came from database tab
-      })
-      navigate(`/details?${params.toString()}`)
-    } else {
-      showNotification('error', 'No IMDB ID available for this item')
-    }
-  }
 
   const handleDeleteSelected = async () => {
-    setConfirmationDialog({
-      isOpen: true,
-      title: 'Confirm Deletion',
-      message: `Are you sure you want to delete ${Object.keys(selected).length} selected items? This action cannot be undone.`,
-      onConfirm: async () => {
-        setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })
         try {
           setWorking(true)
           for (const item of Object.values(selected)) {
             if (item.source === 'cache' && item.cache_key) {
-              await api.delete(`/api/cache/content/${item.cache_key}`)
+          await api.delete(`/api/cache/content/${item.cache_key}`).then(r => r.data)
             }
           }
           setSelected({})
           await listQuery.refetch()
-          await statsQuery.refetch()
-          showNotification('success', 'Selected items deleted successfully')
-        } catch (error) {
-          showNotification('error', 'Failed to delete some items')
         } finally {
           setWorking(false)
         }
       }
-    })
-  }
 
-  const handleBulkRefresh = async () => {
-    setConfirmationDialog({
-      isOpen: true,
-      title: 'Confirm Refresh',
-      message: `Are you sure you want to refresh ${Object.keys(selected).length} selected items? This will re-fetch torrent data.`,
-      onConfirm: async () => {
-        setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })
-        try {
-          setWorking(true)
-          for (const item of Object.values(selected)) {
-            if (item.source === 'cache' && item.cache_key) {
-              // Trigger cache refresh for each item
-              await api.post('/cache-refresh', { cache_key: item.cache_key })
-            }
-          }
-          setSelected({})
-          await listQuery.refetch()
-          await statsQuery.refetch()
-          showNotification('success', 'Selected items refreshed successfully')
-        } catch (error) {
-          showNotification('error', 'Failed to refresh some items')
-        } finally {
-          setWorking(false)
-        }
-      }
-    })
-  }
-
-  const handleBulkExport = async () => {
-    try {
-      const selectedItems = Object.values(selected)
-      const exportData = selectedItems.map(item => ({
-        title: item.title,
-        imdb_id: item.imdb_id,
-        content_type: item.content_type,
-        cache_key: item.cache_key
-      }))
-      
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `torrent-cache-export-${new Date().toISOString().split('T')[0]}.json`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
-      
-      showNotification('success', `Exported ${selectedItems.length} items successfully`)
-    } catch (error) {
-      showNotification('error', 'Failed to export selected items')
-    }
-  }
-
-  const handleExportAll = async () => {
-    try {
-      const exportData = visibleRows.map(row => ({
-        title: row.title,
-        imdb_id: row.imdb_id,
-        content_type: row.content_type,
-        cache_key: row.cache_key,
-        year: row.year,
-        torrents: row.torrents,
-        best_quality: row.best_quality,
-        max_seeders: row.max_seeders,
-        has_magnet: row.has_magnet,
-        dimension: row.dimension,
-        created_at: row.created_at
-      }))
-      
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `torrent-cache-all-export-${new Date().toISOString().split('T')[0]}.json`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
-      
-      showNotification('success', `Exported ${visibleRows.length} items successfully`)
-    } catch (error) {
-      showNotification('error', 'Failed to export all items')
-    }
-  }
 
   const handleFullPrune = async () => {
     setConfirmationDialog({
@@ -523,9 +282,9 @@ export default function DatabaseTab() {
           await api.post('/cache/prune-apply')
           await statsQuery.refetch()
           await listQuery.refetch()
-          showNotification('success', 'Full DB prune triggered (runs in background)')
+          showNotification('success', 'Full DB prune triggered (runs in background).')
         } catch (error) {
-          showNotification('error', 'Failed to trigger database prune')
+          showNotification('error', 'Failed to trigger database prune. Please try again.')
         } finally {
           setWorking(false)
         }
@@ -533,48 +292,71 @@ export default function DatabaseTab() {
     })
   }
 
+
+  const handleRenewTorrents = async () => {
+    if (Object.keys(selected).length === 0) {
+      showNotification('error', 'Please select items to renew torrents for.')
+      return
+    }
+    
+    try {
+      setWorking(true)
+      
+      // Refresh each selected item individually
+      // This queries indexers for each specific IMDB ID and adds new torrents
+      for (const item of Object.values(selected)) {
+        if (item.imdb_id) {
+          // Find the corresponding row to get the year
+          const row = combinedRows.find(r => r.key === item.key)
+          await api.post('/api/cache/refresh', {
+            imdb_id: item.imdb_id,
+            title: item.title,
+            content_type: item.content_type,
+            year: row?.year
+          })
+        }
+      }
+      
+      showNotification('success', `Refreshed torrents for ${Object.keys(selected).length} items from indexers.`)
+      setSelected({})
+      await listQuery.refetch()
+    } catch (error) {
+      showNotification('error', 'Failed to refresh torrents. Please try again.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const handleFindMissing = async () => {
+    const seriesItems = Object.values(selected).filter(item => item.content_type === 'series')
+    if (seriesItems.length === 0) {
+      showNotification('error', 'Please select series items to find missing episodes.')
+      return
+    }
+    
+    try {
+      setWorking(true)
+      for (const item of seriesItems) {
+        if (item.imdb_id) {
+          // Use the correct endpoint for requesting missing episodes
+          await api.post(`/api/cache/series/${item.imdb_id}/request-missing`)
+        }
+      }
+      showNotification('success', `Finding missing episodes for ${seriesItems.length} series.`)
+      setSelected({})
+      await listQuery.refetch()
+    } catch (error) {
+      showNotification('error', 'Failed to find missing episodes. Please try again.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
+
   return (
-    <div className="database-tab">
-      <div className="tab-header">
-        <h2>Database</h2>
-        <p>Manage torrent database and cached content</p>
-      </div>
+    <div>
+      <h2>Dashboard</h2>
 
-      {/* View Navigation */}
-      <div className="view-navigation">
-        <div className="view-tabs">
-          <button
-            className={`view-tab ${activeView === 'table' ? 'active' : ''}`}
-            onClick={() => setActiveView('table')}
-          >
-            <span className="tab-icon">📋</span>
-            <span className="tab-label">Data Table</span>
-          </button>
-          <button
-            className={`view-tab ${activeView === 'analytics' ? 'active' : ''}`}
-            onClick={() => setActiveView('analytics')}
-          >
-            <span className="tab-icon">📊</span>
-            <span className="tab-label">Analytics</span>
-          </button>
-          <button
-            className={`view-tab ${activeView === 'maintenance' ? 'active' : ''}`}
-            onClick={() => setActiveView('maintenance')}
-          >
-            <span className="tab-icon">🔧</span>
-            <span className="tab-label">Maintenance</span>
-          </button>
-          <button
-            className={`view-tab ${activeView === 'testing' ? 'active' : ''}`}
-            onClick={() => setActiveView('testing')}
-          >
-            <span className="tab-icon">🧪</span>
-            <span className="tab-label">Testing</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Stats */}
       <StatsGrid
         movies={statsQuery.data?.total_movies ?? 0}
         series={statsQuery.data?.total_series ?? 0}
@@ -582,86 +364,159 @@ export default function DatabaseTab() {
         dbSize={statsQuery.data?.database_size_mb ?? 0}
       />
 
-      {/* Content based on active view */}
-      {activeView === 'table' && (
-        <>
-          {/* Enhanced Filters */}
-          <DatabaseFilters
-            searchQuery={searchQuery}
-            setSearchQuery={setSearchQuery}
-            contentType={contentType}
-            setContentType={setContentType}
-            statusFilter={statusFilter}
-            setStatusFilter={setStatusFilter}
-            qualityFilter={qualityFilter}
-            setQualityFilter={setQualityFilter}
-            yearRange={yearRange}
-            setYearRange={setYearRange}
-            sortKey={sortKey}
-            setSortKey={setSortKey}
-            sortDir={sortDir}
-            setSortDir={setSortDir}
-            onApplyFilters={handleApplyFilters}
-            onResetFilters={handleResetFilters}
-            dimensionFilter={dimensionFilter}
-            setDimensionFilter={setDimensionFilter}
-            minSeeders={minSeeders}
-            setMinSeeders={setMinSeeders}
-            maxSeeders={maxSeeders}
-            setMaxSeeders={setMaxSeeders}
-            hasMagnet={hasMagnet}
-            setHasMagnet={setHasMagnet}
-            minTorrents={minTorrents}
-            setMinTorrents={setMinTorrents}
-            maxTorrents={maxTorrents}
-            setMaxTorrents={setMaxTorrents}
-          />
+      {/* Simple Search Form */}
+      <form onSubmit={handleSubmit} style={{ 
+        marginBottom: '20px', 
+        display: 'flex', 
+        gap: '10px', 
+        alignItems: 'center',
+        width: '100%'
+      }}>
+        <input
+          type="search"
+          placeholder="Search cached content..."
+          value={searchQuery}
+          onChange={e => setSearchQuery(e.target.value)}
+          style={{ 
+            padding: '8px 12px', 
+            border: '1px solid #374151', 
+            borderRadius: '4px', 
+            backgroundColor: '#1f2937', 
+            color: '#f9fafb',
+            flex: '1',
+            minWidth: '200px'
+          }}
+        />
+        <select
+          value={contentType}
+          onChange={e => setContentType(e.target.value)}
+          style={{ 
+            padding: '8px 12px', 
+            border: '1px solid #374151', 
+            borderRadius: '4px', 
+            backgroundColor: '#1f2937', 
+            color: '#f9fafb',
+            minWidth: '120px'
+          }}
+        >
+          <option value="">All types</option>
+          <option value="movie">Movies</option>
+          <option value="series">Series</option>
+        </select>
+        <button 
+          type="submit" 
+          style={{ 
+            padding: '8px 16px', 
+            backgroundColor: '#3b82f6', 
+            color: 'white', 
+            border: 'none', 
+            borderRadius: '4px',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          Search Cache
+        </button>
+      </form>
 
-          {/* Bulk Actions */}
-          <div className="bulk-actions-bar">
-            <div className="bulk-actions">
-              <span className="selection-count">
-                {Object.keys(selected).length} selected
-              </span>
+      {/* Simple Bulk Actions */}
+      <div style={{ 
+        display: 'flex', 
+        justifyContent: 'space-between', 
+        alignItems: 'center', 
+        marginBottom: '20px',
+        padding: '15px',
+        backgroundColor: '#1f2937',
+        borderRadius: '8px',
+        border: '1px solid #374151'
+      }}>
+        <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
+          {/* Action buttons */}
+          <div style={{ display: 'flex', gap: '10px' }}>
               <button
-                className="btn btn-sm btn-danger"
-                onClick={handleDeleteSelected}
                 disabled={Object.keys(selected).length === 0 || working}
-              >
-                Delete Selected
+              onClick={handleRenewTorrents}
+              style={{ 
+                padding: '6px 12px', 
+                backgroundColor: '#3b82f6', 
+                color: 'white', 
+                border: 'none', 
+                borderRadius: '4px',
+                cursor: 'pointer',
+                fontSize: '14px',
+                opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
+              }}
+            >
+              Renew Torrents
+            </button>
+
+            <button
+              disabled={Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working}
+              onClick={handleFindMissing}
+              style={{ 
+                padding: '6px 12px', 
+                backgroundColor: '#8b5cf6', 
+                color: 'white', 
+                border: 'none', 
+                borderRadius: '4px',
+                cursor: 'pointer',
+                fontSize: '14px',
+                opacity: (Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working) ? 0.5 : 1
+              }}
+            >
+              Find Missing
               </button>
+
               <button
-                className="btn btn-sm btn-warning"
-                onClick={handleBulkRefresh}
-                disabled={Object.keys(selected).length === 0 || working}
-              >
-                Refresh Selected
+              disabled={Object.values(selected).filter(item => item.source === 'cache').length === 0 || working}
+              onClick={handleDeleteSelected}
+              style={{ 
+                padding: '6px 12px', 
+                backgroundColor: '#dc2626', 
+                color: 'white', 
+                border: 'none', 
+                borderRadius: '4px',
+                cursor: 'pointer',
+                fontSize: '14px',
+                opacity: (Object.values(selected).filter(item => item.source === 'cache').length === 0 || working) ? 0.5 : 1
+              }}
+            >
+              Delete selected
               </button>
+
               <button
-                className="btn btn-sm btn-info"
-                onClick={handleBulkExport}
-                disabled={Object.keys(selected).length === 0 || working}
-              >
-                Export Selected
+              disabled={working}
+              onClick={handleFullPrune}
+              style={{ 
+                padding: '6px 12px', 
+                backgroundColor: '#ea580c', 
+                color: 'white', 
+                border: 'none', 
+                borderRadius: '4px',
+                cursor: 'pointer',
+                fontSize: '14px',
+                opacity: working ? 0.5 : 1
+              }}
+            >
+              Full DB Prune
               </button>
+          </div>
+
+          {working && (
+            <div style={{ color: '#fbbf24', fontSize: '14px' }}>
+              Working…
+            </div>
+          )}
             </div>
 
-            <div className="view-controls">
-              <button
-                className="btn btn-sm btn-outline"
-                onClick={handleExportAll}
-                disabled={working || visibleRows.length === 0}
-              >
-                Export All ({visibleRows.length})
-              </button>
-              <label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <label style={{ color: '#d1d5db', fontSize: '14px' }}>Internal table scroll</label>
                 <input
                   type="checkbox"
                   checked={!!useInternalScroll}
-                  onChange={(e) => setUseInternalScroll(e.currentTarget.checked ? true : undefined)}
+            onChange={e => setUseInternalScroll(e.currentTarget.checked ? true : undefined)}
+            style={{ transform: 'scale(1.2)' }}
                 />
-                Internal Scroll
-              </label>
             </div>
           </div>
 
@@ -673,24 +528,30 @@ export default function DatabaseTab() {
                 onSelectAll={handleSelectAll}
                 onToggleSelection={toggleSelection}
                 onSort={handleHeaderSort}
-                onOpenDetails={openDetails}
-                onShowCachedContent={showCachedContent}
-                working={working}
-                useInternalScroll={useInternalScroll}
               />
 
-          {/* Pagination */}
+      {/* Simple Pagination */}
           {(() => {
             let totalPages
             if (totalCached != null) {
               totalPages = Math.max(1, Math.ceil(totalCached / limit))
             } else {
+          // if backend didn't provide total, use hasMore flag to expose next page
               totalPages = page + (hasMoreCached ? 1 : 0)
             }
             return (
-              <div className="pagination-section">
-                <div className="page-info">
-                  Showing {visibleRows.length} of {totalCached} entries
+          <div style={{ 
+            display: 'flex', 
+            justifyContent: 'space-between', 
+            alignItems: 'center', 
+            marginTop: '20px',
+            padding: '15px',
+            backgroundColor: '#1f2937',
+            borderRadius: '8px',
+            border: '1px solid #374151'
+          }}>
+            <div style={{ color: '#d1d5db', fontSize: '14px' }}>
+              Showing {visibleRows.length} of {totalCached || 'unknown'} entries
                 </div>
                 <Pagination
                   currentPage={page}
@@ -700,30 +561,6 @@ export default function DatabaseTab() {
               </div>
             )
           })()}
-        </>
-      )}
-
-      {activeView === 'analytics' && (
-        <DatabaseAnalytics
-          rows={combinedRows}
-          loading={listQuery.isLoading}
-        />
-      )}
-
-      {activeView === 'maintenance' && (
-        <DatabaseMaintenancePanel
-          onRefresh={() => {
-            queryClient.invalidateQueries(['cache-content'])
-            queryClient.invalidateQueries(['cache-stats'])
-            listQuery.refetch()
-            statsQuery.refetch()
-          }}
-        />
-      )}
-
-      {activeView === 'testing' && (
-        <DatabaseTestSuite />
-      )}
 
           <ConfirmationDialog
             isOpen={confirmationDialog.isOpen}
@@ -732,79 +569,6 @@ export default function DatabaseTab() {
             onConfirm={confirmationDialog.onConfirm}
             onCancel={() => setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })}
           />
-
-          {/* Cached Content Modal */}
-          {cachedContentModal.isOpen && (
-            <div className="modal-overlay" onClick={() => setCachedContentModal({...cachedContentModal, isOpen: false})}>
-              <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-                <div className="modal-header">
-                  <h2>📦 Cached Content: {cachedContentModal.title}</h2>
-                  <button 
-                    className="modal-close"
-                    onClick={() => setCachedContentModal({...cachedContentModal, isOpen: false})}
-                  >
-                    ✕
-                  </button>
-                </div>
-                <div className="modal-body">
-                  <div className="modal-info">
-                    <p><strong>IMDB:</strong> {cachedContentModal.imdbId} | <strong>Type:</strong> {cachedContentModal.type} | <strong>Torrents:</strong> {cachedContentModal.torrents.length}</p>
-                  </div>
-                  <div className="modal-stats">
-                    <strong>Cache Stats:</strong> {cachedContentModal.torrents.length} torrents found
-                  </div>
-                  <div className="modal-actions">
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => {
-                        setCachedContentModal({...cachedContentModal, isOpen: false})
-                        openDetails({
-                          imdb_id: cachedContentModal.imdbId,
-                          title: cachedContentModal.title,
-                          content_type: cachedContentModal.type,
-                          cache_key: cachedContentModal.cacheKey
-                        })
-                      }}
-                    >
-                      Open Full Details
-                    </button>
-                  </div>
-                  <div className="modal-table-container">
-                    <table className="modal-table">
-                      <thead>
-                        <tr>
-                          <th>Title</th>
-                          <th>Size</th>
-                          <th>Seeds</th>
-                          <th>Peers</th>
-                          <th>Quality</th>
-                          <th>Resolution</th>
-                          <th>Codec</th>
-                          <th>Audio</th>
-                          <th>Indexer</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {cachedContentModal.torrents.map((torrent: any, index: number) => (
-                          <tr key={index}>
-                            <td className="torrent-title">{torrent.title || 'Unknown Title'}</td>
-                            <td className="size">{formatBytes(torrent.size || 0)}</td>
-                            <td className="seeds">{torrent.seeders || 0}</td>
-                            <td>{torrent.leechers || 0}</td>
-                            <td className="quality">{torrent.quality || 'Unknown'}</td>
-                            <td className="resolution">{torrent.resolution || 'Unknown'}</td>
-                            <td className="codec">{torrent.codec || 'Unknown'}</td>
-                            <td className="audio">{torrent.audio || 'Unknown'}</td>
-                            <td className="indexer">{torrent.indexer || 'Unknown'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )
     }

@@ -748,6 +748,96 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 	})
 }
 
+// HandleRefreshCacheContent forces refresh of existing cached content by querying indexers again
+func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
+	var req CacheRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{
+			"error":   "Invalid request body",
+			"details": err.Error(),
+		})
+	}
+
+	// Validate request
+	if req.IMDBID == "" || req.Title == "" || req.ContentType == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "imdb_id, title, and content_type are required",
+		})
+	}
+
+	if req.ContentType != "movie" && req.ContentType != "series" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "content_type must be 'movie' or 'series'",
+		})
+	}
+
+	// Normalize imdb id
+	normalizedID := h.normalizeIMDBID(req.IMDBID)
+
+	// For series: ignore incoming title and derive canonical from DB/metadata
+	if req.ContentType == "series" {
+		// Try to decode incoming title if URL-encoded (best-effort for logs only)
+		if t, err := url.QueryUnescape(req.Title); err == nil {
+			req.Title = t
+		}
+		// Prefer CineMeta metadata title if available
+		if metaBytes, err := h.database.GetMetadata("cinemeta_" + normalizedID); err == nil && len(metaBytes) > 0 {
+			var meta model.MetaInfo
+			if json.Unmarshal(metaBytes, &meta) == nil && meta.Name != "" {
+				req.Title = meta.Name
+			}
+		} else {
+			// Fallback: use latest torrent_cache title for this IMDB ID
+			q := `SELECT title FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' ORDER BY created_at DESC LIMIT 1`
+			var title string
+			idNo := strings.TrimPrefix(normalizedID, "tt")
+			if err := h.database.QueryRow(q, normalizedID, idNo, "tt"+idNo).Scan(&title); err == nil && title != "" {
+				req.Title = h.extractSeriesTitle(title)
+			}
+		}
+		// Final cleanup: remove any episode counts or parenthetical suffixes
+		req.Title = strings.TrimSpace(regexp.MustCompile(`(?i)\s*\([^)]*episodes?\)\s*$`).ReplaceAllString(req.Title, ""))
+	} else {
+		// For movies, remove trailing brackets/parentheses
+		re := regexp.MustCompile(`(?i)\s*\(.*?\)\s*$`)
+		req.Title = strings.TrimSpace(re.ReplaceAllString(req.Title, ""))
+	}
+
+	log.Debugf("Cache UI: Force refreshing cache for %s %s (%s)", req.ContentType, req.Title, req.IMDBID)
+
+	// Process cache request with force refresh (bypass existing cache check)
+	result, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
+		IMDBID:      normalizedID,
+		Title:       req.Title,
+		ContentType: req.ContentType,
+		Year:        req.Year,
+	})
+
+	if err != nil {
+		log.Errorf("Cache UI: Failed to process cache refresh: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error":   "Failed to process cache refresh",
+			"details": err.Error(),
+		})
+	}
+
+	// notify listeners that a refresh was queued
+	go publishCacheEvent("cache_refreshed", map[string]interface{}{"imdb_id": result.IMDBID, "request_id": result.RequestID, "title": result.Title, "requested_at": result.CreatedAt})
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Cache refresh submitted for %s %s", req.ContentType, req.Title),
+		"data": fiber.Map{
+			"request_id":   result.RequestID,
+			"imdb_id":      result.IMDBID,
+			"title":        result.Title,
+			"content_type": result.ContentType,
+			"status":       result.Status,
+			"requested_at": result.CreatedAt,
+		},
+	})
+}
+
 // HandleGetSeriesDetails returns detailed information about a series including all episodes
 func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 	if h == nil || h.database == nil {

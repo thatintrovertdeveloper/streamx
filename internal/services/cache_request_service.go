@@ -109,6 +109,36 @@ func (s *CacheRequestService) ProcessCacheRequest(request CacheRequest) (*CacheR
 	return result, nil
 }
 
+// ProcessCacheRequestForce processes a cache request with force refresh (bypasses existing cache check)
+func (s *CacheRequestService) ProcessCacheRequestForce(request CacheRequest) (*CacheRequestResult, error) {
+	log.Debugf("Cache Request: Processing force refresh request for %s %s (%s)", request.ContentType, request.Title, request.IMDBID)
+
+	// Generate request ID
+	requestID := fmt.Sprintf("refresh_%s_%d", request.IMDBID, time.Now().Unix())
+
+	// Create initial result
+	result := &CacheRequestResult{
+		RequestID:   requestID,
+		IMDBID:      request.IMDBID,
+		Title:       request.Title,
+		ContentType: request.ContentType,
+		Year:        request.Year,
+		Status:      "processing",
+		CreatedAt:   time.Now(),
+	}
+
+	// Store request in database
+	if err := s.storeCacheRequest(result); err != nil {
+		log.Errorf("Cache Request: Failed to store force refresh request: %v", err)
+		return nil, err
+	}
+
+	// Process asynchronously with force flag
+	go s.processCacheRequestAsyncForce(result)
+
+	return result, nil
+}
+
 // processCacheRequestAsync processes the cache request in the background
 func (s *CacheRequestService) processCacheRequestAsync(result *CacheRequestResult) {
 	log.Debugf("Cache Request: Starting async processing for %s", result.RequestID)
@@ -126,6 +156,31 @@ func (s *CacheRequestService) processCacheRequestAsync(result *CacheRequestResul
 		result.Error = err.Error()
 	} else {
 		log.Debugf("Cache Request: Successfully cached %s with %d torrents", result.RequestID, torrentCount)
+		result.Status = "completed"
+		result.TorrentCount = torrentCount
+	}
+
+	result.CompletedAt = time.Now()
+	s.updateCacheRequest(result)
+}
+
+// processCacheRequestAsyncForce processes the cache request in the background with force refresh
+func (s *CacheRequestService) processCacheRequestAsyncForce(result *CacheRequestResult) {
+	log.Debugf("Cache Request: Starting async force refresh processing for %s", result.RequestID)
+
+	// Update status to processing
+	result.Status = "processing"
+	s.updateCacheRequest(result)
+
+	// Perform the actual caching with force refresh
+	torrentCount, err := s.performCachingForce(result.IMDBID, result.Title, result.ContentType, result.Year)
+
+	if err != nil {
+		log.Warnf("Cache Request: Failed to force refresh cache %s: %v", result.RequestID, err)
+		result.Status = "failed"
+		result.Error = err.Error()
+	} else {
+		log.Debugf("Cache Request: Successfully force refreshed %s with %d torrents", result.RequestID, torrentCount)
 		result.Status = "completed"
 		result.TorrentCount = torrentCount
 	}
@@ -341,6 +396,211 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	}
 
 	log.Infof("Cache Request: Successfully cached %d torrents for %s (after filters)", len(filtered), title)
+	return len(filtered), nil
+}
+
+// performCachingForce performs the actual content caching with force refresh (bypasses existing cache check)
+func (s *CacheRequestService) performCachingForce(imdbID, title, contentType string, year int) (int, error) {
+	log.Debugf("Cache Request: Force refreshing cache for %s %s (%s)", contentType, title, imdbID)
+
+	// Defensive: ensure we have a Prowlarr client before performing searches.
+	if s.prowlarr == nil {
+		log.Warnf("Cache Request: no Prowlarr client configured for force refreshing %s (%s) - aborting cache request", title, imdbID)
+		return 0, fmt.Errorf("prowlarr client unavailable")
+	}
+
+	// Normalize cache key
+	var cacheKey string
+	if contentType == "movie" {
+		cacheKey = fmt.Sprintf("movie:%s", imdbID)
+		// For movies, force refresh even if already cached
+		log.Infof("Cache Request: Force refreshing movie %s (%s) - bypassing existing cache check", title, imdbID)
+	} else {
+		cacheKey = fmt.Sprintf("series:%s", imdbID)
+		// For series, force refresh even if already cached
+		log.Infof("Cache Request: Force refreshing series %s (%s) - bypassing existing cache check", title, imdbID)
+	}
+
+	var torrents []*prowlarr.Torrent
+	var err error
+
+	// Search for torrents based on content type
+	if contentType == "movie" {
+		searchQuery := title
+		if year > 0 {
+			searchQuery = fmt.Sprintf("%s %d", title, year)
+		}
+		torrents, err = s.prowlarr.SearchMoviesByTags(searchQuery, []int{})
+	} else if contentType == "series" {
+		torrents, err = s.prowlarr.SearchSeriesByTags(title, []int{})
+	} else {
+		return 0, fmt.Errorf("unsupported content type: %s", contentType)
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("failed to search torrents: %v", err)
+	}
+
+	if len(torrents) == 0 {
+		return 0, fmt.Errorf("no torrents found for %s", title)
+	}
+
+	// Parse and adapt torrents; keep only those with correct metadata
+	parsedRecords := make([]*StreamRecord, 0, len(torrents))
+	for _, t := range torrents {
+		rec, err := s.torrentService.ParseTorrentTitle(&StreamRecord{
+			ContentType: contentType,
+			ID:          imdbID,
+			MetaInfo:    &model.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
+			Torrent:     t,
+		})
+		if err != nil {
+			log.Warnf("Cache Request: Failed to parse torrent title %s: %v", t.Title, err)
+			continue
+		}
+		parsedRecords = append(parsedRecords, rec)
+	}
+
+	// Acceptance rules: only persist torrents with correct information
+	valid := make([]*StreamRecord, 0, len(parsedRecords))
+	reqIMDB := parseIMDBID(imdbID)
+	for _, r := range parsedRecords {
+		if r == nil || r.Torrent == nil {
+			continue
+		}
+		// Accept if torrent carries imdb id that matches
+		if r.Torrent.Imdb != 0 && r.Torrent.Imdb == reqIMDB {
+			valid = append(valid, r)
+			continue
+		}
+		if contentType == "series" {
+			// Require parsed season and episode for series
+			if r.TitleInfo != nil && r.TitleInfo.FromSeason > 0 && r.TitleInfo.Episode > 0 {
+				valid = append(valid, r)
+			}
+		} else {
+			// Movies: accept if title similar
+			if r.TitleInfo != nil && s.titleMatches(r.TitleInfo.Title, title) {
+				valid = append(valid, r)
+			}
+		}
+	}
+
+	if len(valid) == 0 {
+		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
+	}
+
+	// Apply user-defined filtering preferences at cache time using a single source of truth (userData)
+	// If userData is not set, skip this step (or set it via handler to defaults)
+	excludeFilter := func(r *StreamRecord) bool { return false }
+	if s.userData != nil {
+		// Use centralized FilteringService for cache-time filtering
+		fs := getFilteringService()
+		f := fs.CreateExcludeFilter(s.userData)
+		excludeFilter = func(r *StreamRecord) bool {
+			adapter := &streamRecordFilterAdapter{r}
+			return f(adapter)
+		}
+	}
+	filtered := make([]*StreamRecord, 0, len(valid))
+	for _, r := range valid {
+		if !excludeFilter(r) {
+			filtered = append(filtered, r)
+		}
+	}
+	// Apply minSeeders gating before persisting: use only global CacheService default
+	effectiveMinSeeders := -1
+	if s.cacheService != nil {
+		effectiveMinSeeders = s.cacheService.GetDefaultMinSeeders()
+	}
+	if effectiveMinSeeders > 0 {
+		kept := make([]*StreamRecord, 0, len(filtered))
+		removed := 0
+		for _, r := range filtered {
+			if int(r.Torrent.Seeders) < effectiveMinSeeders {
+				removed++
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if removed > 0 {
+			log.Infof("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
+		}
+		filtered = kept
+	}
+
+	// For series, ensure only records with explicit season & episode are persisted
+	if contentType == "series" {
+		complete := make([]*StreamRecord, 0, len(filtered))
+		removed := 0
+		for _, r := range filtered {
+			if r == nil || r.TitleInfo == nil {
+				removed++
+				continue
+			}
+			if r.TitleInfo.FromSeason <= 0 || r.TitleInfo.Episode <= 0 {
+				// Skip incomplete entries (no season/episode)
+				removed++
+				continue
+			}
+			complete = append(complete, r)
+		}
+		if removed > 0 {
+			log.Infof("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
+		}
+		filtered = complete
+		if len(filtered) == 0 {
+			return 0, fmt.Errorf("no usable series torrents with season/episode metadata for %s", title)
+		}
+	}
+	if len(filtered) == 0 {
+		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
+	}
+
+	// Persist per-entry prune config if provided in userData (validate and store in metadata)
+	if s.userData != nil {
+		pruneKey := fmt.Sprintf("prune_cfg_%s", cacheKey)
+		cfg := make(map[string]interface{})
+
+		if v := s.userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				cfg["pruneTopN"] = n
+			} else {
+				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
+			}
+		}
+
+		if v := s.userData.GetMinSeeders(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				cfg["minSeeders"] = n
+			} else {
+				log.Warnf("CacheRequest: invalid minSeeders provided: %s", v)
+			}
+		}
+
+		if len(cfg) > 0 && s.database != nil {
+			if data, err := json.Marshal(cfg); err == nil {
+				if err := s.database.SetMetadata(pruneKey, "prune_cfg", data); err == nil {
+					log.Infof("CacheRequest: Stored per-entry prune config for %s: %v", cacheKey, cfg)
+				} else {
+					log.Warnf("CacheRequest: failed to persist prune config for %s: %v", cacheKey, err)
+				}
+			}
+		}
+	}
+
+	// Persist grouped results (episodes aggregated for series)
+	if contentType == "series" {
+		if err := s.torrentService.PersistResultsByEpisode("series", imdbID, filtered); err != nil {
+			log.Warnf("Cache Request: Persist by episode failed: %v", err)
+		}
+	} else {
+		if err := s.torrentService.PersistResults("movie", imdbID, 0, 0, filtered); err != nil {
+			log.Warnf("Cache Request: Persist movie failed: %v", err)
+		}
+	}
+
+	log.Infof("Cache Request: Successfully force refreshed %d torrents for %s (after filters)", len(filtered), title)
 	return len(filtered), nil
 }
 
