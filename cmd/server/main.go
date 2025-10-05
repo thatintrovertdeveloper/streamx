@@ -1127,8 +1127,13 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Head("/:userData/download/:infoHash/:fileID", add.HandleDownload)
 
 	// Configuration routes (UI persists config to YAML via new endpoints)
-	app.Get("/configure", static.HandleConfigure)
-	app.Get("/:userData/configure", static.HandleConfigure)
+	app.Get("/configure", func(c *fiber.Ctx) error {
+		return c.Redirect("/settings", 302)
+	})
+	app.Get("/:userData/configure", func(c *fiber.Ctx) error {
+		userData := c.Params("userData")
+		return c.Redirect("/settings?userData="+userData, 302)
+	})
 	app.Get("/cache-stats", add.HandleCacheStats)
 	app.Get("/cache-stats/by-type", add.HandleCacheStatsByType)
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
@@ -1538,8 +1543,8 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// Web UI routes (SPA fallback - serves built React app)
 	// This should come after API routes to avoid conflicts
-	app.Get("/new/*", static.HandleNewWebUI)
-	app.Get("/*", static.HandleWebUI)
+	// Serve only the new UI for all web routes
+	app.Get("/*", static.HandleNewWebUI)
 }
 
 // /debug/certs - reports certificate existence and expiration
