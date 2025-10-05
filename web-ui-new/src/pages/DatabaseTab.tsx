@@ -327,6 +327,71 @@ export default function DatabaseTab() {
     }
   }
 
+  const handleForceRefresh = async () => {
+    if (Object.keys(selected).length === 0) {
+      showNotification('error', 'Please select items to force refresh.')
+      return
+    }
+    
+    try {
+      setWorking(true)
+      
+      // Force refresh each selected item using targeted cache key refresh
+      let successCount = 0
+      let errorCount = 0
+      
+      for (const item of Object.values(selected)) {
+        if (item.cache_key) {
+          try {
+            // Use the new targeted refresh endpoint for specific cache keys
+            const response = await api.post(`/api/cache/refresh/${encodeURIComponent(item.cache_key)}`)
+            
+            if (response.data?.status === 'success') {
+              successCount++
+            } else {
+              errorCount++
+            }
+          } catch (itemError) {
+            console.error(`Failed to refresh ${item.title}:`, itemError)
+            errorCount++
+          }
+        } else if (item.imdb_id) {
+          // Fallback to full refresh if no cache key available
+          try {
+            const row = combinedRows.find(r => r.key === item.key)
+            const response = await api.post('/api/cache/refresh', {
+              imdb_id: item.imdb_id,
+              title: item.title,
+              content_type: item.content_type,
+              year: row?.year
+            })
+            
+            if (response.data?.status === 'success') {
+              successCount++
+            } else {
+              errorCount++
+            }
+          } catch (itemError) {
+            console.error(`Failed to refresh ${item.title}:`, itemError)
+            errorCount++
+          }
+        }
+      }
+      
+      if (successCount > 0) {
+        showNotification('success', `Force refreshed ${successCount} items. ${errorCount > 0 ? `${errorCount} failed.` : ''}`)
+        setSelected({})
+        await listQuery.refetch()
+      } else {
+        showNotification('error', `Failed to refresh all ${errorCount} items.`)
+      }
+    } catch (error) {
+      showNotification('error', 'Failed to force refresh items. Please try again.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
   const handleFindMissing = async () => {
     const seriesItems = Object.values(selected).filter(item => item.content_type === 'series')
     if (seriesItems.length === 0) {
@@ -432,13 +497,32 @@ export default function DatabaseTab() {
       }}>
         <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
           {/* Action buttons */}
-          <div style={{ display: 'flex', gap: '10px' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
               <button
                 disabled={Object.keys(selected).length === 0 || working}
-              onClick={handleRenewTorrents}
+                onClick={handleRenewTorrents}
+                title="Renew torrents for selected items - adds new torrents without removing existing ones"
+                style={{ 
+                  padding: '6px 12px', 
+                  backgroundColor: '#3b82f6', 
+                  color: 'white', 
+                  border: 'none', 
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
+                }}
+              >
+                Renew Torrents
+              </button>
+
+            <button
+              disabled={Object.keys(selected).length === 0 || working}
+              onClick={handleForceRefresh}
+              title="Force refresh selected items - bypasses existing cache and queries indexers again for new torrents"
               style={{ 
                 padding: '6px 12px', 
-                backgroundColor: '#3b82f6', 
+                backgroundColor: '#f59e0b', 
                 color: 'white', 
                 border: 'none', 
                 borderRadius: '4px',
@@ -447,7 +531,7 @@ export default function DatabaseTab() {
                 opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
               }}
             >
-              Renew Torrents
+              Force Refresh
             </button>
 
             <button

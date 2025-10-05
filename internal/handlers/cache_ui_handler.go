@@ -15,6 +15,7 @@ import (
 
 	"gitlab.com/dx616b/streamx/internal/database"
 	"gitlab.com/dx616b/streamx/internal/model"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/services"
 
@@ -828,6 +829,96 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 		"status":  "success",
 		"message": fmt.Sprintf("Cache refresh submitted for %s %s", req.ContentType, req.Title),
 		"data": fiber.Map{
+			"request_id":   result.RequestID,
+			"imdb_id":      result.IMDBID,
+			"title":        result.Title,
+			"content_type": result.ContentType,
+			"status":       result.Status,
+			"requested_at": result.CreatedAt,
+		},
+	})
+}
+
+// HandleRefreshCacheKey handles requests to force refresh a specific cache key (episode or movie)
+func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
+	cacheKey := c.Params("cacheKey")
+	if cacheKey == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "cache_key parameter is required",
+		})
+	}
+
+	// Convert API display format to database storage format
+	// API uses: movie_tt0289043, series_tt2364582
+	// Database uses: movie:tt0289043, series:tt2364582:s01e01
+	dbCacheKey := strings.ReplaceAll(cacheKey, "_", ":")
+
+	log.Infof("Cache UI: Force refreshing specific cache key: %s (converted to DB format: %s)", cacheKey, dbCacheKey)
+
+	// Get the existing cache entry to extract metadata
+	existingData, err := h.database.GetTorrentResults(dbCacheKey)
+	if err != nil {
+		log.Errorf("Cache UI: Failed to get existing cache data for %s: %v", cacheKey, err)
+		return c.Status(404).JSON(fiber.Map{
+			"error": "Cache entry not found",
+		})
+	}
+
+	// Parse the existing data to get metadata
+	var cachedRecords []appmodel.CachedStreamRecord
+	if err := json.Unmarshal(existingData, &cachedRecords); err != nil {
+		log.Errorf("Cache UI: Failed to parse cached data for %s: %v", cacheKey, err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to parse existing cache data",
+		})
+	}
+
+	if len(cachedRecords) == 0 {
+		return c.Status(404).JSON(fiber.Map{
+			"error": "No cached records found",
+		})
+	}
+
+	// Extract metadata from the first record
+	firstRecord := cachedRecords[0]
+	imdbID := firstRecord.ID
+	contentType := firstRecord.ContentType
+	title := firstRecord.MetaInfo.Name
+	season := firstRecord.Season
+	episode := firstRecord.Episode
+
+	log.Infof("Cache UI: Refreshing %s %s (%s) - Season: %d, Episode: %d", contentType, title, imdbID, season, episode)
+
+	// Process cache request with force refresh for this specific entry
+	result, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
+		IMDBID:      imdbID,
+		Title:       title,
+		ContentType: contentType,
+		Year:        0, // We don't have year info in cached records
+	})
+
+	if err != nil {
+		log.Errorf("Cache UI: Failed to process cache refresh for %s: %v", cacheKey, err)
+		return c.Status(500).JSON(fiber.Map{
+			"error":   "Failed to process cache refresh",
+			"details": err.Error(),
+		})
+	}
+
+	// notify listeners that a refresh was queued
+	go publishCacheEvent("cache_refreshed", map[string]interface{}{
+		"cache_key":    cacheKey,
+		"imdb_id":      result.IMDBID,
+		"request_id":   result.RequestID,
+		"title":        result.Title,
+		"requested_at": result.CreatedAt,
+	})
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Cache refresh submitted for %s %s", contentType, title),
+		"data": fiber.Map{
+			"cache_key":    cacheKey, // Return original API format
 			"request_id":   result.RequestID,
 			"imdb_id":      result.IMDBID,
 			"title":        result.Title,

@@ -1484,6 +1484,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/api/cache/series/:imdbId/request-missing", cacheUIHandler.HandleRequestSeriesMissing)
 	app.Post("/api/cache/request", cacheUIHandler.HandleRequestCacheContent)
 	app.Post("/api/cache/refresh", cacheUIHandler.HandleRefreshCacheContent)
+	app.Post("/api/cache/refresh/:cacheKey", cacheUIHandler.HandleRefreshCacheKey)
 	app.Delete("/api/cache/content/:cacheKey", cacheUIHandler.HandleDeleteCachedContent)
 	app.Delete("/api/cache/clear", cacheUIHandler.HandleClearCache)
 	app.Post("/api/cache/cleanup-duplicates", cacheUIHandler.HandleCleanupDuplicates)
