@@ -1,0 +1,336 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+
+	"gitlab.com/dx616b/streamx/internal/database"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
+	"gitlab.com/dx616b/streamx/internal/tmdb"
+	"gitlab.com/dx616b/streamx/internal/trakt"
+)
+
+// TMDBService handles TMDB-related operations
+type TMDBService struct {
+	tmdbClient     *tmdb.TMDB
+	tmdbCache      *tmdb.TMDBCache
+	database       *database.Database
+	prowlarrClient *prowlarr.Prowlarr
+}
+
+// NewTMDBService creates a new TMDB service instance
+func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClient *prowlarr.Prowlarr) *TMDBService {
+	tmdbClient := tmdb.NewTMDB(tmdbAPIKey)
+	var tmdbCache *tmdb.TMDBCache
+	if tmdbClient != nil {
+		tmdbCache = tmdb.NewTMDBCache(tmdbClient)
+		log.Infof("TMDB Service: TMDB client initialized successfully")
+	} else {
+		log.Warnf("TMDB Service: TMDB client not initialized - API key: %s", map[bool]string{true: "provided", false: "missing"}[tmdbAPIKey != ""])
+	}
+
+	return &TMDBService{
+		tmdbClient:     tmdbClient,
+		tmdbCache:      tmdbCache,
+		database:       database,
+		prowlarrClient: prowlarrClient,
+	}
+}
+
+// IsAvailable returns true if TMDB service is properly initialized
+func (ts *TMDBService) IsAvailable() bool {
+	return ts.tmdbClient != nil && ts.tmdbCache != nil && ts.database != nil
+}
+
+// StartNightlyPreCaching starts the nightly TMDB pre-caching routine
+func (ts *TMDBService) StartNightlyPreCaching() {
+	if !ts.IsAvailable() {
+		log.Warn("TMDB Service: Nightly pre-caching not started - service not available")
+		return
+	}
+
+	log.Info("TMDB Service: Starting nightly pre-caching routine")
+
+	// Calculate time until 2:00 AM
+	now := time.Now()
+	targetTime := time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
+	if targetTime.Before(now) {
+		targetTime = targetTime.Add(24 * time.Hour)
+	}
+	duration := targetTime.Sub(now)
+
+	log.Infof("TMDB Service: Next TMDB pre-caching scheduled in %v at %v", duration, targetTime.Format("2006-01-02 15:04:05"))
+
+	// Wait until 2:00 AM
+	time.Sleep(duration)
+
+	// Run pre-caching every 24 hours
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+
+	for {
+		log.Info("TMDB Service: Starting scheduled TMDB pre-caching")
+		ts.PreCacheTMDBMovies()
+		log.Info("TMDB Service: Scheduled TMDB pre-caching completed")
+
+		// Wait for next tick
+		<-ticker.C
+	}
+}
+
+// PreCacheTMDBMovies pre-caches movies from TMDB
+func (ts *TMDBService) PreCacheTMDBMovies() {
+	ts.preCacheTMDBMoviesWithForce(false)
+}
+
+// PreCacheTMDBMoviesForce pre-caches TMDB movies with force refresh
+func (ts *TMDBService) PreCacheTMDBMoviesForce() {
+	ts.preCacheTMDBMoviesWithForce(true)
+}
+
+// preCacheTMDBMoviesWithForce pre-caches movies from TMDB with optional force refresh
+func (ts *TMDBService) preCacheTMDBMoviesWithForce(forceRefresh bool) {
+	log.Debugf("TMDB Service: Pre-caching TMDB movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsAvailable() {
+		log.Warn("TMDB Service: Skipping TMDB movies - service not available")
+		return
+	}
+
+	log.Info("TMDB Service: TMDB pre-caching starting...")
+
+	// Pre-cache popular movies (5 pages = 100 movies)
+	for page := 1; page <= 5; page++ {
+		movies, err := ts.tmdbCache.GetPopularMovies(page)
+		if err != nil {
+			log.Errorf("TMDB Service: Failed to get TMDB popular movies (page %d): %v", page, err)
+			continue
+		}
+		ts.preCacheTMDBMoviesFromList(movies, fmt.Sprintf("TMDB popular movies (page %d)", page), forceRefresh)
+	}
+
+	// Pre-cache top rated movies (5 pages = 100 movies)
+	for page := 1; page <= 5; page++ {
+		movies, err := ts.tmdbCache.GetTopRatedMovies(page)
+		if err != nil {
+			log.Errorf("TMDB Service: Failed to get TMDB top rated movies (page %d): %v", page, err)
+			continue
+		}
+		ts.preCacheTMDBMoviesFromList(movies, fmt.Sprintf("TMDB top rated movies (page %d)", page), forceRefresh)
+	}
+
+	// Pre-cache upcoming movies (3 pages = 60 movies)
+	for page := 1; page <= 3; page++ {
+		movies, err := ts.tmdbCache.GetUpcomingMovies(page)
+		if err != nil {
+			log.Errorf("TMDB Service: Failed to get TMDB upcoming movies (page %d): %v", page, err)
+			continue
+		}
+		ts.preCacheTMDBMoviesFromList(movies, fmt.Sprintf("TMDB upcoming movies (page %d)", page), forceRefresh)
+	}
+
+	// Pre-cache now playing movies (3 pages = 60 movies)
+	for page := 1; page <= 3; page++ {
+		movies, err := ts.tmdbCache.GetNowPlayingMovies(page)
+		if err != nil {
+			log.Errorf("TMDB Service: Failed to get TMDB now playing movies (page %d): %v", page, err)
+			continue
+		}
+		ts.preCacheTMDBMoviesFromList(movies, fmt.Sprintf("TMDB now playing movies (page %d)", page), forceRefresh)
+	}
+
+	// Pre-cache movies by genre (Action, Comedy, Drama, Horror, Sci-Fi)
+	genres := map[string]int{
+		"Action": 28,
+		"Comedy": 35,
+		"Drama":  18,
+		"Horror": 27,
+		"Sci-Fi": 878,
+	}
+
+	for genreName, genreID := range genres {
+		for page := 1; page <= 2; page++ {
+			movies, err := ts.tmdbCache.GetMoviesByGenre(genreID, page)
+			if err != nil {
+				log.Errorf("TMDB Service: Failed to get TMDB %s movies (page %d): %v", genreName, page, err)
+				continue
+			}
+			ts.preCacheTMDBMoviesFromList(movies, fmt.Sprintf("TMDB %s movies (page %d)", genreName, page), forceRefresh)
+		}
+	}
+
+	// Pre-cache movies by year (current year and previous 2 years)
+	currentYear := time.Now().Year()
+	for year := currentYear; year >= currentYear-2; year-- {
+		for page := 1; page <= 2; page++ {
+			movies, err := ts.tmdbCache.GetMoviesByYear(year, page)
+			if err != nil {
+				log.Errorf("TMDB Service: Failed to get TMDB movies for year %d (page %d): %v", year, page, err)
+				continue
+			}
+			ts.preCacheTMDBMoviesFromList(movies, fmt.Sprintf("TMDB movies %d (page %d)", year, page), forceRefresh)
+		}
+	}
+
+	log.Info("TMDB Service: TMDB pre-caching completed")
+}
+
+// preCacheTMDBMoviesFromList pre-caches a list of TMDB movies
+func (ts *TMDBService) preCacheTMDBMoviesFromList(movies []tmdb.TMDBMovie, source string, forceRefresh bool) {
+	if len(movies) == 0 {
+		return
+	}
+
+	log.Infof("TMDB Service: Pre-caching %d movies from %s", len(movies), source)
+
+	for _, movie := range movies {
+		// Convert TMDB movie to TraktMovie format for consistency
+		traktMovie := &trakt.TraktMovie{
+			Title: movie.Title,
+			Year:  ts.extractYearFromDate(movie.ReleaseDate),
+			IDs: struct {
+				Trakt int    `json:"trakt"`
+				Slug  string `json:"slug"`
+				IMDB  string `json:"imdb"`
+				TMDB  int    `json:"tmdb"`
+			}{
+				TMDB: movie.ID,
+			},
+		}
+
+		// Create MetaInfo for torrent search
+		metaInfo := &appmodel.MetaInfo{
+			Name:     movie.Title,
+			FromYear: traktMovie.Year,
+			ToYear:   traktMovie.Year,
+			IMDBID:   0, // TMDB doesn't provide IMDB ID directly
+		}
+
+		// Pre-cache torrents for this movie
+		ts.preCacheMovieTorrents(metaInfo, source, forceRefresh)
+	}
+}
+
+// extractYearFromDate extracts year from date string
+func (ts *TMDBService) extractYearFromDate(dateStr string) int {
+	if dateStr == "" {
+		return 0
+	}
+
+	// Parse date string (format: "2023-12-25")
+	if len(dateStr) >= 4 {
+		if year, err := strconv.Atoi(dateStr[:4]); err == nil {
+			return year
+		}
+	}
+	return 0
+}
+
+// preCacheMovieTorrents pre-caches torrents for a movie
+func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source string, forceRefresh bool) {
+	if metaInfo.Name == "" || metaInfo.FromYear == 0 {
+		return
+	}
+
+	if ts.prowlarrClient == nil {
+		log.Debug("TMDB Service: Prowlarr client not available, skipping torrent search")
+		return
+	}
+
+	// Create cache key for movie
+	cacheKey := fmt.Sprintf("movie:%s_%d", metaInfo.Name, metaInfo.FromYear)
+
+	// Check if already cached (unless force refresh)
+	if !forceRefresh && ts.database != nil {
+		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+			log.Debugf("TMDB Service: Movie %s (%d) already cached, skipping", metaInfo.Name, metaInfo.FromYear)
+			return
+		}
+	}
+
+	// Search for torrents
+	searchQuery := fmt.Sprintf("%s %d", metaInfo.Name, metaInfo.FromYear)
+	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
+
+	// Search for torrents using Prowlarr (no tag filtering for TMDB)
+	torrents, err := ts.prowlarrClient.SearchMoviesByTags(searchQuery, []int{})
+	if err != nil {
+		log.Warnf("TMDB Service: Failed to search torrents for %s: %v", searchQuery, err)
+		return
+	}
+
+	if len(torrents) == 0 {
+		log.Debugf("TMDB Service: No torrents found for %s", searchQuery)
+		return
+	}
+
+	// Fetch InfoHash concurrently for all torrents (parallel for speed)
+	if ts.prowlarrClient != nil {
+		var wg sync.WaitGroup
+		semaphore := make(chan struct{}, 10) // Limit concurrent requests
+
+		for i := range torrents {
+			torrent := torrents[i]
+			if torrent.InfoHash == "" {
+				wg.Add(1)
+				go func(t *prowlarr.Torrent) {
+					defer wg.Done()
+					semaphore <- struct{}{}
+					defer func() { <-semaphore }()
+
+					enriched, err := ts.prowlarrClient.FetchInfoHash(t)
+					if err == nil && enriched.InfoHash != "" {
+						t.InfoHash = enriched.InfoHash
+						t.MagnetUri = enriched.MagnetUri
+					}
+				}(torrent)
+			}
+		}
+		wg.Wait()
+		log.Debugf("TMDB Service: Fetched InfoHash for %d torrents", len(torrents))
+	}
+
+	// Convert to canonical cached stream records
+	var records []appmodel.CachedStreamRecord
+	for _, torrent := range torrents {
+		// Parse torrent title to get metadata
+		titleInfo := titleparser.Parse(torrent.Title)
+
+		record := appmodel.CachedStreamRecord{
+			ContentType: "movie",
+			ID:          fmt.Sprintf("movie:%s_%d", metaInfo.Name, metaInfo.FromYear),
+			MetaInfo:    metaInfo,
+			Torrent:     torrent,
+			TitleInfo:   titleInfo,
+		}
+		records = append(records, record)
+	}
+
+	// Cache the results
+	if ts.database != nil && len(records) > 0 {
+		data, err := json.Marshal(records)
+		if err != nil {
+			log.Errorf("TMDB Service: Failed to marshal torrent records for %s: %v", searchQuery, err)
+			return
+		}
+
+		err = ts.database.SetTorrentResults(
+			cacheKey,
+			"", // IMDB ID not available from TMDB
+			metaInfo.Name,
+			"movie",
+			data,
+		)
+		if err != nil {
+			log.Errorf("TMDB Service: Failed to cache torrent results for %s: %v", searchQuery, err)
+		} else {
+			log.Infof("TMDB Service: Cached %d torrents for %s (%s)", len(records), metaInfo.Name, source)
+		}
+	}
+}

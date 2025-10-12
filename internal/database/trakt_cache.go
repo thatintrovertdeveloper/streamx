@@ -791,6 +791,41 @@ func (tc *TraktCache) GetShowsByYear(year int, limit int) ([]*trakt.TraktShow, e
 	return deduplicated[:min(len(deduplicated), limit)], nil
 }
 
+// GetPlayedMovies caches and retrieves played movies for a given period
+func (tc *TraktCache) GetPlayedMovies(period string, limit int) ([]*trakt.TraktMovie, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	category := fmt.Sprintf("movies_played_%s_%d", period, limit)
+
+	// Try cache first
+	if movies := tc.getCachedMovies(category); movies != nil {
+		log.Debugf("Trakt Cache: Using %d cached played movies for period %s", len(movies), period)
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	// Fetch from API with double limit for deduplication
+	fetchLimit := limit * 2
+	log.Debugf("Trakt Cache: Fetching %d played movies for period %s from API", fetchLimit, period)
+
+	if tc.client == nil {
+		return nil, fmt.Errorf("trakt client not configured")
+	}
+
+	movies, err := tc.client.GetPlayedMovies(period, fetchLimit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch played movies: %v", err)
+	}
+
+	// Deduplicate and cache
+	deduplicated := tc.deduplicateMovies(movies)
+	tc.cacheMovies(category, deduplicated, "played")
+	log.Infof("Trakt Cache: Cached %d played movies for period %s", len(deduplicated), period)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
 // Helper function for min
 func min(a, b int) int {
 	if a < b {

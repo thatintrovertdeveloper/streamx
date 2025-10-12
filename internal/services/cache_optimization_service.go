@@ -461,14 +461,14 @@ func (cos *CacheOptimizationService) CleanupAmbiguousSeriesEntries() {
 		return
 	}
 
-	// Find all series-level entries without season/episode (cache_key pattern: series:ttXXXXXXX with no :sXX suffix)
+	// Find all series-level entries without season/episode (cache_key pattern: series:ttXXXXXXX with only 2 parts)
 	query := `
-		SELECT cache_key, imdb_id, title 
-		FROM torrent_cache 
-		WHERE content_type = 'series' 
+		SELECT cache_key, imdb_id, title
+		FROM torrent_cache
+		WHERE content_type = 'series'
 		  AND dimension = 'series'
 		  AND scope = 'global'
-		  AND cache_key NOT LIKE '%:s%'
+		  AND cache_key NOT LIKE 'series:%:%:%'
 	`
 
 	rows, err := cos.database.Query(query)

@@ -570,15 +570,7 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 	var err error
 	totalRecords := 0
 
-	// Check if we should stop before starting
-	isStopped := func() bool {
-		select {
-		case <-stopCh:
-			return true
-		default:
-			return false
-		}
-	}
+	// Note: Removed isStopped function since we no longer have per-season search fallback
 
 	// Helper function to send all torrent records
 	sendAllRecords := func(torrents []*prowlarr.Torrent) {
@@ -613,24 +605,16 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 		sendDuration := time.Since(sendStart)
 		log.Infof("Pipeline: Sent %d torrents to pipeline in %.1fs", len(torrents), sendDuration.Seconds())
 	} else {
+		// Search for entire series (all seasons) - much more efficient
 		torrents, err = r.Prowlarr.SearchSeriesTorrents(r.Indexer, r.MetaInfo.Name)
 		if err != nil {
 			log.Errorf("Pipeline: Series search failed on %s: %v", r.Indexer.Name, err)
 			return err
 		}
 
-		log.Infof("Pipeline: Series search completed on %s - found %d torrents", r.Indexer.Name, len(torrents))
+		log.Infof("Pipeline: Series search completed on %s - found %d torrents (all seasons)", r.Indexer.Name, len(torrents))
 		sendAllRecords(torrents)
-		if !isStopped() && len(torrents) == r.Indexer.Capabilities.LimitDefaults && r.Indexer.Capabilities.LimitDefaults > 0 {
-			log.Infof("Pipeline: Searching for season-specific torrents on %s", r.Indexer.Name)
-			seasonTorrents, seasonErr := r.Prowlarr.SearchSeasonTorrents(r.Indexer, r.MetaInfo.Name, r.Season)
-			if seasonErr != nil {
-				log.Warnf("Pipeline: Season search failed on %s: %v", r.Indexer.Name, seasonErr)
-			} else {
-				log.Infof("Pipeline: Season search completed on %s - found %d additional torrents", r.Indexer.Name, len(seasonTorrents))
-				sendAllRecords(seasonTorrents)
-			}
-		}
+		// Note: Removed per-season search fallback - whole series search gets all seasons
 	}
 
 	log.Infof("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)

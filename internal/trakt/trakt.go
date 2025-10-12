@@ -39,12 +39,8 @@ type TraktMovie struct {
 	Genres        []string `json:"genres"`
 	Certification string   `json:"certification"`
 	Images        *struct {
-		Poster *struct {
-			Full string `json:"full"`
-		} `json:"poster"`
-		Fanart *struct {
-			Full string `json:"full"`
-		} `json:"fanart"`
+		Poster interface{} `json:"poster"`
+		Fanart interface{} `json:"fanart"`
 	} `json:"images"`
 }
 
@@ -75,12 +71,8 @@ type TraktShow struct {
 	Language      string   `json:"language"`
 	Genres        []string `json:"genres"`
 	Images        *struct {
-		Poster *struct {
-			Full string `json:"full"`
-		} `json:"poster"`
-		Fanart *struct {
-			Full string `json:"full"`
-		} `json:"fanart"`
+		Poster interface{} `json:"poster"`
+		Fanart interface{} `json:"fanart"`
 	} `json:"images"`
 }
 
@@ -123,12 +115,8 @@ type TraktShowDetails struct {
 	Language      string   `json:"language"`
 	Genres        []string `json:"genres"`
 	Images        *struct {
-		Poster *struct {
-			Full string `json:"full"`
-		} `json:"poster"`
-		Fanart *struct {
-			Full string `json:"full"`
-		} `json:"fanart"`
+		Poster interface{} `json:"poster"`
+		Fanart interface{} `json:"fanart"`
 	} `json:"images"`
 }
 
@@ -207,134 +195,240 @@ func (t *Trakt) IsConfigured() bool {
 	return t != nil && t.apiKey != ""
 }
 
-// GetTrendingMovies fetches trending movies from Trakt
+// GetTrendingMovies fetches trending movies from Trakt with pagination support
 func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 	log.Infof("Trakt: Fetching %d trending movies", limit)
 
-	var response []struct {
-		Movie *TraktMovie `json:"movie"`
-	}
+	var allMovies []*TraktMovie
+	page := 1
+	itemsPerPage := 250 // Trakt API limit per page
 
-	resp, err := t.client.R().
-		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
-		SetQueryParam("extended", "full").
-		SetResult(&response).
-		Get("/movies/trending")
-
-	if err != nil {
-		log.Errorf("Trakt: Network error fetching trending movies: %v", err)
-		return nil, err
-	}
-
-	if resp.IsError() {
-		if resp.StatusCode() == 403 {
-			log.Warnf("Trakt: Trending movies require OAuth authentication (403), falling back to popular movies")
-			return t.GetPopularMovies(limit)
+	for len(allMovies) < limit {
+		remaining := limit - len(allMovies)
+		currentLimit := itemsPerPage
+		if remaining < itemsPerPage {
+			currentLimit = remaining
 		}
-		log.Errorf("Trakt: HTTP error %d fetching trending movies: %s", resp.StatusCode(), string(resp.Body()))
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
 
-	var movies []*TraktMovie
-	for _, item := range response {
-		if item.Movie != nil {
-			movies = append(movies, item.Movie)
+		var response []struct {
+			Movie *TraktMovie `json:"movie"`
+		}
+
+		resp, err := t.client.R().
+			SetQueryParam("limit", fmt.Sprintf("%d", currentLimit)).
+			SetQueryParam("page", fmt.Sprintf("%d", page)).
+			SetQueryParam("extended", "full").
+			SetResult(&response).
+			Get("/movies/trending")
+
+		if err != nil {
+			log.Errorf("Trakt: Network error fetching trending movies (page %d): %v", page, err)
+			break
+		}
+
+		if resp.IsError() {
+			if resp.StatusCode() == 403 {
+				log.Warnf("Trakt: Trending movies require OAuth authentication (403), falling back to popular movies")
+				return t.GetPopularMovies(limit)
+			}
+			log.Errorf("Trakt: HTTP error %d fetching trending movies (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		if len(response) == 0 {
+			log.Debugf("Trakt: No more trending movies available (page %d)", page)
+			break
+		}
+
+		var movies []*TraktMovie
+		for _, item := range response {
+			if item.Movie != nil {
+				movies = append(movies, item.Movie)
+			}
+		}
+
+		allMovies = append(allMovies, movies...)
+		log.Debugf("Trakt: Fetched %d trending movies from page %d (total: %d)", len(movies), page, len(allMovies))
+		page++
+
+		// Rate limiting: small delay between requests
+		if len(allMovies) < limit {
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
 
-	log.Infof("Trakt: Successfully fetched %d trending movies", len(movies))
-	return movies, nil
+	log.Infof("Trakt: Successfully fetched %d trending movies", len(allMovies))
+	return allMovies, nil
 }
 
-// GetTrendingShows fetches trending TV shows from Trakt
+// GetTrendingShows fetches trending TV shows from Trakt with pagination support
 func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 	log.Infof("Trakt: Fetching %d trending shows", limit)
 
-	var response []struct {
-		Show *TraktShow `json:"show"`
-	}
+	var allShows []*TraktShow
+	page := 1
+	itemsPerPage := 250 // Trakt API limit per page
 
-	resp, err := t.client.R().
-		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
-		SetQueryParam("extended", "full").
-		SetResult(&response).
-		Get("/shows/trending")
-
-	if err != nil {
-		log.Errorf("Trakt: Network error fetching trending shows: %v", err)
-		return nil, err
-	}
-
-	if resp.IsError() {
-		if resp.StatusCode() == 403 {
-			log.Warnf("Trakt: Trending shows require OAuth authentication (403), falling back to popular shows")
-			return t.GetPopularShows(limit)
+	for len(allShows) < limit {
+		remaining := limit - len(allShows)
+		currentLimit := itemsPerPage
+		if remaining < itemsPerPage {
+			currentLimit = remaining
 		}
-		log.Errorf("Trakt: HTTP error %d fetching trending shows: %s", resp.StatusCode(), string(resp.Body()))
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
 
-	var shows []*TraktShow
-	for _, item := range response {
-		if item.Show != nil {
-			shows = append(shows, item.Show)
+		var response []struct {
+			Show *TraktShow `json:"show"`
+		}
+
+		resp, err := t.client.R().
+			SetQueryParam("limit", fmt.Sprintf("%d", currentLimit)).
+			SetQueryParam("page", fmt.Sprintf("%d", page)).
+			SetQueryParam("extended", "full").
+			SetResult(&response).
+			Get("/shows/trending")
+
+		if err != nil {
+			log.Errorf("Trakt: Network error fetching trending shows (page %d): %v", page, err)
+			break
+		}
+
+		if resp.IsError() {
+			if resp.StatusCode() == 403 {
+				log.Warnf("Trakt: Trending shows require OAuth authentication (403), falling back to popular shows")
+				return t.GetPopularShows(limit)
+			}
+			log.Errorf("Trakt: HTTP error %d fetching trending shows (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		if len(response) == 0 {
+			log.Debugf("Trakt: No more trending shows available (page %d)", page)
+			break
+		}
+
+		var shows []*TraktShow
+		for _, item := range response {
+			if item.Show != nil {
+				shows = append(shows, item.Show)
+			}
+		}
+
+		allShows = append(allShows, shows...)
+		log.Debugf("Trakt: Fetched %d trending shows from page %d (total: %d)", len(shows), page, len(allShows))
+		page++
+
+		// Rate limiting: small delay between requests
+		if len(allShows) < limit {
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
 
-	log.Infof("Trakt: Successfully fetched %d trending shows", len(shows))
-	return shows, nil
+	log.Infof("Trakt: Successfully fetched %d trending shows", len(allShows))
+	return allShows, nil
 }
 
-// GetPopularMovies fetches popular movies from Trakt
+// GetPopularMovies fetches popular movies from Trakt with pagination support
 func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 	log.Infof("Trakt: Fetching %d popular movies", limit)
 
-	var movies []*TraktMovie
+	var allMovies []*TraktMovie
+	page := 1
+	itemsPerPage := 250 // Trakt API limit per page
 
-	resp, err := t.client.R().
-		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
-		SetQueryParam("extended", "full").
-		SetResult(&movies).
-		Get("/movies/popular")
+	for len(allMovies) < limit {
+		remaining := limit - len(allMovies)
+		currentLimit := itemsPerPage
+		if remaining < itemsPerPage {
+			currentLimit = remaining
+		}
 
-	if err != nil {
-		log.Errorf("Trakt: Network error fetching popular movies: %v", err)
-		return nil, err
+		var movies []*TraktMovie
+		resp, err := t.client.R().
+			SetQueryParam("limit", fmt.Sprintf("%d", currentLimit)).
+			SetQueryParam("page", fmt.Sprintf("%d", page)).
+			SetQueryParam("extended", "full").
+			SetResult(&movies).
+			Get("/movies/popular")
+
+		if err != nil {
+			log.Errorf("Trakt: Network error fetching popular movies (page %d): %v", page, err)
+			break
+		}
+
+		if resp.IsError() {
+			log.Errorf("Trakt: HTTP error %d fetching popular movies (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		if len(movies) == 0 {
+			log.Debugf("Trakt: No more movies available (page %d)", page)
+			break
+		}
+
+		allMovies = append(allMovies, movies...)
+		log.Debugf("Trakt: Fetched %d movies from page %d (total: %d)", len(movies), page, len(allMovies))
+		page++
+
+		// Rate limiting: small delay between requests
+		if len(allMovies) < limit {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 
-	if resp.IsError() {
-		log.Errorf("Trakt: HTTP error %d fetching popular movies: %s", resp.StatusCode(), string(resp.Body()))
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
-
-	log.Infof("Trakt: Successfully fetched %d popular movies", len(movies))
-	return movies, nil
+	log.Infof("Trakt: Successfully fetched %d popular movies", len(allMovies))
+	return allMovies, nil
 }
 
-// GetPopularShows fetches popular TV shows from Trakt
+// GetPopularShows fetches popular TV shows from Trakt with pagination support
 func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 	log.Infof("Trakt: Fetching %d popular shows", limit)
 
-	var shows []*TraktShow
+	var allShows []*TraktShow
+	page := 1
+	itemsPerPage := 250 // Trakt API limit per page
 
-	resp, err := t.client.R().
-		SetQueryParam("limit", fmt.Sprintf("%d", limit)).
-		SetQueryParam("extended", "full").
-		SetResult(&shows).
-		Get("/shows/popular")
+	for len(allShows) < limit {
+		remaining := limit - len(allShows)
+		currentLimit := itemsPerPage
+		if remaining < itemsPerPage {
+			currentLimit = remaining
+		}
 
-	if err != nil {
-		log.Errorf("Trakt: Network error fetching popular shows: %v", err)
-		return nil, err
+		var shows []*TraktShow
+		resp, err := t.client.R().
+			SetQueryParam("limit", fmt.Sprintf("%d", currentLimit)).
+			SetQueryParam("page", fmt.Sprintf("%d", page)).
+			SetQueryParam("extended", "full").
+			SetResult(&shows).
+			Get("/shows/popular")
+
+		if err != nil {
+			log.Errorf("Trakt: Network error fetching popular shows (page %d): %v", page, err)
+			break
+		}
+
+		if resp.IsError() {
+			log.Errorf("Trakt: HTTP error %d fetching popular shows (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		if len(shows) == 0 {
+			log.Debugf("Trakt: No more shows available (page %d)", page)
+			break
+		}
+
+		allShows = append(allShows, shows...)
+		log.Debugf("Trakt: Fetched %d shows from page %d (total: %d)", len(shows), page, len(allShows))
+		page++
+
+		// Rate limiting: small delay between requests
+		if len(allShows) < limit {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 
-	if resp.IsError() {
-		log.Errorf("Trakt: HTTP error %d fetching popular shows: %s", resp.StatusCode(), string(resp.Body()))
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
-
-	log.Infof("Trakt: Successfully fetched %d popular shows", len(shows))
-	return shows, nil
+	log.Infof("Trakt: Successfully fetched %d popular shows", len(allShows))
+	return allShows, nil
 }
 
 // GetShowDetails fetches detailed information about a specific show including episode counts
@@ -784,5 +878,35 @@ func (t *Trakt) GetTopRatedShows(limit int) ([]*TraktShow, error) {
 	}
 
 	log.Infof("Trakt: Retrieved %d top rated shows", len(result))
+	return result, nil
+}
+
+// GetPlayedMovies fetches most played movies for a given period (weekly, monthly, yearly, all)
+func (t *Trakt) GetPlayedMovies(period string, limit int) ([]*TraktMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("Trakt client not configured")
+	}
+
+	if limit <= 0 {
+		limit = 50
+	}
+
+	log.Infof("Trakt: Fetching most played movies for period %s (limit: %d)", period, limit)
+
+	var result []*TraktMovie
+	resp, err := t.client.R().
+		SetQueryParam("limit", strconv.Itoa(limit)).
+		SetResult(&result).
+		Get(fmt.Sprintf("/movies/played/%s", period))
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch played movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("Trakt: Retrieved %d played movies for period %s", len(result), period)
 	return result, nil
 }

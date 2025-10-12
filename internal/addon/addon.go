@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -17,7 +18,6 @@ import (
 	cfgfile "gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/services"
@@ -60,6 +60,7 @@ type Addon struct {
 	// Services
 	transmissionService      *services.TransmissionService      // Transmission integration service
 	traktService             *services.TraktService             // Trakt integration service
+	tmdbService              *services.TMDBService              // TMDB integration service
 	metadataService          *services.MetadataService          // Metadata integration service
 	cacheService             *services.CacheService             // Cache management service
 	torrentService           *services.TorrentService           // Torrent search and processing service
@@ -130,6 +131,12 @@ func (add *Addon) GetCacheOptimizationService() *services.CacheOptimizationServi
 // immediate precache or maintenance tasks.
 func (add *Addon) GetTraktService() *services.TraktService {
 	return add.traktService
+}
+
+// GetTMDBService exposes the TMDB service for callers that need to trigger
+// immediate precache or maintenance tasks.
+func (add *Addon) GetTMDBService() *services.TMDBService {
+	return add.tmdbService
 }
 
 // RegisterConfigChangeHook allows external code to subscribe to config changes
@@ -258,6 +265,16 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 	}
 	add.tmdbAPIKey = apiKey
 	log.Infof("Addon: TMDB API key updated")
+
+	// Initialize TMDB service if not already done
+	if add.tmdbService == nil {
+		add.tmdbService = services.NewTMDBService(add.tmdbAPIKey, add.database, add.prowlarrClient)
+		log.Infof("Addon: TMDB service initialized with API key")
+		// Set TMDB service in cache service for smart pre-cache
+		if add.cacheService != nil {
+			add.cacheService.SetTMDBService(add.tmdbService)
+		}
+	}
 }
 
 // GetTmdbAPIKey returns the TMDB API key
@@ -382,6 +399,7 @@ func (add *Addon) StartBackgroundServices() {
 	go add.torrentService.StartTorrentCleanup()
 	add.cacheService.WarmCache(add.prowlarrClient)
 	go add.traktService.StartNightlyPreCaching()
+	go add.tmdbService.StartNightlyPreCaching()
 	go add.cacheService.StartCacheCleanup()
 	// Start conversion worker if available
 	if add.episodeDiscoveryService != nil && add.database != nil {
@@ -754,7 +772,7 @@ type streamRecord struct {
 	Episode        int
 	BaseURL        string
 	RemoteAddress  string
-	MetaInfo       *model.MetaInfo
+	MetaInfo       *appmodel.MetaInfo
 	TitleInfo      *titleparser.MetaInfo
 	Indexer        *prowlarr.Indexer
 	Torrent        *prowlarr.Torrent
@@ -898,25 +916,11 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		return nil
 	}
 
-	// Ensure all cached records have the Prowlarr client set and InfoHash populated
+	// Ensure all cached records have the Prowlarr client set
+	// InfoHash will be fetched on-demand for top filtered results only (optimization)
 	for _, record := range cached.Records {
 		if record != nil && record.Prowlarr == nil {
 			record.Prowlarr = add.prowlarrClient
-		}
-		// Pre-populate InfoHash for cached records to avoid timing issues
-		if record != nil && record.Torrent != nil && record.Torrent.InfoHash == "" {
-			// Try to get cached InfoHash first
-			if cachedInfoHash, err := add.database.GetInfoHash(string(record.Torrent.GID)); err == nil {
-				record.Torrent.InfoHash = cachedInfoHash
-			} else if record.Prowlarr != nil {
-				// Fetch InfoHash on-demand for this specific torrent
-				enrichedTorrent, err := record.Prowlarr.FetchInfoHash(record.Torrent)
-				if err == nil && enrichedTorrent.InfoHash != "" {
-					record.Torrent.InfoHash = enrichedTorrent.InfoHash
-					// Cache it for future use
-					add.database.SetInfoHash(string(record.Torrent.GID), record.Torrent.InfoHash)
-				}
-			}
 		}
 	}
 
@@ -954,8 +958,13 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 					}
 
 					candidates := []string{
+						// Correct numeric format (season/episode as numbers, not padded strings)
+						fmt.Sprintf("series:%s:%d:%d", idWith, season, episode),
+						fmt.Sprintf("series:%s:%d:%d", idNo, season, episode),
+						// Legacy precaching format (padded strings like s01e01)
 						fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
 						fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
+						// Incorrect padded format (shouldn't exist but checking for compatibility)
 						fmt.Sprintf("series:%s:s%02de%02d", idWith, season, episode),
 						fmt.Sprintf("series:%s:s%02de%02d", idNo, season, episode),
 					}
@@ -1084,6 +1093,11 @@ func New(opts ...Option) *Addon {
 
 	// Initialize services after configuration is applied
 	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
+	// TMDB service is initialized in SetTmdbAPIKey when API key is set
+	if addon.tmdbService == nil && addon.tmdbAPIKey != "" {
+		addon.tmdbService = services.NewTMDBService(addon.tmdbAPIKey, addon.database, addon.prowlarrClient)
+		log.Infof("Addon: TMDB service initialized in ApplyConfig")
+	}
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
 
 	// Cache request service for full caching pipeline (uses existing services)
@@ -1109,9 +1123,18 @@ func New(opts ...Option) *Addon {
 	addon.episodeCoverageService = services.NewEpisodeCoverageService(addon.database, addon.episodeDiscoveryService, addon.cacheService)
 	addon.seriesService = services.NewSeriesServiceWithDiscovery(addon.episodeDiscoveryService, addon.episodeCoverageService)
 
-	// Set up circular dependency between cache and trakt services
+	// Set up circular dependency between cache and trakt/tmdb services
 	addon.cacheService.SetTraktService(addon.traktService)
+	if addon.tmdbService != nil {
+		addon.cacheService.SetTMDBService(addon.tmdbService)
+	}
 	addon.cacheService.SetEpisodeDiscoveryServices(addon.episodeDiscoveryService, addon.episodeCoverageService)
+
+	// Connect TraktService to EpisodeDiscoveryService for efficient pre-caching
+	if addon.traktService != nil && addon.episodeDiscoveryService != nil {
+		addon.traktService.SetEpisodeDiscoveryService(addon.episodeDiscoveryService)
+		log.Debug("Addon: Connected TraktService to EpisodeDiscoveryService for shared search logic")
+	}
 
 	// Prowlarr client may be configured via environment variables or YAML/UI later.
 	// Do not log a warning here to avoid premature/contradictory messages during startup.
@@ -1387,31 +1410,34 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 	// Run precache in background to avoid blocking the HTTP response
 	go func() {
 		add.traktService.RunNightlyPreCaching()
+		if add.tmdbService != nil {
+			add.tmdbService.PreCacheTMDBMovies()
+		}
 		log.Info("Manual precache: Manual nightly precache completed")
 	}()
 
 	return c.JSON(fiber.Map{
 		"status":  "success",
-		"message": "Manual nightly precache initiated",
+		"message": "Manual nightly pre-cache initiated",
 		"details": fiber.Map{
-			"content_types": []string{
-				"popular_movies (20 items)",
-				"popular_shows (12 shows × progressive seasons)",
-				"trending_movies (10 items)",
-				"trending_shows (8 shows × progressive seasons)",
+			"phases": []string{
+				"Phase 1: Popular & Trending Movies (Trakt + TMDB)",
+				"Phase 2: Popular & Trending Shows (entire series)",
+				"Phase 3: Recent Years Content",
+				"Phase 4: Genre Content (7 genres)",
+				"Phase 5: Additional Endpoints (top rated, etc.)",
+				"Phase 6-11: Advanced filtering",
 			},
-			"strategy": "Sequential progressive season caching",
-			"rotation_schedule": []string{
-				"Days 1,6,11,16,21,26,31: Seasons 1-2 (early viewing)",
-				"Days 2,7,12,17,22,27: Seasons 1-3 (binge pattern)",
-				"Days 3,8,13,18,23,28: Seasons 1-4 (established series)",
-				"Days 4,9,14,19,24,29: Seasons 1-5 (long series)",
-				"Days 5,10,15,20,25,30: Seasons 1-6+ (complete series)",
-				"5-day rotation respects chronological viewing order",
+			"content_coverage": fiber.Map{
+				"trakt_movies":  "~500 popular + ~500 trending + box office + anticipated",
+				"tmdb_movies":   "~320 movies (popular, top rated, upcoming, now playing, genres, years)",
+				"trakt_shows":   "~200 popular + ~200 trending (entire series, all seasons)",
+				"total_entries": "~1400+ movies, ~400+ series",
 			},
-			"known_series":   "Adjusts for known series lengths (GoT: 8, Breaking Bad: 5, etc.)",
-			"total_expected": "40-60 season-specific caches per night",
-			"scheduled":      "background_execution",
+			"infohash_fetching": "All torrents have InfoHash fetched and cached",
+			"cache_strategy":    "Series-level caching (one query per series, all seasons stored)",
+			"estimated_time":    "20-30 minutes for full pre-cache",
+			"scheduled":         "background_execution",
 		},
 	})
 }
@@ -1753,21 +1779,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 							UserData:       userData,
 						}
 
-						// Pre-populate InfoHash to avoid timing issues on first request
-						if addonRecord.Torrent.InfoHash == "" {
-							// Try to get cached InfoHash first
-							if cachedInfoHash, err := add.database.GetInfoHash(string(addonRecord.Torrent.GID)); err == nil {
-								addonRecord.Torrent.InfoHash = cachedInfoHash
-							} else if addonRecord.Prowlarr != nil {
-								// Fetch InfoHash on-demand for this specific torrent
-								enrichedTorrent, err := addonRecord.Prowlarr.FetchInfoHash(addonRecord.Torrent)
-								if err == nil && enrichedTorrent.InfoHash != "" {
-									addonRecord.Torrent.InfoHash = enrichedTorrent.InfoHash
-									// Cache it for future use
-									add.database.SetInfoHash(string(addonRecord.Torrent.GID), addonRecord.Torrent.InfoHash)
-								}
-							}
-						}
+						// Skip InfoHash fetching here - we'll fetch only for top filtered results
+						// This saves 50-100 API calls (1-5s each) when we only need 5-10 results
 
 						unfilteredRecords = append(unfilteredRecords, addonRecord)
 					}
@@ -1783,9 +1796,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		} else {
 			log.Infof("Pipeline: Pipeline execution completed - collected %d records", len(unfilteredRecords))
 		}
-
-		// Cache the unfiltered results
-		add.cacheStreamRecords(cacheKey, unfilteredRecords)
 
 		records = unfilteredRecords
 	}
@@ -1867,6 +1877,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		records = filteredRecords
 	}
 
+	// Log filtering efficiency
+	log.Infof("Pipeline: User filters reduced results from %d to %d records (%.1f%% reduction)",
+		len(unfilteredRecords), len(records),
+		float64(len(unfilteredRecords)-len(records))/float64(len(unfilteredRecords))*100)
+
 	// Apply user-selected sorting method
 	sortMethod := userData.GetUserConfig().SortMethod
 	if sortMethod == "" {
@@ -1906,11 +1921,76 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 	log.Infof("Pipeline: Generating stream items from %d filtered records", len(records))
 
+	// OPTIMIZATION: Fetch InfoHash ONLY for filtered records that will be cached
+	// Phase 1: Top 10 for Stremio response (blocking)
+	// Phase 2: Remaining filtered records in background (non-blocking)
+	// Rejected records are never fetched (saving API calls)
+	maxStreamsWithBuffer := maxStreamsResult + 5 // Fetch 5 extra in case some fail
+
+	// Helper function to fetch InfoHash for a record
+	fetchInfoHash := func(r *streamRecord, idx int) bool {
+		if r == nil || r.Torrent == nil {
+			return false
+		}
+
+		// Skip if already has InfoHash
+		if r.Torrent.InfoHash != "" {
+			return true
+		}
+
+		// Try cached InfoHash first (fast)
+		if cachedInfoHash, err := add.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+			r.Torrent.InfoHash = cachedInfoHash
+			log.Debugf("Pipeline: Using cached InfoHash for torrent %d", idx+1)
+			return true
+		}
+
+		// Fetch from Prowlarr
+		if r.Prowlarr != nil {
+			log.Debugf("Pipeline: Fetching InfoHash for torrent %d: %s", idx+1, r.Torrent.Title)
+			enrichedTorrent, err := r.Prowlarr.FetchInfoHash(r.Torrent)
+			if err == nil && enrichedTorrent.InfoHash != "" {
+				r.Torrent.InfoHash = enrichedTorrent.InfoHash
+				// Cache for future use
+				add.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+				log.Debugf("Pipeline: Fetched and cached InfoHash for torrent %d", idx+1)
+				return true
+			}
+			log.Warnf("Pipeline: Failed to fetch InfoHash for torrent %d: %v", idx+1, err)
+		}
+		return false
+	}
+
+	// PHASE 1: Fetch InfoHash for top candidates ONLY (what we'll send to Stremio)
+	// Do this in parallel for speed
+	log.Infof("Pipeline: Fetching InfoHash for top %d candidates (needed for Stremio response)", min(maxStreamsWithBuffer, len(records)))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 5) // Max 5 concurrent fetches
+
+	for i := 0; i < len(records) && i < maxStreamsWithBuffer; i++ {
+		wg.Add(1)
+		go func(record *streamRecord, idx int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			fetchInfoHash(record, idx)
+		}(records[i], i)
+	}
+
+	// Wait for top candidates to complete (needed for Stremio response)
+	wg.Wait()
+	log.Infof("Pipeline: InfoHash fetching completed for top candidates")
+
+	// Build results for Stremio response
 	results := make([]StreamItem, 0, maxStreamsResult)
 	for i, r := range records {
-		var streamItem StreamItem
+		// Skip torrents without InfoHash
+		if r.Torrent.InfoHash == "" {
+			log.Debugf("Pipeline: Skipping torrent %d - no InfoHash available", i+1)
+			continue
+		}
 
-		// InfoHash should already be populated from earlier in the pipeline
+		var streamItem StreamItem
 
 		// Use native Stremio torrent streaming
 		indexerName := "Prowlarr"
@@ -2032,6 +2112,13 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			}
 		}
 
+		// Log InfoHash status before creating stream
+		if r.Torrent.InfoHash == "" {
+			log.Warnf("Pipeline: Stream %d missing InfoHash! GID=%s, MagnetUri present=%v", i+1, r.Torrent.GID, r.Torrent.MagnetUri != "")
+		} else {
+			log.Debugf("Pipeline: Stream %d has InfoHash: %s", i+1, r.Torrent.InfoHash[:16]+"...")
+		}
+
 		streamItem = StreamItem{
 			Name:          cleanName,
 			Title:         detailedTitle,
@@ -2079,6 +2166,74 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			len(results), timeoutSeconds)
 	} else {
 		log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
+	}
+
+	// PHASE 2: Background - Fetch InfoHash for remaining records and cache everything
+	// This happens AFTER we've already responded to Stremio for maximum speed
+	if len(records) > maxStreamsWithBuffer {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Errorf("Pipeline: Panic in background InfoHash fetching: %v", r)
+				}
+			}()
+
+			log.Infof("Pipeline: Starting background InfoHash fetching for remaining %d records", len(records)-maxStreamsWithBuffer)
+
+			// Fetch InfoHash for remaining records (for cache completeness)
+			var bgWg sync.WaitGroup
+			bgSem := make(chan struct{}, 5)
+
+			for i := maxStreamsWithBuffer; i < len(records); i++ {
+				bgWg.Add(1)
+				go func(record *streamRecord, idx int) {
+					defer bgWg.Done()
+					bgSem <- struct{}{}
+					defer func() { <-bgSem }()
+					fetchInfoHash(record, idx)
+				}(records[i], i)
+			}
+
+			bgWg.Wait()
+			log.Infof("Pipeline: Background InfoHash fetching completed")
+		}()
+	}
+
+	// PHASE 3: Cache all results asynchronously (don't block response)
+	if len(records) > 0 {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Errorf("Pipeline: Panic in async cache storage: %v", r)
+				}
+			}()
+
+			// Small delay to allow background InfoHash fetching to complete
+			time.Sleep(2 * time.Second)
+
+			log.Debugf("Pipeline: Starting async cache storage for %d records", len(records))
+			add.cacheStreamRecords(cacheKey, records)
+
+			// For series: Also trigger full series pre-cache in background for future requests
+			if contentType == "series" && add.traktService != nil {
+				// Extract IMDB ID from contentID (format: tt123456:season:episode)
+				parts := strings.Split(contentID, ":")
+				if len(parts) >= 1 {
+					seriesIMDB := parts[0]
+					// Get series title from metadata
+					seriesTitle := ""
+					if records[0].MetaInfo != nil {
+						seriesTitle = records[0].MetaInfo.Name
+					}
+					if seriesTitle != "" {
+						log.Infof("Pipeline: Triggering background full series cache for %s (%s)", seriesTitle, seriesIMDB)
+						add.traktService.PreCacheEntireSeries(seriesIMDB, seriesTitle)
+					}
+				}
+			}
+
+			log.Debugf("Pipeline: Async cache storage completed")
+		}()
 	}
 
 	downloadsEnabled := os.Getenv("ENABLE_DOWNLOADS") == "true"
@@ -2205,3 +2360,11 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 // startCacheCleanup starts periodic cache cleanup service
 
 func (add *Addon) GetSeriesService() *services.SeriesService { return add.seriesService }
+
+// Helper function for min of two integers
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

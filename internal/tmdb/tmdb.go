@@ -1,0 +1,254 @@
+package tmdb
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/go-resty/resty/v2"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+)
+
+// TMDB represents the TMDB API client
+type TMDB struct {
+	client *resty.Client
+	apiKey string
+}
+
+// TMDBMovie represents a movie from TMDB
+type TMDBMovie struct {
+	ID               int     `json:"id"`
+	Title            string  `json:"title"`
+	OriginalTitle    string  `json:"original_title"`
+	Overview         string  `json:"overview"`
+	ReleaseDate      string  `json:"release_date"`
+	PosterPath       string  `json:"poster_path"`
+	BackdropPath     string  `json:"backdrop_path"`
+	GenreIDs         []int   `json:"genre_ids"`
+	Popularity       float64 `json:"popularity"`
+	VoteAverage      float64 `json:"vote_average"`
+	VoteCount        int     `json:"vote_count"`
+	Adult            bool    `json:"adult"`
+	OriginalLanguage string  `json:"original_language"`
+}
+
+// TMDBResponse represents a paginated response from TMDB
+type TMDBResponse struct {
+	Page         int         `json:"page"`
+	Results      []TMDBMovie `json:"results"`
+	TotalPages   int         `json:"total_pages"`
+	TotalResults int         `json:"total_results"`
+}
+
+// NewTMDB creates a new TMDB client
+func NewTMDB(apiKey string) *TMDB {
+	if apiKey == "" {
+		return nil
+	}
+
+	client := resty.New().
+		SetTimeout(30*time.Second).
+		SetHeader("Accept", "application/json").
+		SetBaseURL("https://api.themoviedb.org/3")
+
+	return &TMDB{
+		client: client,
+		apiKey: apiKey,
+	}
+}
+
+// IsConfigured returns true if the TMDB client is properly configured
+func (t *TMDB) IsConfigured() bool {
+	return t != nil && t.apiKey != ""
+}
+
+// GetPopularMovies fetches popular movies from TMDB
+func (t *TMDB) GetPopularMovies(page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching popular movies (page: %d)", page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/movie/popular")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch popular movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d popular movies from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetTopRatedMovies fetches top rated movies from TMDB
+func (t *TMDB) GetTopRatedMovies(page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching top rated movies (page: %d)", page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/movie/top_rated")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch top rated movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d top rated movies from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetUpcomingMovies fetches upcoming movies from TMDB
+func (t *TMDB) GetUpcomingMovies(page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching upcoming movies (page: %d)", page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/movie/upcoming")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch upcoming movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d upcoming movies from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetNowPlayingMovies fetches now playing movies from TMDB
+func (t *TMDB) GetNowPlayingMovies(page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching now playing movies (page: %d)", page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/movie/now_playing")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch now playing movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d now playing movies from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetMoviesByGenre fetches movies by genre from TMDB
+func (t *TMDB) GetMoviesByGenre(genreID int, page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching movies by genre %d (page: %d)", genreID, page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("with_genres", strconv.Itoa(genreID)).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/discover/movie")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch movies by genre: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d movies for genre %d from page %d", len(response.Results), genreID, page)
+	return response.Results, nil
+}
+
+// GetMoviesByYear fetches movies by year from TMDB
+func (t *TMDB) GetMoviesByYear(year int, page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching movies by year %d (page: %d)", year, page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("primary_release_year", strconv.Itoa(year)).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/discover/movie")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch movies by year: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d movies for year %d from page %d", len(response.Results), year, page)
+	return response.Results, nil
+}
+
+// GetSimilarMovies fetches similar movies based on a movie ID
+func (t *TMDB) GetSimilarMovies(movieID int, page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching similar movies for movie %d (page: %d)", movieID, page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get(fmt.Sprintf("/movie/%d/similar", movieID))
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch similar movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d similar movies for movie %d from page %d", len(response.Results), movieID, page)
+	return response.Results, nil
+}

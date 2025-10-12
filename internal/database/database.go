@@ -164,6 +164,8 @@ func (d *Database) initialize() error {
 
 	// Create performance indexes
 	indexes := []string{
+		// CRITICAL: Index on cache_key for O(1) lookups instead of O(n) table scans
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_torrent_cache_key ON torrent_cache(cache_key, scope, dimension)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_created_at ON torrent_cache(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_last_accessed ON torrent_cache(last_accessed)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_imdb_id ON torrent_cache(imdb_id)`,
@@ -525,7 +527,7 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 			// Check if there are any episodes cached for this series
 			var episodeCount int
 			countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?`,
-				seriesIMDB, cacheKey+":s%").Scan(&episodeCount)
+				seriesIMDB, "series:"+seriesIMDB+":_%").Scan(&episodeCount)
 			if countErr == nil && episodeCount > 0 {
 				log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
 				return true

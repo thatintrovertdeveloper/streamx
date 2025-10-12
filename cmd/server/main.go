@@ -194,9 +194,6 @@ func main() {
 	// Initialize addon
 	add := initializeAddon()
 
-	// Initialize cache UI handler
-	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService(), add.GetTraktService())
-
 	// Startup banner
 	log.Infof("StreamX v%s starting", version)
 	log.Infof("  - Log Level: %s", GetLogLevelString())
@@ -208,6 +205,9 @@ func main() {
 
 	// Apply YAML configuration to addon
 	applyYAMLConfiguration(yamlCfg, add, "startup")
+
+	// Initialize cache UI handler after configuration is applied
+	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService(), add.GetTraktService(), add.GetTMDBService())
 
 	// After applying YAML, log final consolidated configuration status so only
 	// the final state (env + YAML) is reported to avoid contradictions.
@@ -504,6 +504,17 @@ func logConfigurationStatus(yamlCfg map[string]interface{}) {
 			log.Infof("Trakt: NOT CONFIGURED - optional feature")
 		}
 
+		// Check TMDB configuration
+		if tmdbSection, ok := yamlCfg["tmdb"].(map[string]interface{}); ok {
+			if apiKey, ok := tmdbSection["apiKey"].(string); ok && apiKey != "" {
+				log.Infof("TMDB: CONFIGURED (key length: %d)", len(apiKey))
+			} else {
+				log.Warnf("TMDB: CONFIG SECTION FOUND but apiKey is empty")
+			}
+		} else {
+			log.Infof("TMDB: NOT CONFIGURED - optional feature")
+		}
+
 		// Check log level
 		if logLevel, ok := yamlCfg["logLevel"].(string); ok && logLevel != "" {
 			log.Infof("Log Level: CONFIGURED - %s", logLevel)
@@ -690,10 +701,15 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 
 	// Apply TMDB configuration
 	if tmdb, ok := yamlCfg["tmdb"].(map[string]interface{}); ok {
+		log.Debugf("TMDB config section found: %+v", tmdb)
 		if apiKey, _ := tmdb["apiKey"].(string); apiKey != "" {
 			add.SetTmdbAPIKey(apiKey)
-			log.Infof("Applied TMDB configuration from YAML")
+			log.Infof("Applied TMDB configuration from YAML (key length: %d)", len(apiKey))
+		} else {
+			log.Warn("TMDB config section found but apiKey is empty or not a string")
 		}
+	} else {
+		log.Debug("No TMDB config section found in YAML")
 	}
 
 	// Apply Transmission configuration
@@ -1454,6 +1470,26 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 		return c.JSON(fiber.Map{"status": "ok", "imdb_id": imdb, "stats": stats})
 	})
 
+	// Admin endpoint: cleanup all ambiguous series cache entries (season>0 but episode=0)
+	// Example: POST /cache/cleanup-all-ambiguous
+	app.Post("/cache/cleanup-all-ambiguous", func(c *fiber.Ctx) error {
+		if add == nil || add.GetDatabase() == nil {
+			return c.Status(503).JSON(fiber.Map{"error": "addon or database unavailable"})
+		}
+
+		// Create an EpisodeDiscoveryService instance (use DB + Prowlarr + CacheService)
+		eds := services.NewEpisodeDiscoveryService(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), nil)
+
+		stats, err := eds.CleanupAllAmbiguousEntries()
+		if err != nil {
+			log.Warnf("Cleanup all ambiguous entries failed: %v", err)
+			return c.Status(500).JSON(fiber.Map{"status": "error", "error": err.Error()})
+		}
+
+		log.Infof("Cleanup all ambiguous entries completed: %+v", stats)
+		return c.JSON(fiber.Map{"status": "ok", "stats": stats})
+	})
+
 	// Logging configuration routes
 	app.Get("/api/logging/level", add.HandleGetLogLevel)
 	app.Post("/api/logging/level", add.HandleSetLogLevel)
@@ -1511,6 +1547,17 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/api/cache/precache-recent-years-force", cacheUIHandler.HandlePreCacheRecentYearsForce)
 	app.Post("/api/cache/precache-current-year", cacheUIHandler.HandlePreCacheCurrentYear)
 	app.Post("/api/cache/precache-current-year-force", cacheUIHandler.HandlePreCacheCurrentYearForce)
+
+	// Additional precaching endpoints
+	app.Post("/api/cache/precache-played-movies", cacheUIHandler.HandlePreCachePlayedMovies)
+	app.Post("/api/cache/precache-language-movies", cacheUIHandler.HandlePreCacheLanguageMovies)
+	app.Post("/api/cache/precache-rating-movies", cacheUIHandler.HandlePreCacheRatingMovies)
+	app.Post("/api/cache/precache-decade-movies", cacheUIHandler.HandlePreCacheDecadeMovies)
+	app.Post("/api/cache/precache-similar-movies", cacheUIHandler.HandlePreCacheSimilarMovies)
+	app.Post("/api/cache/precache-advanced-filter-movies", cacheUIHandler.HandlePreCacheAdvancedFilterMovies)
+	app.Post("/api/cache/precache-tmdb-movies", cacheUIHandler.HandlePreCacheTMDBMovies)
+	app.Post("/api/cache/precache-genre-shows", cacheUIHandler.HandlePreCacheGenreShows)
+	app.Post("/api/cache/precache-top-rated-shows", cacheUIHandler.HandlePreCacheTopRatedShows)
 
 	// Debug keys for a series/movie by IMDB id
 	app.Get("/api/cache/debug/keys/:imdbId", cacheUIHandler.HandleDebugKeys)

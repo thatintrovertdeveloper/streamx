@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +15,6 @@ import (
 	"gitlab.com/dx616b/streamx/internal/cinemeta"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -29,10 +29,12 @@ type TraktService struct {
 	prowlarrClient           *prowlarr.Prowlarr
 	cacheOptimizationService *CacheOptimizationService
 	seriesService            *SeriesService
+	episodeDiscoveryService  *EpisodeDiscoveryService
 	cinemetaClient           *cinemeta.CineMeta
 	backgroundOnce           sync.Once
 	backgroundStopFn         func()
 	defaultProwlarrTags      []int
+	precacheMutex            sync.Mutex
 }
 
 type TraktSearchItem struct {
@@ -292,11 +294,11 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 				item.Certification = res.Show.Certification
 			}
 			if res.Show.Images != nil {
-				if img := res.Show.Images.Poster; img != nil {
-					item.Poster = img.Full
+				if posterURL := extractImageURL(res.Show.Images.Poster); posterURL != "" {
+					item.Poster = posterURL
 				}
-				if img := res.Show.Images.Fanart; img != nil {
-					item.Fanart = img.Full
+				if fanartURL := extractImageURL(res.Show.Images.Fanart); fanartURL != "" {
+					item.Fanart = fanartURL
 				}
 			}
 		} else if res.Movie != nil {
@@ -322,11 +324,11 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 				item.Certification = res.Movie.Certification
 			}
 			if res.Movie.Images != nil {
-				if img := res.Movie.Images.Poster; img != nil {
-					item.Poster = img.Full
+				if posterURL := extractImageURL(res.Movie.Images.Poster); posterURL != "" {
+					item.Poster = posterURL
 				}
-				if img := res.Movie.Images.Fanart; img != nil {
-					item.Fanart = img.Full
+				if fanartURL := extractImageURL(res.Movie.Images.Fanart); fanartURL != "" {
+					item.Fanart = fanartURL
 				}
 			}
 		}
@@ -376,6 +378,7 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 
 // NewTraktService creates a new Trakt service instance
 func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, database *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheOptimizationService *CacheOptimizationService, cinemetaClient *cinemeta.CineMeta) *TraktService {
+
 	return &TraktService{
 		traktClient:              traktClient,
 		traktCache:               traktCache,
@@ -385,6 +388,12 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		seriesService:            NewSeriesService(), // Will be updated with episode discovery services
 		cinemetaClient:           cinemetaClient,
 		defaultProwlarrTags:      []int{},
+	}
+}
+
+func (ts *TraktService) SetEpisodeDiscoveryService(eds *EpisodeDiscoveryService) {
+	if ts != nil {
+		ts.episodeDiscoveryService = eds
 	}
 }
 
@@ -881,16 +890,16 @@ func (ts *TraktService) HandleTraktDebug(c *fiber.Ctx) error {
 	}
 
 	// Get trending movies
-	trendingMovies, trendingMoviesErr := ts.traktCache.GetTrendingMovies(5)
+	trendingMovies, trendingMoviesErr := ts.traktCache.GetTrendingMovies(50)
 
 	// Get popular movies
-	popularMovies, popularMoviesErr := ts.traktCache.GetPopularMovies(5)
+	popularMovies, popularMoviesErr := ts.traktCache.GetPopularMovies(50)
 
 	// Get trending shows
-	trendingShows, trendingShowsErr := ts.traktCache.GetTrendingShows(5)
+	trendingShows, trendingShowsErr := ts.traktCache.GetTrendingShows(50)
 
 	// Get popular shows
-	popularShows, popularShowsErr := ts.traktCache.GetPopularShows(5)
+	popularShows, popularShowsErr := ts.traktCache.GetPopularShows(50)
 
 	debugInfo := fiber.Map{
 		"trakt_cache_debug": fiber.Map{
@@ -982,28 +991,28 @@ func (ts *TraktService) WarmTraktCache() {
 
 	// Warm trending movies cache
 	log.Debug("Trakt Service: Loading trending movies...")
-	_, err := ts.traktCache.GetTrendingMovies(50)
+	_, err := ts.traktCache.GetTrendingMovies(500)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to load trending movies: %v", err)
 	}
 
 	// Warm popular movies cache
 	log.Debug("Trakt Service: Loading popular movies...")
-	_, err = ts.traktCache.GetPopularMovies(50)
+	_, err = ts.traktCache.GetPopularMovies(500)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to load popular movies: %v", err)
 	}
 
 	// Warm trending shows cache
 	log.Debug("Trakt Service: Loading trending shows...")
-	_, err = ts.traktCache.GetTrendingShows(50)
+	_, err = ts.traktCache.GetTrendingShows(500)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to load trending shows: %v", err)
 	}
 
 	// Warm popular shows cache
 	log.Debug("Trakt Service: Loading popular shows...")
-	_, err = ts.traktCache.GetPopularShows(50)
+	_, err = ts.traktCache.GetPopularShows(500)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to load popular shows: %v", err)
 	}
@@ -1037,7 +1046,7 @@ func (ts *TraktService) preCachePopularMoviesWithForce(forceRefresh bool) {
 	}
 
 	// Increase limit to cache more popular movies
-	movies, err := ts.traktCache.GetPopularMovies(100) // Top 100 popular movies
+	movies, err := ts.traktCache.GetPopularMovies(500) // Top 500 popular movies
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get popular movies: %v", err)
 		return
@@ -1051,9 +1060,15 @@ func (ts *TraktService) preCachePopularMoviesWithForce(forceRefresh bool) {
 	}
 
 	// Also cache anticipated movies
-	anticipated, err := ts.traktCache.GetAnticipatedMovies(50)
+	anticipated, err := ts.traktCache.GetAnticipatedMovies(200)
 	if err == nil {
 		ts.preCacheMoviesFromListWithForce(anticipated, "anticipated movies", forceRefresh)
+	}
+
+	// Add top rated movies
+	topRated, err := ts.traktCache.GetTopRatedMovies(200)
+	if err == nil {
+		ts.preCacheMoviesFromListWithForce(topRated, "top rated movies", forceRefresh)
 	}
 }
 
@@ -1083,7 +1098,7 @@ func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
 	}
 
 	// Increase limit to cache more trending movies
-	movies, err := ts.traktCache.GetTrendingMovies(100) // Top 100 trending movies
+	movies, err := ts.traktCache.GetTrendingMovies(500) // Top 500 trending movies
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get trending movies: %v", err)
 		return
@@ -1103,9 +1118,15 @@ func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
 	}
 
 	// Cache top rated movies
-	topRated, err := ts.traktCache.GetTopRatedMovies(50)
+	topRated, err := ts.traktCache.GetTopRatedMovies(100)
 	if err == nil {
 		ts.preCacheMoviesFromListWithForce(topRated, "top rated movies", forceRefresh)
+	}
+
+	// Add most watched movies (yearly)
+	mostWatchedYearly, err := ts.traktCache.GetMostWatchedMovies("yearly", 100)
+	if err == nil {
+		ts.preCacheMoviesFromListWithForce(mostWatchedYearly, "most watched movies (yearly)", forceRefresh)
 	}
 }
 
@@ -1134,13 +1155,25 @@ func (ts *TraktService) preCachePopularShowsWithForce(forceRefresh bool) {
 		return
 	}
 
-	shows, err := ts.traktCache.GetPopularShows(50) // Top 50 popular shows
+	shows, err := ts.traktCache.GetPopularShows(500) // Top 500 popular shows
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get popular shows: %v", err)
 		return
 	}
 
 	ts.preCacheShowsFromListWithForce(shows, "popular", "popular shows", forceRefresh)
+
+	// Add anticipated shows
+	anticipated, err := ts.traktCache.GetAnticipatedShows(200)
+	if err == nil {
+		ts.preCacheShowsFromListWithForce(anticipated, "anticipated", "anticipated shows", forceRefresh)
+	}
+
+	// Add top rated shows
+	topRated, err := ts.traktCache.GetTopRatedShows(200)
+	if err == nil {
+		ts.preCacheShowsFromListWithForce(topRated, "top-rated", "top rated shows", forceRefresh)
+	}
 }
 
 // PreCacheTrendingShows pre-caches trending shows with season-based strategy
@@ -1168,7 +1201,7 @@ func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
 		return
 	}
 
-	shows, err := ts.traktCache.GetTrendingShows(50) // Top 50 trending shows
+	shows, err := ts.traktCache.GetTrendingShows(500) // Top 500 trending shows
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get trending shows: %v", err)
 		return
@@ -1176,21 +1209,27 @@ func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
 
 	ts.preCacheShowsFromListWithForce(shows, "trending", "trending shows", forceRefresh)
 
-	mostWatched, err := ts.traktCache.GetMostWatchedShows("weekly", 50)
+	mostWatched, err := ts.traktCache.GetMostWatchedShows("weekly", 100)
 	if err == nil {
 		ts.preCacheShowsFromListWithForce(mostWatched, "most_watched", "most watched shows (weekly)", forceRefresh)
 	}
 
 	// Also cache monthly most watched shows
-	mostWatchedMonthly, err := ts.traktCache.GetMostWatchedShows("monthly", 50)
+	mostWatchedMonthly, err := ts.traktCache.GetMostWatchedShows("monthly", 100)
 	if err == nil {
 		ts.preCacheShowsFromListWithForce(mostWatchedMonthly, "most_watched", "most watched shows (monthly)", forceRefresh)
 	}
 
 	// Cache top rated shows
-	topRated, err := ts.traktCache.GetTopRatedShows(50)
+	topRated, err := ts.traktCache.GetTopRatedShows(200)
 	if err == nil {
 		ts.preCacheShowsFromListWithForce(topRated, "top_rated", "top rated shows", forceRefresh)
+	}
+
+	// Add yearly most watched shows
+	mostWatchedYearly, err := ts.traktCache.GetMostWatchedShows("yearly", 100)
+	if err == nil {
+		ts.preCacheShowsFromListWithForce(mostWatchedYearly, "most_watched", "most watched shows (yearly)", forceRefresh)
 	}
 }
 
@@ -1235,25 +1274,59 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 		return false
 	}
 
-	// Convert to canonical cached stream records
-	var records []appmodel.CachedStreamRecord
-	for _, torrent := range torrents {
-		// Parse torrent title to get metadata
-		titleInfo := titleparser.Parse(torrent.Title)
+	log.Debugf("Trakt Service: Found %d torrents for %s, filtering before InfoHash fetch", len(torrents), title)
 
+	// OPTIMIZATION: Filter FIRST, then fetch InfoHash only for top torrents
+	// Convert to records for filtering
+	var allRecords []appmodel.CachedStreamRecord
+	for _, torrent := range torrents {
+		titleInfo := titleparser.Parse(torrent.Title)
 		record := appmodel.CachedStreamRecord{
 			ContentType: "movie",
 			ID:          imdbID,
-			MetaInfo: &model.MetaInfo{
+			MetaInfo: &appmodel.MetaInfo{
 				Name:     title,
-				FromYear: 2000,
-				ToYear:   2030,
+				FromYear: 1900,
+				ToYear:   2100,
 			},
 			Torrent:   torrent,
 			TitleInfo: titleInfo,
 		}
-		records = append(records, record)
+		allRecords = append(allRecords, record)
 	}
+
+	// Filter to keep only top 20 best quality torrents (saves massive InfoHash API calls)
+	filteredRecords := ts.filterTopTorrentsForCaching(allRecords, 20)
+	log.Infof("Trakt Service: Filtered %d → %d top torrents for %s (saving %d InfoHash fetches)",
+		len(allRecords), len(filteredRecords), title, len(allRecords)-len(filteredRecords))
+
+	// Now fetch InfoHash ONLY for the filtered top torrents (much faster!)
+	if ts.prowlarrClient != nil && len(filteredRecords) > 0 {
+		var wg sync.WaitGroup
+		semaphore := make(chan struct{}, 10)
+
+		for i := range filteredRecords {
+			torrent := filteredRecords[i].Torrent
+			if torrent.InfoHash == "" {
+				wg.Add(1)
+				go func(t *prowlarr.Torrent) {
+					defer wg.Done()
+					semaphore <- struct{}{}
+					defer func() { <-semaphore }()
+
+					enriched, err := ts.prowlarrClient.FetchInfoHash(t)
+					if err == nil && enriched.InfoHash != "" {
+						t.InfoHash = enriched.InfoHash
+						t.MagnetUri = enriched.MagnetUri
+					}
+				}(torrent)
+			}
+		}
+		wg.Wait()
+		log.Debugf("Trakt Service: Fetched InfoHash for %d filtered torrents", len(filteredRecords))
+	}
+
+	records := filteredRecords
 
 	// Serialize torrent records for caching
 	torrentData, err := json.Marshal(records)
@@ -1318,6 +1391,35 @@ func (ts *TraktService) preCacheShowContentWithForce(imdbID, title string, force
 		return false
 	}
 
+	// Fetch InfoHash concurrently for all torrents (much faster than sequential)
+	if ts.prowlarrClient != nil {
+		var wg sync.WaitGroup
+		semaphore := make(chan struct{}, 10) // Limit to 10 concurrent requests
+
+		for i := range torrents {
+			torrent := torrents[i] // Capture for goroutine
+			if torrent.InfoHash == "" {
+				wg.Add(1)
+				go func(t *prowlarr.Torrent) {
+					defer wg.Done()
+					semaphore <- struct{}{}        // Acquire
+					defer func() { <-semaphore }() // Release
+
+					enriched, err := ts.prowlarrClient.FetchInfoHash(t)
+					if err == nil && enriched.InfoHash != "" {
+						t.InfoHash = enriched.InfoHash
+						t.MagnetUri = enriched.MagnetUri
+						log.Debugf("Trakt Service: Fetched InfoHash for series %s", t.Title)
+					} else {
+						log.Debugf("Trakt Service: Failed to fetch InfoHash for %s: %v", t.Title, err)
+					}
+				}(torrent)
+			}
+		}
+		wg.Wait() // Wait for all InfoHash fetches to complete
+		log.Debugf("Trakt Service: InfoHash fetching completed for %d series torrents", len(torrents))
+	}
+
 	// Convert to canonical cached stream records
 	var records []appmodel.CachedStreamRecord
 	for _, torrent := range torrents {
@@ -1327,7 +1429,7 @@ func (ts *TraktService) preCacheShowContentWithForce(imdbID, title string, force
 		record := appmodel.CachedStreamRecord{
 			ContentType: "series",
 			ID:          imdbID,
-			MetaInfo: &model.MetaInfo{
+			MetaInfo: &appmodel.MetaInfo{
 				Name:     title,
 				FromYear: 2000,
 				ToYear:   2030,
@@ -1376,21 +1478,13 @@ func (ts *TraktService) preCacheShowSeasons(imdbID, title, showType string) int 
 	seasonsToCache := ts.determineSeasonStrategyWithIMDB(imdbID, title, showType)
 	successCount := 0
 
-	for _, seasonNum := range seasonsToCache {
-		if seasonNum <= 0 {
-			log.Warnf("Trakt Service: Skipping invalid season %d for %s", seasonNum, title)
-			continue
-		}
-
-		success := ts.preCacheShowSeasonEpisodes(imdbID, title, seasonNum)
-		if success {
-			successCount++
-		} else {
-			log.Warnf("Trakt Service: Failed to pre-cache season %d for %s", seasonNum, title)
-		}
-
-		// Brief delay between seasons to avoid overwhelming Prowlarr
-		time.Sleep(1 * time.Second)
+	// Pre-cache entire series at once - store ALL torrents, filter on-demand
+	success := ts.preCacheShowEntireSeries(imdbID, title)
+	if success {
+		successCount = len(seasonsToCache) // Count all seasons as successful
+		log.Infof("Trakt Service: Successfully pre-cached entire series %s (all seasons)", title)
+	} else {
+		log.Warnf("Trakt Service: Failed to pre-cache series %s", title)
 	}
 
 	log.Infof("Trakt Service: Season pre-cache summary for %s - %d successful, %d failed out of %d total seasons",
@@ -1398,105 +1492,304 @@ func (ts *TraktService) preCacheShowSeasons(imdbID, title, showType string) int 
 	return successCount
 }
 
-// determineSeasonStrategyWithIMDB decides which seasons to cache using IMDB ID for dynamic season count
-func (ts *TraktService) determineSeasonStrategyWithIMDB(imdbID, title, showType string) []int {
-	// Get current day of month for progressive caching rotation
-	currentDay := time.Now().Day()
+// PreCacheEntireSeries pre-caches entire series (public wrapper for on-demand caching)
+func (ts *TraktService) PreCacheEntireSeries(imdbID, title string) bool {
+	return ts.preCacheShowEntireSeries(imdbID, title)
+}
 
-	// Sequential progressive caching strategy (respects chronological order)
-	var seasons []int
-
-	// Always start with Season 1 (mandatory first watch)
-	seasons = append(seasons, 1)
-
-	// Sequential progression based on day groups (5-day cycles)
-	dayGroup := (currentDay - 1) % 5 // 5-day rotation groups (0-4)
-
-	switch dayGroup {
-	case 0: // Days 1, 6, 11, 16, 21, 26, 31
-		// Early seasons: 1, 2 (most common viewing pattern)
-		seasons = append(seasons, 2)
-
-	case 1: // Days 2, 7, 12, 17, 22, 27
-		// Early-mid seasons: 1, 2, 3 (common binge pattern)
-		seasons = append(seasons, 2, 3)
-
-	case 2: // Days 3, 8, 13, 18, 23, 28
-		// Mid seasons: 1, 2, 3, 4 (established series)
-		seasons = append(seasons, 2, 3, 4)
-
-	case 3: // Days 4, 9, 14, 19, 24, 29
-		// Extended seasons: 1, 2, 3, 4, 5 (long series)
-		seasons = append(seasons, 2, 3, 4, 5)
-
-	case 4: // Days 5, 10, 15, 20, 25, 30
-		// Full seasons: 1, 2, 3, 4, 5, 6+ (complete series)
-		seasons = append(seasons, 2, 3, 4, 5, 6)
-		if showType == "popular" {
-			seasons = append(seasons, 7, 8) // Extra seasons for popular shows
-		}
-
-	default:
-		// Fallback: early seasons
-		seasons = append(seasons, 2)
+// preCacheShowEntireSeries pre-caches entire series at once - stores ALL torrents, filters on-demand
+func (ts *TraktService) preCacheShowEntireSeries(imdbID, title string) bool {
+	if ts.prowlarrClient == nil {
+		log.Warnf("Trakt Service: Cannot pre-cache series %s - Prowlarr not configured", title)
+		return false
 	}
 
-	// Use IMDB ID to get actual season count from CineMeta
+	// Check if entire series is already cached
+	cacheKey := fmt.Sprintf("series:%s", imdbID)
+	if ts.database != nil {
+		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+			log.Debugf("Trakt Service: Series %s (%s) already cached, skipping Prowlarr query", title, imdbID)
+			return true
+		}
+	}
+
+	log.Infof("Trakt Service: Pre-caching entire series %s (%s) - storing all seasons", title, imdbID)
+
+	// Use EpisodeDiscoveryService for efficient cached search
+	var allTorrents []*prowlarr.Torrent
+	if ts.episodeDiscoveryService != nil {
+		log.Debugf("Trakt Service: Using EpisodeDiscoveryService for series %s", title)
+		torrents, err := ts.episodeDiscoveryService.GetSeriesSearchResults(imdbID)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get series results from EpisodeDiscoveryService for %s: %v", title, err)
+			return false
+		}
+		allTorrents = torrents
+	} else {
+		// Fallback to direct Prowlarr search if EpisodeDiscoveryService not available
+		log.Debugf("Trakt Service: EpisodeDiscoveryService not available, using direct Prowlarr search for %s", title)
+		indexers, err := ts.prowlarrClient.GetAllIndexers()
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get indexers for series %s: %v", title, err)
+			return false
+		}
+
+		for _, indexer := range indexers {
+			if !indexer.Enable {
+				continue
+			}
+
+			results, err := ts.prowlarrClient.SearchSeriesTorrents(indexer, title)
+			if err != nil {
+				log.Debugf("Trakt Service: Failed to search indexer %s for series %s: %v", indexer.Name, title, err)
+				continue
+			}
+
+			allTorrents = append(allTorrents, results...)
+		}
+	}
+
+	if len(allTorrents) == 0 {
+		log.Warnf("Trakt Service: No torrents found for series %s", title)
+		return false
+	}
+
+	log.Infof("Trakt Service: Found %d total torrents for series %s, caching per-episode", len(allTorrents), title)
+
+	// Cache ALL torrents under a single series cache key - filtering will be done on-demand
+	// cacheKey already defined above for cache check
+	success := ts.cacheAllSeriesTorrents(cacheKey, allTorrents, imdbID, title)
+
+	if success {
+		log.Infof("Trakt Service: Successfully cached %d torrents for entire series %s", len(allTorrents), title)
+	} else {
+		log.Errorf("Trakt Service: Failed to cache torrents for series %s", title)
+	}
+
+	return success
+}
+
+// cacheAllSeriesTorrents caches all torrents for a series under a single cache key
+func (ts *TraktService) cacheAllSeriesTorrents(cacheKey string, torrents []*prowlarr.Torrent, imdbID, title string) bool {
+	if ts.database == nil {
+		log.Warnf("Trakt Service: Cannot cache torrents - database not available")
+		return false
+	}
+
+	log.Debugf("Trakt Service: Caching %d torrents for series %s, filtering per episode", len(torrents), title)
+
+	// Convert to records and group by episode
+	episodeGroups := make(map[string][]appmodel.CachedStreamRecord)
+	skippedSeasonPacks := 0
+	for _, torrent := range torrents {
+		titleInfo := titleparser.Parse(torrent.Title)
+		season, episode := ts.extractSeasonEpisodeFromTitle(torrent.Title)
+
+		// Skip season packs or torrents without episode info (episode=0)
+		// These cannot be played in Stremio which requires specific episodes
+		if season == 0 || episode == 0 {
+			skippedSeasonPacks++
+			continue
+		}
+
+		record := appmodel.CachedStreamRecord{
+			ContentType: "series",
+			ID:          imdbID,
+			Season:      season,
+			Episode:     episode,
+			MetaInfo: &appmodel.MetaInfo{
+				Name:     title,
+				FromYear: 2000,
+				ToYear:   2030,
+			},
+			Torrent:   torrent,
+			TitleInfo: titleInfo,
+		}
+
+		episodeKey := fmt.Sprintf("S%02dE%02d", season, episode)
+		episodeGroups[episodeKey] = append(episodeGroups[episodeKey], record)
+	}
+
+	if skippedSeasonPacks > 0 {
+		log.Debugf("Trakt Service: Skipped %d season packs/ambiguous torrents for %s (no episode info)", skippedSeasonPacks, title)
+	}
+
+	// Filter each episode to keep top 10 torrents (saves InfoHash fetches)
+	episodeFilteredGroups := make(map[string][]appmodel.CachedStreamRecord)
+	totalFiltered := 0
+	for episodeKey, episodeRecords := range episodeGroups {
+		filtered := ts.filterTopTorrentsForCaching(episodeRecords, 10)
+		episodeFilteredGroups[episodeKey] = filtered
+		totalFiltered += len(filtered)
+		if len(episodeRecords) > 10 {
+			log.Debugf("Trakt Service: %s filtered %d → %d torrents", episodeKey, len(episodeRecords), len(filtered))
+		}
+	}
+
+	log.Infof("Trakt Service: Series %s: %d episodes, filtered %d → %d torrents (saving %d InfoHash fetches)",
+		title, len(episodeGroups), len(torrents), totalFiltered, len(torrents)-totalFiltered)
+
+	// Fetch InfoHash for all filtered torrents concurrently
+	if ts.prowlarrClient != nil {
+		var wg sync.WaitGroup
+		semaphore := make(chan struct{}, 10)
+
+		for _, episodeRecords := range episodeFilteredGroups {
+			for i := range episodeRecords {
+				torrent := episodeRecords[i].Torrent
+				if torrent.InfoHash == "" {
+					wg.Add(1)
+					go func(t *prowlarr.Torrent) {
+						defer wg.Done()
+						semaphore <- struct{}{}
+						defer func() { <-semaphore }()
+
+						enriched, err := ts.prowlarrClient.FetchInfoHash(t)
+						if err == nil && enriched.InfoHash != "" {
+							t.InfoHash = enriched.InfoHash
+							t.MagnetUri = enriched.MagnetUri
+						}
+					}(torrent)
+				}
+			}
+		}
+		wg.Wait()
+		log.Debugf("Trakt Service: Fetched InfoHash for %d series torrents", totalFiltered)
+	}
+
+	// Store each episode separately with its own cache key
+	successCount := 0
+	failCount := 0
+
+	for episodeKey, episodeRecords := range episodeFilteredGroups {
+		if len(episodeRecords) == 0 {
+			continue
+		}
+
+		// Extract season/episode from first record (all in group have same season/episode)
+		season := episodeRecords[0].Season
+		episode := episodeRecords[0].Episode
+
+		// Create episode-specific cache key: series:tt1234567:1:1
+		episodeCacheKey := fmt.Sprintf("series:%s:%d:%d", imdbID, season, episode)
+
+		// Serialize and store episode torrents
+		torrentData, err := json.Marshal(episodeRecords)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to serialize %s torrents for %s: %v", episodeKey, title, err)
+			failCount++
+			continue
+		}
+
+		err = ts.database.SetTorrentResults(episodeCacheKey, imdbID, fmt.Sprintf("%s S%02dE%02d", title, season, episode), "series", torrentData)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to cache %s torrents for %s: %v", episodeKey, title, err)
+			failCount++
+			continue
+		}
+
+		successCount++
+		log.Debugf("Trakt Service: Cached %d torrents for %s %s", len(episodeRecords), title, episodeKey)
+	}
+
+	log.Infof("Trakt Service: Successfully cached %d episodes for series %s (%d succeeded, %d failed)",
+		successCount+failCount, title, successCount, failCount)
+	return successCount > 0
+}
+
+// extractSeasonEpisodeFromTitle extracts season and episode numbers from torrent title
+func (ts *TraktService) extractSeasonEpisodeFromTitle(title string) (season int, episode int) {
+	// Try SxxExx format first
+	if matches := regexp.MustCompile(`(?i)S(\d{1,2})[-.]?E(\d{1,2})`).FindStringSubmatch(title); len(matches) >= 3 {
+		if s, err := strconv.Atoi(matches[1]); err == nil {
+			season = s
+		}
+		if e, err := strconv.Atoi(matches[2]); err == nil {
+			episode = e
+		}
+		return season, episode
+	}
+
+	// Try "Season X Episode Y" format
+	if matches := regexp.MustCompile(`(?i)Season\s+(\d{1,2})\s+Episode\s+(\d{1,2})`).FindStringSubmatch(title); len(matches) >= 3 {
+		if s, err := strconv.Atoi(matches[1]); err == nil {
+			season = s
+		}
+		if e, err := strconv.Atoi(matches[2]); err == nil {
+			episode = e
+		}
+		return season, episode
+	}
+
+	// Try season-only format
+	if matches := regexp.MustCompile(`(?i)S(\d{1,2})\b`).FindStringSubmatch(title); len(matches) >= 2 {
+		if s, err := strconv.Atoi(matches[1]); err == nil {
+			season = s
+		}
+		return season, 0 // Episode unknown
+	}
+
+	if matches := regexp.MustCompile(`(?i)Season\s+(\d{1,2})\b`).FindStringSubmatch(title); len(matches) >= 2 {
+		if s, err := strconv.Atoi(matches[1]); err == nil {
+			season = s
+		}
+		return season, 0 // Episode unknown
+	}
+
+	return 0, 0 // No season/episode found
+}
+
+// determineSeasonStrategyWithIMDB decides which seasons to cache using IMDB ID for dynamic season count
+func (ts *TraktService) determineSeasonStrategyWithIMDB(imdbID, title, showType string) []int {
+	// With whole-series caching, we cache all available seasons at once
+	// No need for progressive day-based caching since we get everything in one search
+	var seasons []int
+
+	// Cache all available seasons (up to a reasonable limit)
+	maxSeasons := 8 // Reasonable limit for most series
+	if showType == "trending" {
+		maxSeasons = 5 // Trending shows get fewer seasons
+	} else if showType == "popular" {
+		maxSeasons = 10 // Popular shows get more seasons
+	}
+
+	// Add seasons 1 through maxSeasons
+	for season := 1; season <= maxSeasons; season++ {
+		seasons = append(seasons, season)
+	}
+
+	// Use IMDB ID to get actual season count from CineMeta and adjust
 	seasons = ts.adjustForKnownSeriesWithIMDB(imdbID, title, seasons)
 
-	log.Infof("Trakt Service: Sequential progressive strategy for %s (%s) on day %d (group %d): %v",
-		title, showType, currentDay, dayGroup, seasons)
+	log.Infof("Trakt Service: Whole-series caching strategy for %s (%s): caching %d seasons at once",
+		title, showType, len(seasons))
 	return seasons
 }
 
 // determineSeasonStrategy decides which seasons to cache based on sequential progressive strategy (legacy)
 func (ts *TraktService) determineSeasonStrategy(title, showType string) []int {
-	// Get current day of month for progressive caching rotation
-	currentDay := time.Now().Day()
-
-	// Sequential progressive caching strategy (respects chronological order)
+	// With whole-series caching, we cache all available seasons at once
+	// No need for progressive day-based caching since we get everything in one search
 	var seasons []int
 
-	// Always start with Season 1 (mandatory first watch)
-	seasons = append(seasons, 1)
+	// Cache all available seasons (up to a reasonable limit)
+	maxSeasons := 8 // Reasonable limit for most series
+	if showType == "trending" {
+		maxSeasons = 5 // Trending shows get fewer seasons
+	} else if showType == "popular" {
+		maxSeasons = 10 // Popular shows get more seasons
+	}
 
-	// Sequential progression based on day groups (5-day cycles)
-	dayGroup := (currentDay - 1) % 5 // 5-day rotation groups (0-4)
-
-	switch dayGroup {
-	case 0: // Days 1, 6, 11, 16, 21, 26, 31
-		// Early seasons: 1, 2 (most common viewing pattern)
-		seasons = append(seasons, 2)
-
-	case 1: // Days 2, 7, 12, 17, 22, 27
-		// Early-mid seasons: 1, 2, 3 (common binge pattern)
-		seasons = append(seasons, 2, 3)
-
-	case 2: // Days 3, 8, 13, 18, 23, 28
-		// Mid seasons: 1, 2, 3, 4 (established series)
-		seasons = append(seasons, 2, 3, 4)
-
-	case 3: // Days 4, 9, 14, 19, 24, 29
-		// Extended seasons: 1, 2, 3, 4, 5 (long series)
-		seasons = append(seasons, 2, 3, 4, 5)
-
-	case 4: // Days 5, 10, 15, 20, 25, 30
-		// Full seasons: 1, 2, 3, 4, 5, 6+ (complete series)
-		seasons = append(seasons, 2, 3, 4, 5, 6)
-		if showType == "popular" {
-			seasons = append(seasons, 7, 8) // Extra seasons for popular shows
-		}
-
-	default:
-		// Fallback: early seasons
-		seasons = append(seasons, 2)
+	// Add seasons 1 through maxSeasons
+	for season := 1; season <= maxSeasons; season++ {
+		seasons = append(seasons, season)
 	}
 
 	// Show-specific adjustments for known series (filter out non-existent seasons)
 	seasons = ts.adjustForKnownSeries(title, seasons)
 
-	log.Infof("Trakt Service: Sequential progressive strategy for %s (%s) on day %d (group %d): %v",
-		title, showType, currentDay, dayGroup, seasons)
+	log.Infof("Trakt Service: Whole-series caching strategy for %s (%s): caching %d seasons at once",
+		title, showType, len(seasons))
 	return seasons
 }
 
@@ -1663,9 +1956,19 @@ func filterSeasons(seasons []int, maxSeasons int) []int {
 }
 
 // preCacheShowSeasonEpisodes pre-caches torrents for specific episodes in a season using SeriesService filtering
+// NOTE: This function is rarely used now - preCacheShowEntireSeries stores all torrents at once
 func (ts *TraktService) preCacheShowSeasonEpisodes(imdbID, title string, season int) bool {
 	if ts.prowlarrClient == nil {
 		return false
+	}
+
+	// Check if entire series is already cached (stored as single entry with all torrents)
+	seriesCacheKey := fmt.Sprintf("series:%s", imdbID)
+	if ts.database != nil {
+		if _, err := ts.database.GetTorrentResults(seriesCacheKey); err == nil {
+			log.Debugf("Trakt Service: Series %s already cached (contains all seasons), skipping season query", title)
+			return true
+		}
 	}
 
 	log.Infof("Trakt Service: Pre-caching episode-specific torrents for %s Season %d (%s)", title, season, imdbID)
@@ -1737,7 +2040,7 @@ func (ts *TraktService) preCacheShowSeasonEpisodes(imdbID, title string, season 
 				ID:          fmt.Sprintf("%s:%d:%d", imdbID, season, episode),
 				Season:      season,
 				Episode:     episode,
-				MetaInfo: &model.MetaInfo{
+				MetaInfo: &appmodel.MetaInfo{
 					Name:     fmt.Sprintf("%s S%02dE%02d", title, season, episode),
 					FromYear: 2000,
 					ToYear:   2030,
@@ -1773,7 +2076,7 @@ func (ts *TraktService) preCacheShowSeasonEpisodes(imdbID, title string, season 
 
 		if len(filteredRecords) > 0 {
 			// Cache the results using an episode-specific cache key
-			cacheKey := fmt.Sprintf("series:%s:s%02de%02d", imdbID, season, episode)
+			cacheKey := fmt.Sprintf("series:%s:%d:%d", imdbID, season, episode)
 
 			// Serialize torrent records for caching
 			torrentData, err := json.Marshal(filteredRecords)
@@ -1820,6 +2123,13 @@ func contains(title string, shows []string) bool {
 
 // RunNightlyPreCaching runs the nightly pre-caching process with improved efficiency
 func (ts *TraktService) RunNightlyPreCaching() {
+	// Attempt to acquire precache lock
+	if !ts.precacheMutex.TryLock() {
+		log.Warn("Trakt Service: Nightly pre-caching already in progress, skipping this run to avoid concurrent execution")
+		return
+	}
+	defer ts.precacheMutex.Unlock()
+
 	log.Info("Trakt Service: Starting nightly pre-caching run")
 	startTime := time.Now()
 
@@ -1841,6 +2151,41 @@ func (ts *TraktService) RunNightlyPreCaching() {
 	// Phase 3: Recent years content (automated year-based precaching)
 	log.Info("Trakt Service: Phase 3 - Pre-caching recent years content...")
 	ts.PreCacheRecentYears()
+
+	// Phase 4: Genre-based content
+	log.Info("Trakt Service: Phase 4 - Pre-caching genre movies and shows...")
+	popularGenres := []string{"action", "comedy", "drama", "horror", "sci-fi", "romance", "thriller"}
+	for _, genre := range popularGenres {
+		ts.PreCacheGenreMovies(genre)
+		ts.PreCacheGenreShows(genre)
+	}
+
+	// Phase 5: Additional Trakt endpoints
+	log.Info("Trakt Service: Phase 5 - Pre-caching additional Trakt movies and shows...")
+	ts.PreCacheTopRatedShows()
+
+	// Phase 6: Language-based content
+	log.Info("Trakt Service: Phase 6 - Pre-caching language movies...")
+	ts.PreCacheLanguageMovies()
+
+	// Phase 7: Rating-based content
+	log.Info("Trakt Service: Phase 7 - Pre-caching rating movies...")
+	ts.PreCacheRatingMovies()
+
+	// Phase 8: Decade-based content
+	log.Info("Trakt Service: Phase 8 - Pre-caching decade movies...")
+	ts.PreCacheDecadeMovies()
+
+	// Phase 9: Similar movies content
+	log.Info("Trakt Service: Phase 9 - Pre-caching similar movies...")
+	ts.PreCacheSimilarMovies()
+
+	// Phase 10: Advanced filtering combinations
+	log.Info("Trakt Service: Phase 10 - Pre-caching advanced filter movies...")
+	ts.PreCacheAdvancedFilterMovies()
+
+	// Phase 11: TMDB integration (handled by TMDBService)
+	log.Info("Trakt Service: Phase 11 - TMDB pre-caching handled by TMDBService")
 
 	duration := time.Since(startTime)
 	log.Infof("Trakt Service: Nightly pre-caching completed in %v", duration)
@@ -1933,28 +2278,28 @@ func (ts *TraktService) getPopularContent() ([]*trakt.TraktMovie, []*trakt.Trakt
 	var popularShows, trendingShows []*trakt.TraktShow
 
 	// Get popular movies (50 items)
-	if popularMoviesData, err := ts.traktCache.GetPopularMovies(50); err == nil {
+	if popularMoviesData, err := ts.traktCache.GetPopularMovies(200); err == nil {
 		popularMovies = popularMoviesData
 	} else {
 		log.Warnf("TraktService: Failed to get popular movies: %v", err)
 	}
 
 	// Get trending movies (50 items)
-	if trendingMoviesData, err := ts.traktCache.GetTrendingMovies(50); err == nil {
+	if trendingMoviesData, err := ts.traktCache.GetTrendingMovies(200); err == nil {
 		trendingMovies = trendingMoviesData
 	} else {
 		log.Warnf("TraktService: Failed to get trending movies: %v", err)
 	}
 
 	// Get popular shows (50 shows)
-	if popularShowsData, err := ts.traktCache.GetPopularShows(50); err == nil {
+	if popularShowsData, err := ts.traktCache.GetPopularShows(200); err == nil {
 		popularShows = popularShowsData
 	} else {
 		log.Warnf("TraktService: Failed to get popular shows: %v", err)
 	}
 
 	// Get trending shows (50 shows)
-	if trendingShowsData, err := ts.traktCache.GetTrendingShows(50); err == nil {
+	if trendingShowsData, err := ts.traktCache.GetTrendingShows(200); err == nil {
 		trendingShows = trendingShowsData
 	} else {
 		log.Warnf("TraktService: Failed to get trending shows: %v", err)
@@ -2014,7 +2359,7 @@ func (ts *TraktService) preCacheShowsWithEpisodeDiscovery(shows []TraktShow, cat
 			}
 
 			// Pre-cache the season (this would trigger the torrent service pipeline)
-			cacheKey := fmt.Sprintf("precache_series_%s_%s_s%02d", category, show.IMDBID, season)
+			cacheKey := fmt.Sprintf("precache_series_%s_%s_%d", category, show.IMDBID, season)
 
 			// Check if already cached
 			if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
@@ -2352,7 +2697,7 @@ func (ts *TraktService) preCacheGenreMoviesWithForce(genre string, forceRefresh 
 		return
 	}
 
-	movies, err := ts.traktCache.GetMoviesByGenre(genre, 50)
+	movies, err := ts.traktCache.GetMoviesByGenre(genre, 100)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get %s movies: %v", genre, err)
 		return
@@ -2385,7 +2730,7 @@ func (ts *TraktService) preCacheGenreShowsWithForce(genre string, forceRefresh b
 		return
 	}
 
-	shows, err := ts.traktCache.GetShowsByGenre(genre, 50)
+	shows, err := ts.traktCache.GetShowsByGenre(genre, 100)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get %s shows: %v", genre, err)
 		return
@@ -2451,7 +2796,7 @@ func (ts *TraktService) preCacheTopRatedShowsWithForce(forceRefresh bool) {
 		return
 	}
 
-	shows, err := ts.traktCache.GetTopRatedShows(50)
+	shows, err := ts.traktCache.GetTopRatedShows(200)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get top rated shows: %v", err)
 		return
@@ -2532,7 +2877,7 @@ func (ts *TraktService) preCacheMoviesByYearWithForce(year int, forceRefresh boo
 		return
 	}
 
-	movies, err := ts.traktCache.GetMoviesByYear(year, 100) // Top 100 movies from the year
+	movies, err := ts.traktCache.GetMoviesByYear(year, 200) // Top 200 movies from the year
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get movies from year %d: %v", year, err)
 		return
@@ -2566,7 +2911,7 @@ func (ts *TraktService) preCacheShowsByYearWithForce(year int, forceRefresh bool
 		return
 	}
 
-	shows, err := ts.traktCache.GetShowsByYear(year, 50) // Top 50 shows from the year
+	shows, err := ts.traktCache.GetShowsByYear(year, 200) // Top 200 shows from the year
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get shows from year %d: %v", year, err)
 		return
@@ -2591,8 +2936,8 @@ func (ts *TraktService) preCacheRecentYearsWithForce(forceRefresh bool) {
 
 	currentYear := time.Now().Year()
 
-	// Pre-cache movies and shows from the last 3 years
-	for year := currentYear; year >= currentYear-2; year-- {
+	// Pre-cache movies and shows from the last 5 years
+	for year := currentYear; year >= currentYear-4; year-- {
 		log.Infof("Trakt Service: Pre-caching content from year %d", year)
 
 		// Pre-cache movies from this year
@@ -2627,4 +2972,375 @@ func (ts *TraktService) preCacheCurrentYearWithForce(forceRefresh bool) {
 	ts.preCacheShowsByYearWithForce(currentYear, forceRefresh)
 
 	log.Infof("Trakt Service: Current year %d pre-caching completed", currentYear)
+}
+
+// PreCachePlayedMovies pre-caches played movies from Trakt
+func (ts *TraktService) PreCachePlayedMovies() {
+	ts.preCachePlayedMoviesWithForce(false)
+}
+
+// PreCachePlayedMoviesForce pre-caches played movies with force refresh
+func (ts *TraktService) PreCachePlayedMoviesForce() {
+	ts.preCachePlayedMoviesWithForce(true)
+}
+
+// preCachePlayedMoviesWithForce pre-caches played movies with optional force refresh
+func (ts *TraktService) preCachePlayedMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching played movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping played movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping played movies - SQLite database not available")
+		return
+	}
+
+	// Cache played movies for different periods
+	periods := []string{"weekly", "monthly", "yearly"}
+	for _, period := range periods {
+		movies, err := ts.traktCache.GetPlayedMovies(period, 100)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get played movies (%s): %v", period, err)
+			continue
+		}
+		ts.preCacheMoviesFromListWithForce(movies, fmt.Sprintf("played movies (%s)", period), forceRefresh)
+	}
+}
+
+// PreCacheLanguageMovies pre-caches movies by language
+func (ts *TraktService) PreCacheLanguageMovies() {
+	ts.preCacheLanguageMoviesWithForce(false)
+}
+
+// PreCacheLanguageMoviesForce pre-caches language movies with force refresh
+func (ts *TraktService) PreCacheLanguageMoviesForce() {
+	ts.preCacheLanguageMoviesWithForce(true)
+}
+
+// preCacheLanguageMoviesWithForce pre-caches movies by language with optional force refresh
+func (ts *TraktService) preCacheLanguageMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching language movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping language movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping language movies - SQLite database not available")
+		return
+	}
+
+	// English language only for movie discovery
+	popularLanguages := []string{"en"}
+	for _, lang := range popularLanguages {
+		movies, err := ts.traktClient.Search("movie", []string{"movie"}, 100, 1, "full", "", "", lang, "")
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get movies for language %s: %v", lang, err)
+			continue
+		}
+
+		// Convert search results to TraktMovie slice
+		var traktMovies []*trakt.TraktMovie
+		for _, result := range movies {
+			if result.Movie != nil {
+				traktMovies = append(traktMovies, result.Movie)
+			}
+		}
+
+		if len(traktMovies) > 0 {
+			ts.preCacheMoviesFromListWithForce(traktMovies, fmt.Sprintf("language movies (%s)", lang), forceRefresh)
+		}
+	}
+}
+
+// PreCacheRatingMovies pre-caches movies by rating ranges
+func (ts *TraktService) PreCacheRatingMovies() {
+	ts.preCacheRatingMoviesWithForce(false)
+}
+
+// PreCacheRatingMoviesForce pre-caches rating movies with force refresh
+func (ts *TraktService) PreCacheRatingMoviesForce() {
+	ts.preCacheRatingMoviesWithForce(true)
+}
+
+// preCacheRatingMoviesWithForce pre-caches movies by rating ranges with optional force refresh
+func (ts *TraktService) preCacheRatingMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching rating movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping rating movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping rating movies - SQLite database not available")
+		return
+	}
+
+	// Pre-cache movies by rating ranges
+	ratingRanges := []string{"8.0-10.0", "7.0-8.0", "6.0-7.0"}
+	for _, rating := range ratingRanges {
+		movies, err := ts.traktClient.Search("movie", []string{"movie"}, 100, 1, "full", "", "", "", rating)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get movies for rating %s: %v", rating, err)
+			continue
+		}
+
+		// Convert search results to TraktMovie slice
+		var traktMovies []*trakt.TraktMovie
+		for _, result := range movies {
+			if result.Movie != nil {
+				traktMovies = append(traktMovies, result.Movie)
+			}
+		}
+
+		if len(traktMovies) > 0 {
+			ts.preCacheMoviesFromListWithForce(traktMovies, fmt.Sprintf("rating movies (%s)", rating), forceRefresh)
+		}
+	}
+}
+
+// PreCacheDecadeMovies pre-caches movies by decades
+func (ts *TraktService) PreCacheDecadeMovies() {
+	ts.preCacheDecadeMoviesWithForce(false)
+}
+
+// PreCacheDecadeMoviesForce pre-caches decade movies with force refresh
+func (ts *TraktService) PreCacheDecadeMoviesForce() {
+	ts.preCacheDecadeMoviesWithForce(true)
+}
+
+// preCacheDecadeMoviesWithForce pre-caches movies by decades with optional force refresh
+func (ts *TraktService) preCacheDecadeMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching decade movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping decade movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping decade movies - SQLite database not available")
+		return
+	}
+
+	currentYear := time.Now().Year()
+	// Pre-cache movies from different decades
+	decades := []int{
+		currentYear - (currentYear % 10),      // Current decade (2020s)
+		currentYear - (currentYear % 10) - 10, // Previous decade (2010s)
+		currentYear - (currentYear % 10) - 20, // 2 decades ago (2000s)
+		currentYear - (currentYear % 10) - 30, // 3 decades ago (1990s)
+	}
+
+	for _, decade := range decades {
+		// Create year range for the decade
+		yearRange := fmt.Sprintf("%d-%d", decade, decade+9)
+
+		movies, err := ts.traktClient.Search("movie", []string{"movie"}, 200, 1, "full", yearRange, "", "", "")
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get movies for decade %s: %v", yearRange, err)
+			continue
+		}
+
+		// Convert search results to TraktMovie slice
+		var traktMovies []*trakt.TraktMovie
+		for _, result := range movies {
+			if result.Movie != nil {
+				traktMovies = append(traktMovies, result.Movie)
+			}
+		}
+
+		if len(traktMovies) > 0 {
+			ts.preCacheMoviesFromListWithForce(traktMovies, fmt.Sprintf("decade movies (%s)", yearRange), forceRefresh)
+		}
+	}
+}
+
+// PreCacheSimilarMovies pre-caches similar movies based on popular movies
+func (ts *TraktService) PreCacheSimilarMovies() {
+	ts.preCacheSimilarMoviesWithForce(false)
+}
+
+// PreCacheSimilarMoviesForce pre-caches similar movies with force refresh
+func (ts *TraktService) PreCacheSimilarMoviesForce() {
+	ts.preCacheSimilarMoviesWithForce(true)
+}
+
+// preCacheSimilarMoviesWithForce pre-caches similar movies based on popular movies with optional force refresh
+func (ts *TraktService) preCacheSimilarMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching similar movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping similar movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping similar movies - SQLite database not available")
+		return
+	}
+
+	// Get top 50 popular movies as seed for similar movie discovery
+	popularMovies, err := ts.traktCache.GetPopularMovies(100)
+	if err != nil {
+		log.Errorf("Trakt Service: Failed to get popular movies for similar discovery: %v", err)
+		return
+	}
+
+	// For each popular movie, search for similar movies by genre and year
+	for _, movie := range popularMovies {
+		if movie.Title == "" {
+			continue
+		}
+
+		// Search for movies with similar characteristics
+		// Use the movie's year and genres if available
+		yearFilter := ""
+		if movie.Year > 0 {
+			yearFilter = fmt.Sprintf("%d", movie.Year)
+		}
+
+		// Search for movies from the same year and similar title patterns
+		searchQuery := movie.Title
+		if len(searchQuery) > 20 {
+			// Use first part of title for broader search
+			searchQuery = strings.Split(searchQuery, " ")[0]
+		}
+
+		movies, err := ts.traktClient.Search(searchQuery, []string{"movie"}, 10, 1, "full", yearFilter, "", "", "")
+		if err != nil {
+			log.Debugf("Trakt Service: Failed to search similar movies for '%s': %v", searchQuery, err)
+			continue
+		}
+
+		// Convert search results to TraktMovie slice
+		var traktMovies []*trakt.TraktMovie
+		for _, result := range movies {
+			if result.Movie != nil && result.Movie.IDs.IMDB != movie.IDs.IMDB {
+				// Exclude the original movie
+				traktMovies = append(traktMovies, result.Movie)
+			}
+		}
+
+		if len(traktMovies) > 0 {
+			ts.preCacheMoviesFromListWithForce(traktMovies, fmt.Sprintf("similar movies for '%s'", movie.Title), forceRefresh)
+		}
+	}
+}
+
+// PreCacheAdvancedFilterMovies pre-caches movies with advanced filtering combinations
+func (ts *TraktService) PreCacheAdvancedFilterMovies() {
+	ts.preCacheAdvancedFilterMoviesWithForce(false)
+}
+
+// PreCacheAdvancedFilterMoviesForce pre-caches advanced filter movies with force refresh
+func (ts *TraktService) PreCacheAdvancedFilterMoviesForce() {
+	ts.preCacheAdvancedFilterMoviesWithForce(true)
+}
+
+// preCacheAdvancedFilterMoviesWithForce pre-caches movies with advanced filtering combinations with optional force refresh
+func (ts *TraktService) preCacheAdvancedFilterMoviesWithForce(forceRefresh bool) {
+	log.Debugf("Trakt Service: Pre-caching advanced filter movies%s", map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
+
+	if !ts.IsConfigured() {
+		log.Warn("Trakt Service: Skipping advanced filter movies pre-cache - Trakt not configured")
+		return
+	}
+
+	if ts.traktCache == nil || ts.database == nil {
+		log.Warn("Trakt Service: Skipping advanced filter movies - SQLite database not available")
+		return
+	}
+
+	// Advanced filtering combinations
+	filters := []struct {
+		name      string
+		genre     string
+		minYear   int
+		maxYear   int
+		minRating string
+		limit     int
+	}{
+		{"high-rated-action", "action", 2020, 2024, "7.0", 50},
+		{"recent-comedy", "comedy", 2020, 2024, "6.0", 50},
+		{"classic-drama", "drama", 1990, 2000, "8.0", 50},
+		{"modern-horror", "horror", 2010, 2024, "6.5", 50},
+		{"recent-sci-fi", "sci-fi", 2015, 2024, "7.0", 50},
+		{"romance-recent", "romance", 2018, 2024, "6.0", 50},
+		{"thriller-modern", "thriller", 2015, 2024, "6.5", 50},
+	}
+
+	for _, filter := range filters {
+		yearRange := fmt.Sprintf("%d-%d", filter.minYear, filter.maxYear)
+
+		movies, err := ts.traktClient.Search("movie", []string{"movie"}, filter.limit, 1, "full", yearRange, filter.genre, "", filter.minRating)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to get movies for filter %s: %v", filter.name, err)
+			continue
+		}
+
+		// Convert search results to TraktMovie slice
+		var traktMovies []*trakt.TraktMovie
+		for _, result := range movies {
+			if result.Movie != nil {
+				traktMovies = append(traktMovies, result.Movie)
+			}
+		}
+
+		if len(traktMovies) > 0 {
+			ts.preCacheMoviesFromListWithForce(traktMovies, fmt.Sprintf("advanced filter movies (%s)", filter.name), forceRefresh)
+		}
+	}
+}
+
+// extractImageURL extracts image URL from interface{} that can be string or array
+func extractImageURL(img interface{}) string {
+	if img == nil {
+		return ""
+	}
+
+	// Handle string format
+	if url, ok := img.(string); ok {
+		return url
+	}
+
+	// Handle array format
+	if arr, ok := img.([]interface{}); ok && len(arr) > 0 {
+		if firstItem, ok := arr[0].(map[string]interface{}); ok {
+			if full, ok := firstItem["full"].(string); ok {
+				return full
+			}
+		}
+	}
+
+	return ""
+}
+
+// filterTopTorrentsForCaching filters torrents to keep only the best quality ones before caching
+func (ts *TraktService) filterTopTorrentsForCaching(records []appmodel.CachedStreamRecord, topN int) []appmodel.CachedStreamRecord {
+	if len(records) <= topN {
+		return records
+	}
+
+	// Sort by seeders (primary) and resolution (secondary)
+	sort.Slice(records, func(i, j int) bool {
+		// Higher seeders = better
+		if records[i].Torrent != nil && records[j].Torrent != nil {
+			if records[i].Torrent.Seeders != records[j].Torrent.Seeders {
+				return records[i].Torrent.Seeders > records[j].Torrent.Seeders
+			}
+		}
+		// Higher resolution = better
+		if records[i].TitleInfo != nil && records[j].TitleInfo != nil {
+			return records[i].TitleInfo.Resolution > records[j].TitleInfo.Resolution
+		}
+		return false
+	})
+
+	return records[:topN]
 }

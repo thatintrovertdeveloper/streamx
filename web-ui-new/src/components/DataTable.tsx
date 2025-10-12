@@ -278,17 +278,24 @@ function TorrentRow({ row, isSelected, onToggleSelection }: TorrentRowProps) {
         const episodeEntries = data.entries || []
         
         // Transform to the format expected by EpisodeRow
-        const formattedEpisodes = episodeEntries.map((ep: any) => ({
-          cache_key: ep.cache_key,
-          title: ep.title,
-          torrent_count: Math.floor(ep.torrents_size / 1000000000), // Approximate count (assuming ~1GB per torrent)
-          season: parseInt(ep.cache_key.match(/s(\d+)/)?.[1] || '0'),
-          episode: parseInt(ep.cache_key.match(/e(\d+)/)?.[1] || '0'),
-          created_at: ep.created_at,
-          imdb_id: ep.imdb_id,
-          content_type: ep.content_type,
-          torrents_size: ep.torrents_size // Keep original size for reference
-        }))
+        const formattedEpisodes = episodeEntries.map((ep: any) => {
+          // Parse season and episode from cache key (format: series:imdbid:season:episode)
+          const parts = ep.cache_key.split(':')
+          const season = parts.length >= 4 ? parseInt(parts[2] || '0') : 0
+          const episode = parts.length >= 4 ? parseInt(parts[3] || '0') : 0
+
+          return {
+            cache_key: ep.cache_key,
+            title: ep.title,
+            torrent_count: Math.floor(ep.torrents_size / 1000000000), // Approximate count (assuming ~1GB per torrent)
+            season: season,
+            episode: episode,
+            created_at: ep.created_at,
+            imdb_id: ep.imdb_id,
+            content_type: ep.content_type,
+            torrents_size: ep.torrents_size // Keep original size for reference
+          }
+        })
         
         setEpisodes(formattedEpisodes)
         setShowEpisodes(true)

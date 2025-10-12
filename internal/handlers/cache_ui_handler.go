@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/database"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/services"
@@ -31,6 +30,7 @@ type CacheUIHandler struct {
 	episodeDiscoveryService  *services.EpisodeDiscoveryService
 	cacheOptimizationService *services.CacheOptimizationService
 	traktService             *services.TraktService
+	tmdbService              *services.TMDBService
 }
 
 // SSE clients for cache updates
@@ -111,7 +111,7 @@ func (h *CacheUIHandler) HandleEvents(c *fiber.Ctx) error {
 }
 
 // NewCacheUIHandler creates a new cache UI handler
-func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService, traktService *services.TraktService) *CacheUIHandler {
+func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService, traktService *services.TraktService, tmdbService *services.TMDBService) *CacheUIHandler {
 	cacheRequestService := services.NewCacheRequestService(db, prowlarr, cacheService, torrentService)
 	episodeDiscovery := services.NewEpisodeDiscoveryService(db, prowlarr, cacheService, nil)
 	return &CacheUIHandler{
@@ -121,6 +121,7 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 		episodeDiscoveryService:  episodeDiscovery,
 		cacheOptimizationService: cacheOptimizationService,
 		traktService:             traktService,
+		tmdbService:              tmdbService,
 	}
 }
 
@@ -560,9 +561,13 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 
 	log.Debugf("Cache UI: Getting cached content detail for key: %s (decoded: %s)", cacheKey, decodedCacheKey)
 
-	// Check if this is a series-level cache key (e.g., "series:tt1234567")
-	if strings.HasPrefix(decodedCacheKey, "series:") && !strings.Contains(decodedCacheKey, ":s") {
-		return h.handleSeriesCacheDetail(c, decodedCacheKey)
+	// Check if this is a series-level cache key (e.g., "series:tt1234567" or "series:tt1234567:1")
+	if strings.HasPrefix(decodedCacheKey, "series:") {
+		parts := strings.Split(decodedCacheKey, ":")
+		// Series-level keys have 2 parts (series:imdbid), episode keys have 4 parts (series:imdbid:season:episode)
+		if len(parts) == 2 {
+			return h.handleSeriesCacheDetail(c, decodedCacheKey)
+		}
 	}
 
 	// Debug: Check what cache keys exist for this IMDB ID
@@ -635,9 +640,9 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 	}
 
 	// Get metadata if available
-	var metadata *model.MetaInfo
+	var metadata *appmodel.MetaInfo
 	if metadataData, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil {
-		metadata = &model.MetaInfo{}
+		metadata = &appmodel.MetaInfo{}
 		json.Unmarshal(metadataData, metadata)
 	}
 
@@ -693,7 +698,7 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 		}
 		// Prefer CineMeta metadata title if available
 		if metaBytes, err := h.database.GetMetadata("cinemeta_" + normalizedID); err == nil && len(metaBytes) > 0 {
-			var meta model.MetaInfo
+			var meta appmodel.MetaInfo
 			if json.Unmarshal(metaBytes, &meta) == nil && meta.Name != "" {
 				req.Title = meta.Name
 			}
@@ -783,7 +788,7 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 		}
 		// Prefer CineMeta metadata title if available
 		if metaBytes, err := h.database.GetMetadata("cinemeta_" + normalizedID); err == nil && len(metaBytes) > 0 {
-			var meta model.MetaInfo
+			var meta appmodel.MetaInfo
 			if json.Unmarshal(metaBytes, &meta) == nil && meta.Name != "" {
 				req.Title = meta.Name
 			}
@@ -850,7 +855,7 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 
 	// Convert API display format to database storage format
 	// API uses: movie_tt0289043, series_tt2364582
-	// Database uses: movie:tt0289043, series:tt2364582:s01e01
+	// Database uses: movie:tt0289043, series:tt2364582:1:1
 	dbCacheKey := strings.ReplaceAll(cacheKey, "_", ":")
 
 	log.Infof("Cache UI: Force refreshing specific cache key: %s (converted to DB format: %s)", cacheKey, dbCacheKey)
@@ -1103,7 +1108,7 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 	// Determine series title: prefer Cinemeta metadata, fallback to extracting from first episode title
 	var seriesTitle string
 	if metaBytes, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil && len(metaBytes) > 0 {
-		var mi model.MetaInfo
+		var mi appmodel.MetaInfo
 		if json.Unmarshal(metaBytes, &mi) == nil && mi.Name != "" {
 			seriesTitle = mi.Name
 		}
@@ -2694,10 +2699,10 @@ func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) 
 	// Get all episodes for this series
 	rows, err := h.database.Query(`
         SELECT cache_key, imdb_id, title, content_type, season, episode, created_at, torrents
-        FROM torrent_cache 
+        FROM torrent_cache
         WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?
         ORDER BY season, episode
-	`, seriesIMDB, cacheKey+":s%")
+	`, seriesIMDB, "series:"+seriesIMDB+":_%")
 
 	if err != nil {
 		log.Errorf("Cache UI: Failed to get series cache detail: %v", err)
@@ -2943,6 +2948,203 @@ func (h *CacheUIHandler) HandlePreCacheGenreContent(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": fmt.Sprintf("Genre-based precaching started for '%s'", genre),
+	})
+}
+
+// HandlePreCachePlayedMovies handles played movies precaching
+func (h *CacheUIHandler) HandlePreCachePlayedMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting played movies precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCachePlayedMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Played movies precaching started",
+	})
+}
+
+// HandlePreCacheLanguageMovies handles language movies precaching
+func (h *CacheUIHandler) HandlePreCacheLanguageMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting language movies precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheLanguageMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Language movies precaching started",
+	})
+}
+
+// HandlePreCacheRatingMovies handles rating movies precaching
+func (h *CacheUIHandler) HandlePreCacheRatingMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting rating movies precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheRatingMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Rating movies precaching started",
+	})
+}
+
+// HandlePreCacheDecadeMovies handles decade movies precaching
+func (h *CacheUIHandler) HandlePreCacheDecadeMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting decade movies precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheDecadeMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Decade movies precaching started",
+	})
+}
+
+// HandlePreCacheSimilarMovies handles similar movies precaching
+func (h *CacheUIHandler) HandlePreCacheSimilarMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting similar movies precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheSimilarMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Similar movies precaching started",
+	})
+}
+
+// HandlePreCacheAdvancedFilterMovies handles advanced filter movies precaching
+func (h *CacheUIHandler) HandlePreCacheAdvancedFilterMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting advanced filter movies precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheAdvancedFilterMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Advanced filter movies precaching started",
+	})
+}
+
+// HandlePreCacheTMDBMovies handles TMDB movies precaching
+func (h *CacheUIHandler) HandlePreCacheTMDBMovies(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting TMDB movies precaching")
+
+	if h.tmdbService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "TMDB service not available",
+		})
+	}
+
+	go func() {
+		h.tmdbService.PreCacheTMDBMovies()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "TMDB movies precaching started",
+	})
+}
+
+// HandlePreCacheGenreShows handles genre shows precaching
+func (h *CacheUIHandler) HandlePreCacheGenreShows(c *fiber.Ctx) error {
+	genre := c.Query("genre", "")
+	if genre == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Genre parameter is required",
+		})
+	}
+
+	log.Infof("[cache_ui_handler] Cache UI: Starting genre shows precaching for '%s'", genre)
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheGenreShows(genre)
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": fmt.Sprintf("Genre shows precaching started for '%s'", genre),
+	})
+}
+
+// HandlePreCacheTopRatedShows handles top rated shows precaching
+func (h *CacheUIHandler) HandlePreCacheTopRatedShows(c *fiber.Ctx) error {
+	log.Info("[cache_ui_handler] Cache UI: Starting top rated shows precaching")
+
+	if h.traktService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"status":  "error",
+			"message": "Trakt service not available",
+		})
+	}
+
+	go func() {
+		h.traktService.PreCacheTopRatedShows()
+	}()
+
+	return c.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "Top rated shows precaching started",
 	})
 }
 

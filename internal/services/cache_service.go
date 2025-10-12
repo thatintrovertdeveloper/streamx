@@ -29,6 +29,7 @@ type CacheService struct {
 	primaryCache            *cache.PersistentCache
 	database                *database.Database
 	traktService            *TraktService
+	tmdbService             *TMDBService
 	episodeDiscoveryService *EpisodeDiscoveryService
 	episodeCoverageService  *EpisodeCoverageService
 
@@ -247,6 +248,11 @@ func (cs *CacheService) GetDefaultPruneTopN() int {
 // SetTraktService sets the Trakt service (to avoid circular dependencies)
 func (cs *CacheService) SetTraktService(traktService *TraktService) {
 	cs.traktService = traktService
+}
+
+// SetTMDBService sets the TMDB service (to avoid circular dependencies)
+func (cs *CacheService) SetTMDBService(tmdbService *TMDBService) {
+	cs.tmdbService = tmdbService
 }
 
 // SetEpisodeDiscoveryServices sets the episode discovery services (to avoid circular dependencies)
@@ -577,7 +583,7 @@ func (cs *CacheService) ClearTagsCache() {
 
 // Cache Warming Methods
 
-// WarmCache starts the cache warming process
+// WarmCache starts the cache warming process with smart pre-caching for new installations
 func (cs *CacheService) WarmCache(prowlarrClient *prowlarr.Prowlarr) {
 	if prowlarrClient == nil {
 		log.Debug("Cache warming: Prowlarr client not available, skipping cache warming")
@@ -590,10 +596,67 @@ func (cs *CacheService) WarmCache(prowlarrClient *prowlarr.Prowlarr) {
 		go cs.traktService.WarmTraktCache()
 	}
 
-	// Warm episode discovery cache for popular series
-	if cs.episodeDiscoveryService != nil && cs.episodeCoverageService != nil {
-		go cs.WarmEpisodeDiscoveryCache()
+	// Smart startup pre-cache: Only run full pre-cache if database is empty/new
+	if cs.database != nil {
+		go cs.SmartStartupPreCache()
 	}
+}
+
+// SmartStartupPreCache runs full pre-cache only if database is empty or has minimal data
+func (cs *CacheService) SmartStartupPreCache() {
+	log.Info("Smart pre-cache: Checking if startup pre-cache is needed...")
+
+	// Check torrent cache size
+	var count int
+	err := cs.database.QueryRow("SELECT COUNT(*) FROM torrent_cache").Scan(&count)
+	if err != nil {
+		log.Errorf("Smart pre-cache: Failed to check cache size: %v", err)
+		return
+	}
+
+	// If we have more than 100 entries, assume we've already pre-cached
+	if count > 100 {
+		log.Infof("Smart pre-cache: Database has %d entries, skipping startup pre-cache (already populated)", count)
+		return
+	}
+
+	log.Infof("Smart pre-cache: Database has only %d entries, running full startup pre-cache", count)
+
+	// Wait 5 seconds for services to fully initialize
+	time.Sleep(5 * time.Second)
+
+	// Pre-cache popular movies (Trakt)
+	if cs.traktService != nil {
+		log.Info("Smart pre-cache: Pre-caching popular movies from Trakt...")
+		cs.traktService.PreCachePopularMovies()
+		cs.traktService.PreCacheTrendingMovies()
+		log.Info("Smart pre-cache: Trakt movies pre-caching completed")
+	}
+
+	// Pre-cache popular shows (Trakt) - just S01-S02 for speed
+	if cs.traktService != nil {
+		log.Info("Smart pre-cache: Pre-caching popular shows S01-S02 from Trakt...")
+		// This will use the existing season-based caching with check
+		cs.traktService.PreCachePopularShows()
+		cs.traktService.PreCacheTrendingShows()
+		log.Info("Smart pre-cache: Trakt shows pre-caching completed")
+	}
+
+	// Pre-cache TMDB movies if service is available
+	if cs.tmdbService != nil {
+		log.Info("Smart pre-cache: Pre-caching movies from TMDB...")
+		cs.tmdbService.PreCacheTMDBMovies()
+		log.Info("Smart pre-cache: TMDB movies pre-caching completed")
+	}
+
+	// Warm episode discovery for popular series
+	if cs.episodeDiscoveryService != nil && cs.episodeCoverageService != nil {
+		log.Info("Smart pre-cache: Warming episode discovery for popular series...")
+		cs.WarmEpisodeDiscoveryCache()
+		log.Info("Smart pre-cache: Episode discovery warming completed")
+	}
+
+	log.Info("Smart pre-cache: Startup pre-cache completed successfully!")
 }
 
 // WarmProwlarrCache warms the Prowlarr-related caches
@@ -1078,7 +1141,7 @@ func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 	}
 
 	// Get a larger set of popular shows for initial warming
-	popularShows, err := cs.traktService.traktCache.GetPopularShows(50) // Start with 50 shows
+	popularShows, err := cs.traktService.traktCache.GetPopularShows(200) // Start with 200 shows
 	if err != nil {
 		log.Warnf("Cache warming: Failed to get popular shows for episode discovery: %v", err)
 		return
@@ -1087,11 +1150,14 @@ func (cs *CacheService) WarmEpisodeDiscoveryCache() {
 	log.Infof("Cache warming: Warming episode discovery for %d popular shows", len(popularShows))
 
 	for _, show := range popularShows {
-		// Discover episodes for the first 2 seasons of each popular show
-		for season := 1; season <= 2; season++ {
-			log.Debugf("Cache warming: Discovering episodes for %s Season %d", show.IDs.IMDB, season)
+		// Discover episodes for the entire series at once (much more efficient)
+		log.Debugf("Cache warming: Discovering episodes for entire series %s", show.IDs.IMDB)
 
-			// Trigger episode discovery
+		// Process seasons 1-2 using efficient whole-series approach
+		for season := 1; season <= 2; season++ {
+			log.Debugf("Cache warming: Processing episodes for %s Season %d (from cached series data)", show.IDs.IMDB, season)
+
+			// Trigger episode discovery (now uses whole-series search internally)
 			_, err := cs.episodeDiscoveryService.DiscoverEpisodes(show.IDs.IMDB, season)
 			if err != nil {
 				log.Warnf("Cache warming: Failed to discover episodes for %s S%d: %v", show.IDs.IMDB, season, err)

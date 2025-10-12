@@ -11,7 +11,7 @@ import (
 
 const (
 	traktCacheExpiry = 30 * 24 * 60 * 60 // 30 days - build a persistent database of content
-	defaultLimit     = 50                // Default number of items to fetch
+	defaultLimit     = 500               // Default number of items to fetch (increased from 100)
 )
 
 type TraktCache struct {
@@ -304,6 +304,36 @@ func (tc *TraktCache) deduplicateShows(shows []*TraktShow) []*TraktShow {
 
 	return deduplicated
 }
+
+// GetPlayedMovies returns cached played movies or fetches fresh data
+func (tc *TraktCache) GetPlayedMovies(period string, limit int) ([]*TraktMovie, error) {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+
+	cacheKey := fmt.Sprintf("trakt_played_movies_%s_%d", period, limit)
+
+	// Try cache first
+	if movies := tc.getCachedMovies(cacheKey); movies != nil {
+		log.Infof("Trakt Cache: Using %d cached played movies for period %s", len(movies), period)
+		deduplicated := tc.deduplicateMovies(movies)
+		return deduplicated[:min(len(deduplicated), limit)], nil
+	}
+
+	// Fetch fresh data
+	log.Infof("Trakt Cache: No cached data, fetching played movies from Trakt for period %s", period)
+	movies, err := tc.client.GetPlayedMovies(period, limit*2) // Fetch more to account for deduplication
+	if err != nil {
+		return nil, err
+	}
+
+	// Deduplicate and cache
+	deduplicated := tc.deduplicateMovies(movies)
+	tc.cacheMovies(cacheKey, deduplicated, "played")
+	log.Infof("Trakt Cache: Cached %d played movies for period %s", len(deduplicated), period)
+	return deduplicated[:min(len(deduplicated), limit)], nil
+}
+
 
 // Helper function for min
 func min(a, b int) int {
