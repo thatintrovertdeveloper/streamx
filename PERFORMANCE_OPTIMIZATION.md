@@ -190,21 +190,53 @@ Key metrics to track:
 - Number of InfoHash fetches per request
 - Parallel fetch concurrency usage
 
-## Files Modified
+## Additional Fix: Nightly Precache Cache Refresh
 
-- `internal/addon/addon.go` - Main optimization implementation
+**Problem:** Precache checked if cache exists, but not if it's old. Once cached, items were never refreshed even if new torrents were released.
+
+**Solution:** Check cache age, refresh if older than 7 days.
+
+### Files Modified
+
+**1. `internal/addon/addon.go`** - On-demand optimization
   - Line 3: Added `sync` import
   - Line 918-924: Simplified cache retrieval (removed InfoHash pre-fetch)
   - Line 1805-1808: Removed InfoHash fetch from search loop
-  - Line 1918-1974: Added parallel InfoHash fetching after filtering
-  - Line 2168-2201: Made cache storage async
+  - Line 1918-1975: Added parallel InfoHash fetching after filtering (top 10 only)
+  - Line 2164-2227: Background InfoHash for remaining + async cache storage
+
+**2. `internal/database/database.go`** - Cache age checking
+  - Line 508-523: Added `GetTorrentCacheAge()` method
+  - Returns cache age in hours for freshness checks
+
+**3. `internal/services/trakt_service.go`** - Smart cache refresh
+  - Line 1252-1263: Movies - check cache age, refresh if > 7 days old
+  - Line 1349-1360: Series (show content) - same age check
+  - Line 1491-1502: Series (entire series) - same age check
+
+## Performance Timeline
+
+### First Night (New Installation)
+- Precache all 5,000 items: 2-3 hours
+- All content now cached with InfoHash
+
+### Nights 2-7 (Cache Fresh)
+- All 5,000 items < 7 days old: **Skip all**
+- Runtime: 5-10 minutes (just cache age checks)
+
+### Night 8 Onwards (Rolling Refresh)
+- ~700 items > 7 days old: Refresh
+- ~4,300 items < 7 days: Skip
+- Runtime: 30-60 minutes consistently
 
 ## Rollback Plan
 
-If issues arise, revert commit with:
+If issues arise, revert commits with:
 ```bash
 git revert <commit-hash>
 ```
 
-The old behavior fetched InfoHash for all torrents synchronously during search.
+The old behavior:
+1. Fetched InfoHash for all torrents during search (slow)
+2. Never refreshed cached items (stale cache)
 

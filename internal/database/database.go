@@ -505,6 +505,23 @@ func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
 	return data, nil
 }
 
+// GetTorrentCacheAge returns the age of cached content in hours (0 if not found)
+func (d *Database) GetTorrentCacheAge(cacheKey string) (float64, error) {
+	if d.db == nil {
+		return 0, fmt.Errorf("database unavailable")
+	}
+	var createdAt time.Time
+	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&createdAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return 0, fmt.Errorf("cache miss")
+		}
+		return 0, fmt.Errorf("failed to get cache age: %v", err)
+	}
+	ageHours := time.Since(createdAt).Hours()
+	return ageHours, nil
+}
+
 // HasTorrentResults reports whether a cache entry exists for the given key.
 func (d *Database) HasTorrentResults(cacheKey string) bool {
 	if d.db == nil {

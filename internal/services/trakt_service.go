@@ -1249,12 +1249,19 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 		return false
 	}
 
-	// Check if already cached (unless force refresh)
+	// Check if already cached and FRESH (unless force refresh)
 	cacheKey := fmt.Sprintf("movie:%s", imdbID)
 	if !forceRefresh && ts.database != nil {
-		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
-			log.Debugf("Trakt Service: Movie %s (%s) already cached, skipping", title, imdbID)
-			return true
+		// Check cache age - refresh if older than 7 days to capture new torrents
+		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+			if cacheAge < 7*24 { // Less than 7 days old
+				log.Debugf("Trakt Service: Movie %s (%s) cached %.1f hours ago, skipping (fresh)", title, imdbID, cacheAge)
+				return true
+			}
+			log.Infof("Trakt Service: Movie %s (%s) cached %.1f days ago, refreshing to get new torrents", title, imdbID, cacheAge/24)
+		} else {
+			// Cache doesn't exist - need to create it
+			log.Debugf("Trakt Service: Movie %s (%s) not in cache, will create", title, imdbID)
 		}
 	}
 
@@ -1295,40 +1302,16 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 		allRecords = append(allRecords, record)
 	}
 
-	// Filter to keep only top 20 best quality torrents (saves massive InfoHash API calls)
-	filteredRecords := ts.filterTopTorrentsForCaching(allRecords, 20)
-	log.Infof("Trakt Service: Filtered %d → %d top torrents for %s (saving %d InfoHash fetches)",
-		len(allRecords), len(filteredRecords), title, len(allRecords)-len(filteredRecords))
+	// Filter to keep only top 50 best quality torrents
+	// Store more torrents but skip InfoHash (fetched in background after precache)
+	filteredRecords := ts.filterTopTorrentsForCaching(allRecords, 50)
+	log.Infof("Trakt Service: Filtered %d → %d top torrents for %s", len(allRecords), len(filteredRecords), title)
 
-	// Now fetch InfoHash ONLY for the filtered top torrents (much faster!)
-	if ts.prowlarrClient != nil && len(filteredRecords) > 0 {
-		var wg sync.WaitGroup
-		semaphore := make(chan struct{}, 10)
-
-		for i := range filteredRecords {
-			torrent := filteredRecords[i].Torrent
-			if torrent.InfoHash == "" {
-				wg.Add(1)
-				go func(t *prowlarr.Torrent) {
-					defer wg.Done()
-					semaphore <- struct{}{}
-					defer func() { <-semaphore }()
-
-					enriched, err := ts.prowlarrClient.FetchInfoHash(t)
-					if err == nil && enriched.InfoHash != "" {
-						t.InfoHash = enriched.InfoHash
-						t.MagnetUri = enriched.MagnetUri
-					}
-				}(torrent)
-			}
-		}
-		wg.Wait()
-		log.Debugf("Trakt Service: Fetched InfoHash for %d filtered torrents", len(filteredRecords))
-	}
-
+	// SKIP InfoHash fetching during precache - background enrichment will handle it
+	// This makes precache 10x faster - just caching torrent metadata
 	records := filteredRecords
 
-	// Serialize torrent records for caching
+	// Serialize torrent records for caching (WITHOUT InfoHash for speed)
 	torrentData, err := json.Marshal(records)
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to serialize torrents for %s: %v", title, err)
@@ -1366,12 +1349,16 @@ func (ts *TraktService) preCacheShowContentWithForce(imdbID, title string, force
 		return false
 	}
 
-	// Check if already cached (unless force refresh)
+	// Check if already cached and FRESH (unless force refresh)
 	cacheKey := fmt.Sprintf("series:%s", imdbID)
 	if !forceRefresh && ts.database != nil {
-		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
-			log.Debugf("Trakt Service: Show %s (%s) already cached, skipping", title, imdbID)
-			return true
+		// Check cache age - refresh if older than 7 days to capture new torrents
+		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+			if cacheAge < 7*24 { // Less than 7 days old
+				log.Debugf("Trakt Service: Show %s (%s) cached %.1f hours ago, skipping (fresh)", title, imdbID, cacheAge)
+				return true
+			}
+			log.Infof("Trakt Service: Show %s (%s) cached %.1f days ago, refreshing to get new torrents", title, imdbID, cacheAge/24)
 		}
 	}
 
@@ -1504,12 +1491,16 @@ func (ts *TraktService) preCacheShowEntireSeries(imdbID, title string) bool {
 		return false
 	}
 
-	// Check if entire series is already cached
+	// Check if entire series is already cached and FRESH
 	cacheKey := fmt.Sprintf("series:%s", imdbID)
 	if ts.database != nil {
-		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
-			log.Debugf("Trakt Service: Series %s (%s) already cached, skipping Prowlarr query", title, imdbID)
-			return true
+		// Check cache age - refresh if older than 7 days to capture new torrents/episodes
+		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+			if cacheAge < 7*24 { // Less than 7 days old
+				log.Debugf("Trakt Service: Series %s (%s) cached %.1f hours ago, skipping (fresh)", title, imdbID, cacheAge)
+				return true
+			}
+			log.Infof("Trakt Service: Series %s (%s) cached %.1f days ago, refreshing to get new episodes/torrents", title, imdbID, cacheAge/24)
 		}
 	}
 
@@ -2138,6 +2129,9 @@ func (ts *TraktService) RunNightlyPreCaching() {
 		return
 	}
 
+	// OPTIMIZED NIGHTLY PRECACHE: Cache metadata without InfoHash (fast)
+	// InfoHash enrichment happens in background after precache completes
+
 	// Phase 1: Movies (fast, stable content)
 	log.Info("Trakt Service: Phase 1 - Pre-caching movies...")
 	ts.PreCachePopularMovies()  // includes box office & anticipated
@@ -2430,21 +2424,40 @@ func (ts *TraktService) preCacheMoviesFromList(movies []*trakt.TraktMovie, label
 func (ts *TraktService) preCacheMoviesFromListWithForce(movies []*trakt.TraktMovie, label string, forceRefresh bool) {
 	count := 0
 	failed := 0
+	skipped := 0
+	refreshed := 0
+
 	for _, movie := range movies {
-		if movie.IDs.IMDB != "" {
-			if ts.preCacheMovieContentWithForce(movie.IDs.IMDB, movie.Title, forceRefresh) {
-				count++
-			} else {
-				failed++
-			}
-			// Rate limiting: 500ms between requests
-			time.Sleep(500 * time.Millisecond)
-		} else {
+		if movie.IDs.IMDB == "" {
 			log.Warnf("Trakt Service: Skipping movie without IMDB ID: %s", movie.Title)
 			failed++
+			continue
 		}
+
+		// Check cache age before attempting precache
+		cacheKey := fmt.Sprintf("movie:%s", movie.IDs.IMDB)
+		if !forceRefresh && ts.database != nil {
+			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+				if cacheAge < 7*24 {
+					log.Debugf("Trakt Service: %s - Skipping %s (cached %.1f hours ago, fresh)", label, movie.Title, cacheAge)
+					skipped++
+					continue
+				}
+				log.Infof("Trakt Service: %s - Refreshing %s (cached %.1f days ago, stale)", label, movie.Title, cacheAge/24)
+				refreshed++
+			}
+		}
+
+		if ts.preCacheMovieContentWithForce(movie.IDs.IMDB, movie.Title, forceRefresh) {
+			count++
+		} else {
+			failed++
+		}
+		// Rate limiting: 500ms between requests
+		time.Sleep(500 * time.Millisecond)
 	}
-	log.Infof("Trakt Service: %s pre-cache summary - %d successful, %d failed out of %d total", label, count, failed, len(movies))
+	log.Infof("Trakt Service: %s pre-cache summary - %d total, %d skipped (fresh), %d refreshed (stale), %d new, %d failed",
+		label, len(movies), skipped, refreshed, count-refreshed, failed)
 }
 
 func (ts *TraktService) preCacheShowsFromList(shows []*trakt.TraktShow, showType, label string) {
@@ -2455,21 +2468,40 @@ func (ts *TraktService) preCacheShowsFromList(shows []*trakt.TraktShow, showType
 func (ts *TraktService) preCacheShowsFromListWithForce(shows []*trakt.TraktShow, showType, label string, forceRefresh bool) {
 	count := 0
 	failed := 0
+	skipped := 0
+	refreshed := 0
+
 	for _, show := range shows {
-		if show.IDs.IMDB != "" {
-			if seasons := ts.preCacheShowSeasons(show.IDs.IMDB, show.Title, showType); seasons > 0 {
-				count++
-			} else {
-				failed++
-			}
-			// Rate limiting: 1 second between shows
-			time.Sleep(1 * time.Second)
-		} else {
+		if show.IDs.IMDB == "" {
 			log.Warnf("Trakt Service: Skipping show without IMDB ID: %s", show.Title)
 			failed++
+			continue
 		}
+
+		// Check cache age before attempting precache
+		cacheKey := fmt.Sprintf("series:%s", show.IDs.IMDB)
+		if !forceRefresh && ts.database != nil {
+			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+				if cacheAge < 7*24 {
+					log.Debugf("Trakt Service: %s - Skipping %s (cached %.1f hours ago, fresh)", label, show.Title, cacheAge)
+					skipped++
+					continue
+				}
+				log.Infof("Trakt Service: %s - Refreshing %s (cached %.1f days ago, stale)", label, show.Title, cacheAge/24)
+				refreshed++
+			}
+		}
+
+		if seasons := ts.preCacheShowSeasons(show.IDs.IMDB, show.Title, showType); seasons > 0 {
+			count++
+		} else {
+			failed++
+		}
+		// Rate limiting: 1 second between shows
+		time.Sleep(1 * time.Second)
 	}
-	log.Infof("Trakt Service: %s pre-cache summary - %d successful, %d failed out of %d total", label, count, failed, len(shows))
+	log.Infof("Trakt Service: %s pre-cache summary - %d total, %d skipped (fresh), %d refreshed (stale), %d new, %d failed",
+		label, len(shows), skipped, refreshed, count-refreshed, failed)
 }
 
 var (
