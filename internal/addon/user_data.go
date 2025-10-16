@@ -1,6 +1,7 @@
 package addon
 
 import (
+	"encoding/json"
 	"strconv"
 
 	"gitlab.com/dx616b/streamx/internal/config"
@@ -63,4 +64,18 @@ func NewUserDataFromYAML(yamlConfig config.Config) *UserData {
 	return &UserData{
 		userConfig: config.FromYAMLConfig(yamlConfig),
 	}
+}
+
+// MarshalJSON implements custom JSON marshaling
+func (ud *UserData) MarshalJSON() ([]byte, error) {
+	if ud.userConfig == nil {
+		ud.userConfig = config.DefaultUserConfig()
+	}
+	return json.Marshal(ud.userConfig)
+}
+
+// UnmarshalJSON implements custom JSON unmarshaling
+func (ud *UserData) UnmarshalJSON(data []byte) error {
+	ud.userConfig = &config.UserConfig{}
+	return json.Unmarshal(data, ud.userConfig)
 }
