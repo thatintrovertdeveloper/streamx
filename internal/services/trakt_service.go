@@ -1270,6 +1270,15 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 
 	requestedTags := ts.resolveProwlarrTags()
 
+	// Check cache first before querying Prowlarr
+	movieCacheKey := fmt.Sprintf("movie:%s", imdbID)
+	if ts.database != nil {
+		if _, err := ts.database.GetTorrentResults(movieCacheKey); err == nil {
+			log.Debugf("Trakt Service: Movie %s already cached, skipping Prowlarr search", title)
+			return true
+		}
+	}
+
 	// Search for torrents using Prowlarr with improved search terms
 	// Include IMDB ID and year for better precision
 	searchQuery := ts.buildImprovedSearchQuery(title, imdbID, 0) // Year not available from Trakt movie
@@ -1406,6 +1415,9 @@ func (ts *TraktService) preCacheShowEntireSeries(imdbID, title string) bool {
 	} else {
 		// Fallback to direct Prowlarr search if EpisodeDiscoveryService not available
 		log.Debugf("Trakt Service: EpisodeDiscoveryService not available, using direct Prowlarr search for %s", title)
+
+		// Note: Series caching uses episode-specific keys (series:imdbID:season:episode)
+		// so we don't check for a single series cache key here
 
 		// Use improved search query with IMDB ID for better precision
 		searchQuery := ts.buildImprovedSearchQuery(title, imdbID, 0) // Year not available from Trakt show

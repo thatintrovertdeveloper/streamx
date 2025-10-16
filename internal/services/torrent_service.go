@@ -256,6 +256,74 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 		log.Debugf("Pipeline: No tags specified, using all enabled indexers")
 	}
 
+	// Check cache first before querying Prowlarr
+	if ts.database != nil {
+		switch r.ContentType {
+		case "movie":
+			// Movies use single cache key
+			cacheKey := fmt.Sprintf("movie:%s", r.ID)
+			if cachedData, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+				log.Debugf("Pipeline: Movie %s already cached, returning cached results", r.MetaInfo.Name)
+				// Parse cached data and return as StreamRecords
+				var cachedRecords []appmodel.CachedStreamRecord
+				if err := json.Unmarshal(cachedData, &cachedRecords); err == nil {
+					var records []*StreamRecord
+					for _, cached := range cachedRecords {
+						record := &StreamRecord{
+							ContentType:    r.ContentType,
+							ID:             r.ID,
+							Season:         r.Season,
+							Episode:        r.Episode,
+							BaseURL:        r.BaseURL,
+							RemoteAddress:  r.RemoteAddress,
+							MetaInfo:       r.MetaInfo,
+							Torrent:        cached.Torrent,
+							TitleInfo:      cached.TitleInfo,
+							SearchBySeason: r.SearchBySeason,
+							Prowlarr:       r.Prowlarr,
+							UserData:       r.UserData,
+						}
+						records = append(records, record)
+					}
+					return records, nil
+				}
+			}
+		case "series":
+			// Series use episode-specific cache keys: series:imdbID:season:episode
+			if r.Season > 0 && r.Episode > 0 {
+				cacheKey := fmt.Sprintf("series:%s:%d:%d", r.ID, r.Season, r.Episode)
+				if cachedData, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+					log.Debugf("Pipeline: Series episode %s S%02dE%02d already cached, returning cached results", r.MetaInfo.Name, r.Season, r.Episode)
+					// Parse cached data and return as StreamRecords
+					var cachedRecords []appmodel.CachedStreamRecord
+					if err := json.Unmarshal(cachedData, &cachedRecords); err == nil {
+						var records []*StreamRecord
+						for _, cached := range cachedRecords {
+							record := &StreamRecord{
+								ContentType:    r.ContentType,
+								ID:             r.ID,
+								Season:         r.Season,
+								Episode:        r.Episode,
+								BaseURL:        r.BaseURL,
+								RemoteAddress:  r.RemoteAddress,
+								MetaInfo:       r.MetaInfo,
+								Torrent:        cached.Torrent,
+								TitleInfo:      cached.TitleInfo,
+								SearchBySeason: r.SearchBySeason,
+								Prowlarr:       r.Prowlarr,
+								UserData:       r.UserData,
+							}
+							records = append(records, record)
+						}
+						return records, nil
+					}
+				}
+			}
+			// For series without specific season/episode, we can't check cache effectively
+			// as we don't know which episodes are cached
+		}
+	}
+
 	// Search torrents using tags
 	var torrents []*prowlarr.Torrent
 	var err error

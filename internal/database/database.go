@@ -1264,6 +1264,17 @@ func (d *Database) GetEpisodeCoverage(seriesID string, season int) (*EpisodeCove
 	return &coverage, nil
 }
 
+// GetEpisodeCoverageCount returns the total number of episode coverage entries
+func (d *Database) GetEpisodeCoverageCount() (int, error) {
+	query := `SELECT COUNT(*) FROM episode_coverage`
+	var count int
+	err := d.db.QueryRow(query).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get episode coverage count: %v", err)
+	}
+	return count, nil
+}
+
 // GetSeriesCoverageStats returns coverage statistics for a series
 func (d *Database) GetSeriesCoverageStats(seriesID string) (map[string]interface{}, error) {
 	query := `SELECT season_number, total_episodes, discovered_episodes, coverage_percentage 

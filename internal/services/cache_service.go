@@ -582,11 +582,11 @@ func (cs *CacheService) SmartStartupPreCache() {
 
 	// If we have more than 100 entries, assume we've already pre-cached
 	if count > 100 {
-		log.Infof("Smart pre-cache: Database has %d entries, skipping startup pre-cache (already populated)", count)
+		log.Infof("Smart pre-cache: Database has %d entries, skipping startup pre-cache (already populated - new content will be handled by nightly pre-cache at 2 AM)", count)
 		return
 	}
 
-	log.Infof("Smart pre-cache: Database has only %d entries, running full startup pre-cache", count)
+	log.Infof("Smart pre-cache: Database has only %d entries, running full startup pre-cache (new content will be handled by nightly pre-cache at 2 AM)", count)
 
 	// Wait 5 seconds for services to fully initialize
 	time.Sleep(5 * time.Second)
@@ -615,7 +615,8 @@ func (cs *CacheService) SmartStartupPreCache() {
 		log.Info("Smart pre-cache: TMDB movies pre-caching completed")
 	}
 
-	// Warm episode discovery for popular series
+	// Warm episode discovery for popular series only if database is empty
+	// This respects the same database population check as the main cache warming
 	if cs.episodeDiscoveryService != nil && cs.episodeCoverageService != nil {
 		log.Info("Smart pre-cache: Warming episode discovery for popular series...")
 		cs.WarmEpisodeDiscoveryCache()
@@ -661,9 +662,8 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 
 	log.Infof("Cache optimization: pruning torrent lists to top %d entries", topN)
 
-	// Limit how many ambiguous-series conversions we perform per run to avoid
-	// overwhelming the DB on large deployments. This can be made configurable.
-	convertLimit := 50
+	// Smart ambiguous entry conversion with limits to avoid overwhelming the system
+	convertLimit := 10 // Limit conversions per maintenance run
 	convertCount := 0
 
 	// Iterate all torrent cache entries
@@ -701,34 +701,48 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 			continue
 		}
 
-		// Detect ambiguous series-level cache rows (season==0 && episode==0)
-		// and attempt to convert them into per-episode rows using the
-		// EpisodeDiscoveryService. Run only a limited number per optimize pass.
-		if cs.episodeDiscoveryService != nil && convertCount < convertLimit {
-			var season, episode int
-			var imdbID, contentType string
-			if err := cs.database.QueryRow("SELECT season, episode, imdb_id, content_type FROM torrent_cache WHERE cache_key = ? LIMIT 1", cacheKey).Scan(&season, &episode, &imdbID, &contentType); err == nil {
-				if contentType == "series" && season == 0 && episode == 0 && imdbID != "" {
-					// Convert ambiguous entries for this series; this may delete or
-					// create per-episode rows. We continue so the optimizer will
-					// pick up the new rows on the next run rather than race with
-					// current mutation.
-					stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
-					if err != nil {
-						log.Warnf("Cache optimization: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
-					} else {
-						log.Infof("Cache optimization: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
+		// Use filtering service for all content processing logic
+		fs := NewFilteringService()
+
+		// Handle ambiguous entry conversion (both movies and series)
+		if convertCount < convertLimit {
+			if fs.IsAmbiguousEntry(cacheKey) {
+				imdbID := fs.ExtractIMDBIDFromCacheKey(cacheKey)
+
+				// Determine content type from cache key
+				contentType := "unknown"
+				if fs.IsAmbiguousSeriesEntry(cacheKey) {
+					contentType = "series"
+				} else if fs.IsAmbiguousMovieEntry(cacheKey) {
+					contentType = "movie"
+				}
+
+				if fs.ShouldConvertAmbiguousEntry(cs.database, imdbID, contentType) {
+					if contentType == "series" && cs.episodeDiscoveryService != nil {
+						log.Debugf("Cache optimization: Converting ambiguous series entry %s (no episode entries exist)", imdbID)
+						stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
+						if err != nil {
+							log.Warnf("Cache optimization: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
+						} else {
+							log.Infof("Cache optimization: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
+						}
+					} else if contentType == "movie" {
+						log.Debugf("Cache optimization: Converting ambiguous movie entry %s to proper format", imdbID)
+						err := fs.convertAmbiguousMovieEntry(cs.database, cacheKey, imdbID)
+						if err != nil {
+							log.Warnf("Cache optimization: Failed to convert ambiguous movie entry %s: %v", imdbID, err)
+						} else {
+							log.Infof("Cache optimization: Successfully converted ambiguous movie entry %s", imdbID)
+						}
 					}
 					convertCount++
-					// Skip further processing of this original ambiguous row in this pass
-					continue
+					continue // Skip optimization for this entry since it was converted
 				}
 			}
 		}
 
 		// Apply user-defined filtering per-record (resolution/size/quality/playability)
 		// Use default user config for cache cleanup operations
-		fs := NewFilteringService()
 		defaultUserConfig := config.DefaultUserConfig()
 		defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
 		f := fs.CreateExcludeFilter(defaultUserData)
@@ -837,6 +851,13 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 		}
 
 		log.Debugf("Cache optimization: pruned %d -> %d for %s", len(entries), len(pruned), cacheKey)
+	}
+
+	// Log summary of ambiguous entry conversions
+	if convertCount > 0 {
+		log.Infof("Cache optimization: Converted %d ambiguous series entries to episode-specific entries", convertCount)
+	} else {
+		log.Debugf("Cache optimization: No ambiguous series entries needed conversion")
 	}
 }
 

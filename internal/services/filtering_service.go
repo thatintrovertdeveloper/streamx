@@ -1,10 +1,12 @@
 package services
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
 	"gitlab.com/dx616b/streamx/internal/config"
+	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -16,7 +18,8 @@ import (
 // request-time pipelines, cache-time processing, and background jobs.
 
 // FilteringService centralizes torrent filtering logic so it can be reused by
-// pipelines, caching, and database-level operations.
+// pipelines, caching, and database-level operations. It also handles ambiguous
+// entry detection and conversion as part of content processing.
 type FilteringService struct{}
 
 // NewFilteringService creates a new FilteringService instance
@@ -256,4 +259,201 @@ func convertBack(in []utils.StreamRecordForSorting) []FilterRecord {
 		}
 	}
 	return out
+}
+
+// Ambiguous Entry Handling Methods
+
+// IsAmbiguousEntry checks if a cache key represents an ambiguous entry (movie or series)
+func (fs *FilteringService) IsAmbiguousEntry(cacheKey string) bool {
+	// Check for ambiguous series entries: series:ttXXXXXXX (no season:episode)
+	if fs.IsAmbiguousSeriesEntry(cacheKey) {
+		return true
+	}
+
+	// Check for ambiguous movie entries: just IMDB ID without movie: prefix
+	if fs.IsAmbiguousMovieEntry(cacheKey) {
+		return true
+	}
+
+	return false
+}
+
+// IsAmbiguousSeriesEntry checks if a cache key represents an ambiguous series entry
+func (fs *FilteringService) IsAmbiguousSeriesEntry(cacheKey string) bool {
+	// Ambiguous series entries have format: series:ttXXXXXXX (no season:episode)
+	// Episode-specific entries have format: series:ttXXXXXXX:season:episode
+	parts := strings.Split(cacheKey, ":")
+	return len(parts) == 2 && parts[0] == "series" && strings.HasPrefix(parts[1], "tt")
+}
+
+// IsAmbiguousMovieEntry checks if a cache key represents an ambiguous movie entry
+func (fs *FilteringService) IsAmbiguousMovieEntry(cacheKey string) bool {
+	// Ambiguous movie entries: just IMDB ID without movie: prefix
+	// Normal movie entries: movie:ttXXXXXXX
+	// IMDB ID format: tt + at least 7 digits
+	if strings.HasPrefix(cacheKey, "tt") && len(cacheKey) >= 9 && !strings.Contains(cacheKey, ":") {
+		// Check if it's a valid IMDB ID format (tt + 7+ digits)
+		if len(cacheKey) >= 9 && strings.HasPrefix(cacheKey, "tt") {
+			// Check if remaining characters are all digits
+			remaining := cacheKey[2:]
+			for _, char := range remaining {
+				if char < '0' || char > '9' {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractIMDBIDFromCacheKey extracts the IMDB ID from a cache key
+func (fs *FilteringService) ExtractIMDBIDFromCacheKey(cacheKey string) string {
+	// Handle series cache keys: series:ttXXXXXXX or series:ttXXXXXXX:season:episode
+	parts := strings.Split(cacheKey, ":")
+	if len(parts) >= 2 && parts[0] == "series" {
+		return parts[1]
+	}
+
+	// Handle movie cache keys: movie:ttXXXXXXX
+	if len(parts) >= 2 && parts[0] == "movie" {
+		return parts[1]
+	}
+
+	// Handle ambiguous movie entries: just ttXXXXXXX
+	if fs.IsAmbiguousMovieEntry(cacheKey) {
+		return cacheKey
+	}
+
+	return ""
+}
+
+// ShouldConvertAmbiguousEntry determines if an ambiguous entry should be converted
+func (fs *FilteringService) ShouldConvertAmbiguousEntry(db *database.Database, imdbID string, contentType string) bool {
+	if db == nil {
+		return false
+	}
+
+	switch contentType {
+	case "series":
+		// For series: Check if episode-specific entries already exist
+		var episodeCount int
+		query := `SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND dimension = 'episode' AND scope = 'global'`
+		err := db.QueryRow(query, imdbID).Scan(&episodeCount)
+		if err != nil {
+			log.Warnf("FilteringService: Failed to check episodes for %s: %v", imdbID, err)
+			return false
+		}
+		// Only convert if no episode-specific entries exist
+		return episodeCount == 0
+	case "movie":
+		// For movies: Check if proper movie cache entry already exists
+		var movieCount int
+		query := `SELECT COUNT(*) FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+		properCacheKey := fmt.Sprintf("movie:%s", imdbID)
+		err := db.QueryRow(query, properCacheKey).Scan(&movieCount)
+		if err != nil {
+			log.Warnf("FilteringService: Failed to check movie cache for %s: %v", imdbID, err)
+			return false
+		}
+		// Only convert if no proper movie cache entry exists
+		return movieCount == 0
+	default:
+		// Unknown content type
+		return false
+	}
+}
+
+// ProcessAmbiguousEntries processes ambiguous entries (movies and series) during cache optimization
+func (fs *FilteringService) ProcessAmbiguousEntries(db *database.Database, episodeDiscoveryService *EpisodeDiscoveryService, convertLimit int) int {
+	if db == nil {
+		return 0
+	}
+
+	convertCount := 0
+
+	// Find all ambiguous entries (both movies and series)
+	query := `
+		SELECT cache_key, imdb_id, title, content_type
+		FROM torrent_cache
+		WHERE scope = 'global'
+		  AND (
+		    (content_type = 'series' AND dimension = 'series' AND cache_key NOT LIKE 'series:%:%:%')
+		    OR
+		    (content_type = 'movie' AND cache_key NOT LIKE 'movie:%')
+		  )
+	`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		log.Errorf("FilteringService: Failed to query ambiguous entries: %v", err)
+		return 0
+	}
+	defer rows.Close()
+
+	for rows.Next() && convertCount < convertLimit {
+		var cacheKey, imdbID, title, contentType string
+		if err := rows.Scan(&cacheKey, &imdbID, &title, &contentType); err != nil {
+			log.Errorf("FilteringService: Failed to scan ambiguous entry: %v", err)
+			continue
+		}
+
+		// Check if this ambiguous entry should be converted
+		if fs.ShouldConvertAmbiguousEntry(db, imdbID, contentType) {
+			if contentType == "series" && episodeDiscoveryService != nil {
+				log.Debugf("FilteringService: Converting ambiguous series entry %s (no episode entries exist)", imdbID)
+
+				stats, err := episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
+				if err != nil {
+					log.Warnf("FilteringService: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
+				} else {
+					log.Infof("FilteringService: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
+					convertCount++
+				}
+			} else if contentType == "movie" {
+				log.Debugf("FilteringService: Converting ambiguous movie entry %s to proper format", imdbID)
+
+				// For movies, we need to migrate the cache key from ttXXXXXXX to movie:ttXXXXXXX
+				// This is a simpler operation than series conversion
+				err := fs.convertAmbiguousMovieEntry(db, cacheKey, imdbID)
+				if err != nil {
+					log.Warnf("FilteringService: Failed to convert ambiguous movie entry %s: %v", imdbID, err)
+				} else {
+					log.Infof("FilteringService: Successfully converted ambiguous movie entry %s", imdbID)
+					convertCount++
+				}
+			}
+		} else {
+			log.Debugf("FilteringService: Skipping ambiguous entry %s (already has proper entries)", imdbID)
+		}
+	}
+
+	return convertCount
+}
+
+// convertAmbiguousMovieEntry converts an ambiguous movie entry to proper format
+func (fs *FilteringService) convertAmbiguousMovieEntry(db *database.Database, oldCacheKey, imdbID string) error {
+	// Get the data from the old cache key
+	data, err := db.GetTorrentResults(oldCacheKey)
+	if err != nil {
+		return fmt.Errorf("failed to get data from old cache key %s: %w", oldCacheKey, err)
+	}
+
+	// Create the new proper cache key
+	newCacheKey := fmt.Sprintf("movie:%s", imdbID)
+
+	// Store the data under the new cache key
+	err = db.SetTorrentResults(newCacheKey, imdbID, "Movie", "movie", data)
+	if err != nil {
+		return fmt.Errorf("failed to set data for new cache key %s: %w", newCacheKey, err)
+	}
+
+	// Remove the old cache key
+	err = db.ClearTorrentCache(oldCacheKey)
+	if err != nil {
+		log.Warnf("FilteringService: Failed to clear old cache key %s: %v", oldCacheKey, err)
+		// Don't return error here as the conversion was successful
+	}
+
+	return nil
 }
