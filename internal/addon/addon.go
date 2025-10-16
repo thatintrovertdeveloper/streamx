@@ -995,11 +995,8 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 		return
 	}
 
-	// Don't cache very small result sets that might indicate partial failures
-	if len(records) < 3 {
-		log.Infof("Cache: Skipping cache for small result set (%d results) - might indicate indexer issues (key: %s)", len(records), cacheKey)
-		return
-	}
+	// Cache all results, even single results (user requested change)
+	// Previously skipped results < 3 to avoid partial failures, but user wants all results cached
 
 	// Store raw records array (same format as precache system)
 	data, err := json.Marshal(records)
