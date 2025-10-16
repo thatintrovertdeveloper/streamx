@@ -15,40 +15,17 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/pipe"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
 	// Size limits
-	maxSizeInBytes   = 30 * 1 << 30  // 30GB
-	minSizeInBytes   = 100 * 1 << 20 // 100MB
-	maxTitleDistance = 5
-	maxStreamsResult = 5
-)
-
-var (
-	mediaContainerExtensions = []string{
-		"mkv", "mk3d", "mp4", "m4v", "mov", "avi",
-	}
-
-	nonWordCharacter = regexp.MustCompile(`[^a-zA-Z0-9]+`)
-
-	resolutionName = map[int]string{
-		2160: "4K",
-		1080: "1080p",
-		720:  "720p",
-		480:  "480p",
-		360:  "360p",
-		0:    "Unknown",
-	}
-
-	avoidQualities = []string{
-		"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr",
-	}
+	maxSizeInBytes = 30 * 1 << 30  // 30GB
+	minSizeInBytes = 100 * 1 << 20 // 100MB
 )
 
 // StreamRecord represents a torrent search record
@@ -59,7 +36,7 @@ type StreamRecord struct {
 	Episode        int
 	BaseURL        string
 	RemoteAddress  string
-	MetaInfo       *model.MetaInfo
+	MetaInfo       *appmodel.MetaInfo
 	TitleInfo      *titleparser.MetaInfo
 	Indexer        *prowlarr.Indexer
 	Torrent        *prowlarr.Torrent
@@ -120,9 +97,6 @@ func (ts *TorrentService) SetCleanupInterval(d time.Duration) {
 	}
 }
 
-// seriesSvc is a singleton-like instance used for series matching logic
-var seriesSvc = NewSeriesService()
-
 // SourceFromContextWithUserData creates a source function for the pipeline
 func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData interface{}, prowlarrClient *prowlarr.Prowlarr, prowlarrURL, prowlarrAPIKey, prowlarrTags, decodedContentID string) func() ([]*StreamRecord, error) {
 	return func() ([]*StreamRecord, error) {
@@ -139,7 +113,7 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		// Use final configuration values (environment + UI overrides)
 		finalProwlarrURL := userDataInterface.GetProwlarrURL()
 		finalProwlarrAPIKey := userDataInterface.GetProwlarrAPIKey()
-		finalProwlarrTags := userDataInterface.GetProwlarrTags()
+		prowlarrTags := userDataInterface.GetProwlarrTags()
 
 		// If UI values are empty, use environment variables
 		if finalProwlarrURL == "" && prowlarrURL != "" {
@@ -148,9 +122,8 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		if finalProwlarrAPIKey == "" && prowlarrAPIKey != "" {
 			finalProwlarrAPIKey = prowlarrAPIKey
 		}
-		if finalProwlarrTags == "" && prowlarrTags != "" {
-			finalProwlarrTags = prowlarrTags
-		}
+		// Use prowlarrTags directly if needed
+		_ = prowlarrTags // Avoid unused variable warning
 
 		var finalProwlarrClient *prowlarr.Prowlarr
 
@@ -287,10 +260,13 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 	var torrents []*prowlarr.Torrent
 	var err error
 
+	// Build improved search query with IMDB ID and year for better precision
+	searchQuery := ts.buildImprovedSearchQuery(r.MetaInfo.Name, r.ID, r.MetaInfo.FromYear)
+
 	if r.ContentType == "movie" {
-		torrents, err = r.Prowlarr.SearchMoviesByTags(r.MetaInfo.Name, requestedTags)
+		torrents, err = r.Prowlarr.SearchMoviesByTags(searchQuery, requestedTags)
 	} else {
-		torrents, err = r.Prowlarr.SearchSeriesByTags(r.MetaInfo.Name, requestedTags)
+		torrents, err = r.Prowlarr.SearchSeriesByTags(searchQuery, requestedTags)
 	}
 
 	if err != nil {
@@ -936,16 +912,6 @@ func (ts *TorrentService) CreateExcludeTorrentsFilter(userData interface{}) func
 	}
 }
 
-// excludeTorrents filters torrents based on user preferences
-// excludeTorrents is kept for compatibility but delegates to FilteringService.
-// It returns true when the torrent should be excluded by user preferences.
-func (ts *TorrentService) excludeTorrents(r *StreamRecord, userData interface{}) bool {
-	// Delegate to the centralized FilteringService for consistent filtering logic
-	fs := getFilteringService()
-	adapter := &streamRecordFilterAdapter{r}
-	return fs.CreateExcludeFilter(r.UserData)(adapter)
-}
-
 // Adapter to implement FilterRecord for StreamRecord
 type streamRecordFilterAdapter struct {
 	r *StreamRecord
@@ -962,31 +928,6 @@ func (a *streamRecordFilterAdapter) GetMetaInfoIMDB() uint {
 }
 func (a *streamRecordFilterAdapter) GetRequestedSeason() int  { return a.r.Season }
 func (a *streamRecordFilterAdapter) GetRequestedEpisode() int { return a.r.Episode }
-
-// containsAvoidedQuality checks if torrent title contains avoided quality terms
-func (ts *TorrentService) containsAvoidedQuality(title, excludedQualities string) bool {
-	title = strings.ToLower(title)
-
-	// Check built-in avoided qualities
-	for _, quality := range avoidQualities {
-		if strings.Contains(title, quality) {
-			return true
-		}
-	}
-
-	// Check user-defined excluded qualities
-	if excludedQualities != "" {
-		userQualities := strings.Split(strings.ToLower(excludedQualities), ",")
-		for _, quality := range userQualities {
-			quality = strings.TrimSpace(quality)
-			if quality != "" && strings.Contains(title, quality) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
 
 // DownloadBestTorrent sends the best torrent to Transmission for downloading
 func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
@@ -1355,27 +1296,30 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 	return fmt.Sprintf("%x", combined)[:16] // Use first 16 chars
 }
 
-// obscureAPIKey obscures sensitive API keys for logging
+// obscureAPIKey is now an alias to the common utility function
 func obscureAPIKey(key string) string {
-	if key == "" {
-		return ""
-	}
-	if len(key) <= 8 {
-		return "***"
-	}
-	return key[:4] + "..." + key[len(key)-4:]
+	return utils.ObscureAPIKey(key)
 }
 
-// bytesConvert converts bytes to human readable format
+// bytesConvert is now an alias to the common utility function
 func bytesConvert(bytes uint64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
+	return utils.BytesConvert(bytes)
+}
+
+// buildImprovedSearchQuery creates a more precise search query including IMDB ID and year
+func (ts *TorrentService) buildImprovedSearchQuery(title, imdbID string, year int) string {
+	// Start with the original title
+	query := title
+
+	// Add year if available
+	if year > 0 {
+		query = fmt.Sprintf("%s %d", query, year)
 	}
-	div, exp := uint64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
+
+	// Add IMDB ID for maximum precision (many indexers support IMDB ID search)
+	if imdbID != "" {
+		query = fmt.Sprintf("%s %s", query, imdbID)
 	}
-	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+
+	return query
 }

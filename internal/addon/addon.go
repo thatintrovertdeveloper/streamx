@@ -31,7 +31,6 @@ const (
 	primaryCacheSize = 500 * 1024 * 1024 // 500MB for torrent results (still using file cache)
 
 	// Stream processing constants
-	maxTitleDistance = 5
 	maxStreamsResult = 5
 )
 
@@ -2362,9 +2361,7 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 func (add *Addon) GetSeriesService() *services.SeriesService { return add.seriesService }
 
 // Helper function for min of two integers
+// min is now an alias to the common utility function
 func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return utils.Min(a, b)
 }

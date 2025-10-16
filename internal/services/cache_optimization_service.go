@@ -35,10 +35,7 @@ func (cos *CacheOptimizationService) SetUserConfig(userConfig *config.UserConfig
 	}
 }
 
-// Use the existing StreamRecord from torrent_service.go
-// StreamRecord is already defined in torrent_service.go
-
-// StartOptimizationScheduler starts the daily cache optimization scheduler
+// Use the existing StreamRecord from// StartOptimizationScheduler starts the daily cache optimization scheduler
 func (cos *CacheOptimizationService) StartOptimizationScheduler() {
 	log.Debug("Cache Optimization: Starting daily cache optimization scheduler")
 
@@ -344,41 +341,14 @@ func normalizeIMDBIDLocal(id string) string {
 	return "tt" + id
 }
 
-// sortByQualityScore sorts records by quality score (simplified version for cache optimization)
-func (cos *CacheOptimizationService) sortByQualityScore(records []StreamRecord) []StreamRecord {
-	// Simple sorting based on torrent size (larger files are usually higher quality)
-	// This is a simplified approach for cache optimization
-	sorted := make([]StreamRecord, len(records))
-	copy(sorted, records)
-
-	// Sort by size (descending) - larger files are typically higher quality
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			size1 := cos.getTorrentSize(sorted[i])
-			size2 := cos.getTorrentSize(sorted[j])
-			if size1 < size2 {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-
-	return sorted
-}
-
-// getTorrentSize extracts size from torrent data
-func (cos *CacheOptimizationService) getTorrentSize(record StreamRecord) int64 {
-	if record.Torrent == nil {
-		return 0
-	}
-
-	// Access the Size field directly from the Torrent struct (convert uint to int64)
-	return int64(record.Torrent.Size)
-}
-
 // ManualOptimizeCache triggers manual cache optimization
 func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	log.Debug("Cache Optimization: Manual cache optimization triggered")
 	cos.OptimizeCache()
+
+	// Also run unrelated torrent cleanup
+	log.Debug("Cache Optimization: Running unrelated torrent cleanup")
+	cos.CleanupUnrelatedTorrents()
 }
 
 // FixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778:1:7) instead of just IMDB ID
@@ -539,6 +509,258 @@ func (cos *CacheOptimizationService) CleanupAmbiguousSeriesEntries() {
 	}
 }
 
+// CleanupUnrelatedTorrents removes torrents that don't match the expected movie/show using improved filtering
+func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
+	log.Info("Cache Optimization: Starting cleanup of unrelated torrents using improved filtering")
+
+	if cos.database == nil {
+		log.Error("Cache Optimization: Database unavailable for unrelated torrent cleanup")
+		return
+	}
+
+	startTime := time.Now()
+	cleanedCount := 0
+	totalTorrentsBefore := 0
+	totalTorrentsAfter := 0
+
+	// Get all torrent cache entries
+	entries, err := cos.getAllTorrentCacheEntries()
+	if err != nil {
+		log.Errorf("Cache Optimization: Failed to get torrent cache entries: %v", err)
+		return
+	}
+
+	log.Infof("Cache Optimization: Found %d torrent cache entries to validate", len(entries))
+
+	for _, entry := range entries {
+		// Parse the cached torrents
+		var records []appmodel.CachedStreamRecord
+		if err := json.Unmarshal(entry.Torrents, &records); err != nil {
+			log.Debugf("Cache Optimization: Failed to parse torrents for %s: %v", entry.CacheKey, err)
+			continue
+		}
+
+		if len(records) == 0 {
+			continue
+		}
+
+		totalTorrentsBefore += len(records)
+
+		// Validate torrents against expected movie/show
+		validRecords := cos.validateTorrentsAgainstExpected(records, entry.Title, entry.IMDBID, entry.ContentType)
+
+		if len(validRecords) != len(records) {
+			// Some torrents were filtered out, update the cache
+			cleanedCount++
+			totalTorrentsAfter += len(validRecords)
+
+			// Serialize the cleaned records
+			cleanedData, err := json.Marshal(validRecords)
+			if err != nil {
+				log.Errorf("Cache Optimization: Failed to serialize cleaned torrents for %s: %v", entry.CacheKey, err)
+				continue
+			}
+
+			// Update the cache with cleaned data
+			if err := cos.database.SetTorrentResults(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, cleanedData); err != nil {
+				log.Errorf("Cache Optimization: Failed to update cache for %s: %v", entry.CacheKey, err)
+				continue
+			}
+
+			removedCount := len(records) - len(validRecords)
+			log.Debugf("Cache Optimization: Cleaned %s - removed %d unrelated torrents (kept %d)",
+				entry.Title, removedCount, len(validRecords))
+		} else {
+			totalTorrentsAfter += len(records)
+		}
+	}
+
+	duration := time.Since(startTime)
+	reduction := 0.0
+	if totalTorrentsBefore > 0 {
+		reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
+	}
+
+	log.Infof("Cache Optimization: Unrelated torrent cleanup completed in %v - cleaned %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
+		duration, cleanedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+}
+
+// validateTorrentsAgainstExpected validates torrent records against expected movie/show metadata
+func (cos *CacheOptimizationService) validateTorrentsAgainstExpected(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string) []appmodel.CachedStreamRecord {
+	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
+
+	for _, record := range records {
+		if record.Torrent == nil {
+			continue
+		}
+
+		// Check IMDB ID match (highest priority)
+		if record.Torrent.Imdb != 0 && expectedIMDBID != "" {
+			expectedIMDBInt := cos.parseIMDBIDToUint(expectedIMDBID)
+			if expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
+				validRecords = append(validRecords, record)
+				continue
+			}
+		}
+
+		// For series, check if the torrent title contains the series name
+		if contentType == "series" {
+			if cos.isSeriesTitleInTorrent(record.Torrent.Title, expectedTitle) {
+				validRecords = append(validRecords, record)
+				continue
+			}
+		}
+
+		// Check title similarity (fallback)
+		if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+			if cos.isTitleSimilar(record.TitleInfo.Title, expectedTitle) {
+				validRecords = append(validRecords, record)
+				continue
+			}
+		}
+
+		// Check torrent title similarity (last resort)
+		if cos.isTitleSimilar(record.Torrent.Title, expectedTitle) {
+			validRecords = append(validRecords, record)
+		}
+	}
+
+	return validRecords
+}
+
+// parseIMDBIDToUint converts IMDB ID string to unsigned integer
+func (cos *CacheOptimizationService) parseIMDBIDToUint(imdbID string) uint {
+	if imdbID == "" {
+		return 0
+	}
+
+	// Remove "tt" prefix if present
+	imdbID = strings.TrimPrefix(imdbID, "tt")
+
+	// Parse as unsigned integer
+	if id, err := strconv.ParseUint(imdbID, 10, 32); err == nil {
+		return uint(id)
+	}
+
+	return 0
+}
+
+// isTitleSimilar checks if two titles are similar enough to be considered the same content
+func (cos *CacheOptimizationService) isTitleSimilar(title1, title2 string) bool {
+	if title1 == "" || title2 == "" {
+		return false
+	}
+
+	// Normalize titles
+	norm1 := strings.ToLower(strings.TrimSpace(title1))
+	norm2 := strings.ToLower(strings.TrimSpace(title2))
+
+	// Exact match
+	if norm1 == norm2 {
+		return true
+	}
+
+	// Calculate similarity
+	similarity := cos.calculateTitleSimilarity(norm1, norm2)
+	return similarity >= 0.7 // 70% similarity threshold
+}
+
+// calculateTitleSimilarity calculates similarity between two titles using simple token matching
+func (cos *CacheOptimizationService) calculateTitleSimilarity(title1, title2 string) float64 {
+	// Remove common words that don't affect matching
+	commonWords := map[string]bool{
+		"the": true, "a": true, "an": true, "and": true, "or": true, "but": true,
+		"in": true, "on": true, "at": true, "to": true, "for": true, "of": true,
+		"with": true, "by": true, "from": true, "up": true, "about": true, "into": true,
+	}
+
+	// Tokenize titles
+	tokens1 := cos.tokenizeTitle(title1, commonWords)
+	tokens2 := cos.tokenizeTitle(title2, commonWords)
+
+	if len(tokens1) == 0 && len(tokens2) == 0 {
+		return 1.0
+	}
+	if len(tokens1) == 0 || len(tokens2) == 0 {
+		return 0.0
+	}
+
+	// Calculate Jaccard similarity
+	intersection := 0
+	for token := range tokens1 {
+		if tokens2[token] {
+			intersection++
+		}
+	}
+
+	union := len(tokens1) + len(tokens2) - intersection
+	if union == 0 {
+		return 0.0
+	}
+
+	return float64(intersection) / float64(union)
+}
+
+// tokenizeTitle tokenizes a title into a set of meaningful words
+func (cos *CacheOptimizationService) tokenizeTitle(title string, commonWords map[string]bool) map[string]bool {
+	tokens := make(map[string]bool)
+
+	// Split by common delimiters
+	words := strings.FieldsFunc(title, func(r rune) bool {
+		return r == ' ' || r == '-' || r == '_' || r == '.' || r == ',' || r == ':' || r == ';'
+	})
+
+	for _, word := range words {
+		word = strings.TrimSpace(word)
+		if len(word) > 1 && !commonWords[word] {
+			tokens[word] = true
+		}
+	}
+
+	return tokens
+}
+
+// isSeriesTitleInTorrent checks if a series title appears in a torrent title
+func (cos *CacheOptimizationService) isSeriesTitleInTorrent(torrentTitle, seriesTitle string) bool {
+	if torrentTitle == "" || seriesTitle == "" {
+		return false
+	}
+
+	// Normalize both titles
+	torrentLower := strings.ToLower(torrentTitle)
+	seriesLower := strings.ToLower(seriesTitle)
+
+	// Check if series title appears in torrent title
+	if strings.Contains(torrentLower, seriesLower) {
+		return true
+	}
+
+	// Check for common variations (remove "the", "a", etc.)
+	commonWords := map[string]bool{
+		"the": true, "a": true, "an": true, "and": true, "or": true, "but": true,
+		"in": true, "on": true, "at": true, "to": true, "for": true, "of": true,
+		"with": true, "by": true, "from": true, "up": true, "about": true, "into": true,
+	}
+	seriesTokens := cos.tokenizeTitle(seriesLower, commonWords)
+
+	// Check if most series tokens appear in torrent title
+	tokenCount := 0
+	matchedTokens := 0
+	for token := range seriesTokens {
+		tokenCount++
+		if strings.Contains(torrentLower, token) {
+			matchedTokens++
+		}
+	}
+
+	// Require at least 70% of meaningful tokens to match
+	if tokenCount > 0 {
+		return float64(matchedTokens)/float64(tokenCount) >= 0.7
+	}
+
+	return false
+}
+
 // Sorting functions for different user preferences
 
 // sortBySize sorts records by file size (largest first)
@@ -614,3 +836,6 @@ func sortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForS
 	}
 	return sorted
 }
+
+// cacheRecordAdapter adapts appmodel.CachedStreamRecord to StreamRecordForSorting
+// NOTE: cacheRecordAdapter is defined in cache_service.go. Do not duplicate here.

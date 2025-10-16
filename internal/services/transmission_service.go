@@ -70,12 +70,11 @@ type TransmissionResponse struct {
 // NewTransmissionService creates a new Transmission service instance
 func NewTransmissionService() *TransmissionService {
 	transmissionConfig := &TransmissionConfig{
-		URL:             getEnvOrDefault("TRANSMISSION_URL", "http://transmission:9091/transmission/rpc"),
-		Username:        os.Getenv("TRANSMISSION_USER"),
-		Password:        os.Getenv("TRANSMISSION_PASS"),
-		RatioLimit:      os.Getenv("SEED_RATIO_LIMIT"),
-		IdleLimit:       os.Getenv("SEED_IDLE_LIMIT_MINUTES"),
-		EnableDownloads: os.Getenv("ENABLE_DOWNLOADS") == "true",
+		URL:        getEnvOrDefault("TRANSMISSION_URL", "http://transmission:9091/transmission/rpc"),
+		Username:   os.Getenv("TRANSMISSION_USER"),
+		Password:   os.Getenv("TRANSMISSION_PASS"),
+		RatioLimit: os.Getenv("SEED_RATIO_LIMIT"),
+		IdleLimit:  os.Getenv("SEED_IDLE_LIMIT_MINUTES"),
 	}
 
 	return &TransmissionService{
@@ -162,7 +161,7 @@ func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 
 	// Retry sending to Transmission (it might be starting up)
 	for i := 0; i < 3; i++ {
-		err := ts.sendToTransmission(magnetURL, name)
+		err := ts.sendToTransmission(magnetURL)
 		if err == nil {
 			log.Debugf("Successfully sent torrent to Transmission: %s", name)
 			return nil
@@ -258,7 +257,7 @@ func (ts *TransmissionService) GetDownloadTags() []string {
 }
 
 // sendToTransmission sends a magnet URL to Transmission via RPC
-func (ts *TransmissionService) sendToTransmission(magnetURL, name string) error {
+func (ts *TransmissionService) sendToTransmission(magnetURL string) error {
 	// Transmission RPC request with configurable seeding
 	requestBody := map[string]interface{}{
 		"method": "torrent-add",

@@ -1,7 +1,7 @@
 downloads:
-    autoDeleteCompleted: true
+    autoDeleteCompleted: false
     cleanupIntervalMinutes: "60"
-    enabled: true
+    enabled: false
     mode: whitelist
     tags: private
 logLevel: debug

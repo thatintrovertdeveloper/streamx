@@ -47,9 +47,6 @@ type CacheService struct {
 	traktCacheMisses    int64
 }
 
-// streamRecord interface to avoid circular imports - will be cast from addon.streamRecord
-type streamRecord interface{}
-
 // MetaInfo interface to avoid circular imports - will be cast from model.MetaInfo
 type MetaInfo interface{}
 
@@ -152,37 +149,6 @@ func (cs *CacheService) SetPruneConfig(cacheKey string, topN int) error {
 		return err
 	}
 	return cs.database.SetMetadata(fmt.Sprintf("prune_cfg_%s", cacheKey), "prune_cfg", data)
-}
-
-// getPruneTopNForCacheKey returns per-entry pruneTopN if present, otherwise default
-func (cs *CacheService) getPruneTopNForCacheKey(cacheKey string) int {
-	// Backwards compatible helper that reads per-entry prune config
-	if cs.database == nil {
-		return cs.defaultPruneTopNOrDefault()
-	}
-	key := fmt.Sprintf("prune_cfg_%s", cacheKey)
-	data, err := cs.database.GetMetadata(key)
-	if err != nil {
-		return cs.defaultPruneTopNOrDefault()
-	}
-	// Support flexible JSON shape: { "pruneTopN": 5 } or strings
-	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
-		return cs.defaultPruneTopNOrDefault()
-	}
-	if v, ok := m["pruneTopN"]; ok {
-		switch t := v.(type) {
-		case float64:
-			if int(t) > 0 {
-				return int(t)
-			}
-		case string:
-			if n, err := strconv.Atoi(t); err == nil && n > 0 {
-				return n
-			}
-		}
-	}
-	return cs.defaultPruneTopNOrDefault()
 }
 
 // getPruneConfigForCacheKey returns per-entry pruneTopN, minScore and minSeeders.
@@ -365,7 +331,7 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 
 // GetCacheKey generates a cache key for unfiltered results
 func (cs *CacheService) GetCacheKey(contentType, contentID string, userData UserDataInterface) string {
-	// Use simple format for consistency with other services
+	// Use colon format for consistency with existing system
 	key := fmt.Sprintf("%s:%s", contentType, contentID)
 	log.Debugf("Cache: Generated cache key: %s", key)
 	return key
@@ -373,13 +339,13 @@ func (cs *CacheService) GetCacheKey(contentType, contentID string, userData User
 
 // GetGlobalCacheKey generates a global cache key that all users can share
 func (cs *CacheService) GetGlobalCacheKey(contentType, contentID string) string {
-	// Use simple format for consistency with other services
+	// Use colon format for consistency with existing system
 	return fmt.Sprintf("%s:%s", contentType, contentID)
 }
 
 // GetUserSpecificCacheKey generates a user-specific cache key including all filtering preferences
 func (cs *CacheService) GetUserSpecificCacheKey(contentType, contentID string, userData UserDataInterface) string {
-	// Since this is a single user app, use simple format for consistency
+	// Use colon format for consistency with existing system
 	return fmt.Sprintf("%s:%s", contentType, contentID)
 }
 

@@ -192,8 +192,7 @@ func (ts *TMDBService) preCacheTMDBMoviesFromList(movies []tmdb.TMDBMovie, sourc
 	for _, movie := range movies {
 		// Convert TMDB movie to TraktMovie format for consistency
 		traktMovie := &trakt.TraktMovie{
-			Title: movie.Title,
-			Year:  ts.extractYearFromDate(movie.ReleaseDate),
+			Year: ts.extractYearFromDate(movie.ReleaseDate),
 			IDs: struct {
 				Trakt int    `json:"trakt"`
 				Slug  string `json:"slug"`
@@ -254,8 +253,8 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		}
 	}
 
-	// Search for torrents
-	searchQuery := fmt.Sprintf("%s %d", metaInfo.Name, metaInfo.FromYear)
+	// Search for torrents with improved search query
+	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, "", metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
 	// Search for torrents using Prowlarr (no tag filtering for TMDB)
@@ -333,4 +332,22 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 			log.Infof("TMDB Service: Cached %d torrents for %s (%s)", len(records), metaInfo.Name, source)
 		}
 	}
+}
+
+// buildImprovedSearchQuery creates a more precise search query including year
+func (ts *TMDBService) buildImprovedSearchQuery(title, imdbID string, year int) string {
+	// Start with the original title
+	query := title
+
+	// Add year if available (TMDB always has year)
+	if year > 0 {
+		query = fmt.Sprintf("%s %d", query, year)
+	}
+
+	// Add IMDB ID for maximum precision if available
+	if imdbID != "" {
+		query = fmt.Sprintf("%s %s", query, imdbID)
+	}
+
+	return query
 }

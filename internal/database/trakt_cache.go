@@ -7,6 +7,7 @@ import (
 
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/trakt"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
@@ -723,7 +724,7 @@ func (tc *TraktCache) GetMoviesByYear(year int, limit int) ([]*trakt.TraktMovie,
 	log.Debugf("Trakt Cache: Fetching %d movies for year %d from API", fetchLimit, year)
 
 	if tc.client == nil {
-		return nil, fmt.Errorf("Trakt client not available")
+		return nil, fmt.Errorf("trakt client not available")
 	}
 
 	// Note: Trakt API doesn't have a direct year endpoint, so we'll use popular movies and filter by year
@@ -767,7 +768,7 @@ func (tc *TraktCache) GetShowsByYear(year int, limit int) ([]*trakt.TraktShow, e
 	log.Debugf("Trakt Cache: Fetching %d shows for year %d from API", fetchLimit, year)
 
 	if tc.client == nil {
-		return nil, fmt.Errorf("Trakt client not available")
+		return nil, fmt.Errorf("trakt client not available")
 	}
 
 	// Note: Trakt API doesn't have a direct year endpoint, so we'll use popular shows and filter by year
@@ -827,9 +828,7 @@ func (tc *TraktCache) GetPlayedMovies(period string, limit int) ([]*trakt.TraktM
 }
 
 // Helper function for min
+// min is now an alias to the common utility function
 func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return utils.Min(a, b)
 }

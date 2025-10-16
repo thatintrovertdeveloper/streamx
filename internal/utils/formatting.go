@@ -182,20 +182,6 @@ func FormatDetailedStreamTitle(titleInfo *titleparser.MetaInfo, fileSize uint64,
 	return strings.Join(parts, " • ")
 }
 
-// BytesConvert converts bytes to human readable format
-func BytesConvert(bytes uint64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	div, exp := uint64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
-}
-
 // ExtractEpisodeTitle attempts to extract episode title from torrent title
 func ExtractEpisodeTitle(torrentTitle string, titleInfo *titleparser.MetaInfo) string {
 	// Remove common patterns to isolate potential episode title

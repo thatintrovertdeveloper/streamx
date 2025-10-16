@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,12 @@ import (
 
 const (
 	defaultDBPath = "/cache/streamx.db"
+	// Cache size constants
+	minCacheSize = 256
+	maxCacheSize = 4096
+	// Memory thresholds for cache sizing (in MB)
+	lowMemoryThreshold  = 1024 // 1GB
+	highMemoryThreshold = 8192 // 8GB
 )
 
 type Database struct {
@@ -45,11 +52,14 @@ func New(dbPath string) (*Database, error) {
 		return nil, fmt.Errorf("failed to ping database: %v", err)
 	}
 
+	// Calculate optimal cache size based on available memory
+	cacheSize := getOptimalCacheSize()
+
 	database := &Database{
 		db:        db,
 		path:      dbPath,
-		memKeys:   make([]string, 256),
-		memValues: make([][]byte, 256),
+		memKeys:   make([]string, cacheSize),
+		memValues: make([][]byte, cacheSize),
 		memPos:    0,
 	}
 
@@ -57,8 +67,40 @@ func New(dbPath string) (*Database, error) {
 		return nil, fmt.Errorf("failed to initialize database: %v", err)
 	}
 
-	log.Debugf("Database: Initialized SQLite database at %s", dbPath)
+	log.Debugf("Database: Initialized SQLite database at %s with cache size %d", dbPath, cacheSize)
 	return database, nil
+}
+
+// getOptimalCacheSize calculates the optimal cache size based on available system memory
+func getOptimalCacheSize() int {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	// Get available memory in MB
+	availableMemoryMB := int(m.Sys / 1024 / 1024)
+
+	// Calculate cache size based on available memory
+	var cacheSize int
+	if availableMemoryMB < lowMemoryThreshold {
+		// Low memory system - use minimum cache
+		cacheSize = minCacheSize
+	} else if availableMemoryMB < highMemoryThreshold {
+		// Medium memory system - scale cache size
+		cacheSize = minCacheSize + (availableMemoryMB-lowMemoryThreshold)*(maxCacheSize-minCacheSize)/(highMemoryThreshold-lowMemoryThreshold)
+	} else {
+		// High memory system - use maximum cache
+		cacheSize = maxCacheSize
+	}
+
+	// Ensure cache size is within bounds
+	if cacheSize < minCacheSize {
+		cacheSize = minCacheSize
+	} else if cacheSize > maxCacheSize {
+		cacheSize = maxCacheSize
+	}
+
+	log.Infof("Database: Available memory: %d MB, calculated cache size: %d entries", availableMemoryMB, cacheSize)
+	return cacheSize
 }
 
 // initialize creates the database schema
@@ -171,6 +213,14 @@ func (d *Database) initialize() error {
 		`CREATE INDEX IF NOT EXISTS idx_torrent_imdb_id ON torrent_cache(imdb_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_dimension ON torrent_cache(dimension)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_counts ON torrent_cache(torrent_count)`,
+
+		// NEW: Composite indexes for common query patterns
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_content_type ON torrent_cache(content_type)`,
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_imdb_id_content ON torrent_cache(imdb_id, content_type)`,
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_created_at_desc ON torrent_cache(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_series_season_episode ON episode_discovery(series_id, season_number, episode_number)`,
+
+		// Existing indexes
 		`CREATE INDEX IF NOT EXISTS idx_trakt_created_at ON trakt_cache(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_metadata_created_at ON metadata_cache(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_metadata_type ON metadata_cache(cache_type)`,
@@ -178,6 +228,13 @@ func (d *Database) initialize() error {
 		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_discovered_at ON episode_discovery(discovered_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_series ON episode_coverage(series_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_updated ON episode_coverage(last_updated)`,
+
+		// NEW: Additional performance indexes
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_scope_dimension ON torrent_cache(scope, dimension)`,
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_season_episode ON torrent_cache(season, episode)`,
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_has_magnet ON torrent_cache(has_magnet)`,
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_best_quality ON torrent_cache(best_quality)`,
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_max_seeders ON torrent_cache(max_seeders)`,
 	}
 
 	// Execute schema creation
@@ -649,141 +706,6 @@ func (d *Database) normalizeIMDBID(imdbID string) string {
 	return "tt" + imdbID
 }
 
-// findDuplicateTorrentEntry checks for existing entries with the same normalized IMDB ID and title
-func (d *Database) findDuplicateTorrentEntry(normalizedIMDBID, title, contentType string) (string, error) {
-	if normalizedIMDBID == "" || title == "" {
-		return "", nil // No duplicate check for invalid data
-	}
-
-	// Query for existing entries with the same normalized IMDB ID and similar title
-	query := `
-		SELECT cache_key, title, created_at, LENGTH(torrents) as torrent_count
-		FROM torrent_cache 
-		WHERE imdb_id = ? AND content_type = ? AND title LIKE ?
-		ORDER BY torrent_count DESC, created_at DESC
-		LIMIT 1
-	`
-
-	// Use fuzzy title matching (allowing for minor variations)
-	titlePattern := "%" + title + "%"
-
-	rows, err := d.db.Query(query, normalizedIMDBID, contentType, titlePattern)
-	if err != nil {
-		return "", fmt.Errorf("failed to query for duplicates: %v", err)
-	}
-	defer rows.Close()
-
-	if rows.Next() {
-		var existingKey, existingTitle string
-		var createdAtStr string
-		var torrentCount int
-
-		err := rows.Scan(&existingKey, &existingTitle, &createdAtStr, &torrentCount)
-		if err != nil {
-			return "", fmt.Errorf("failed to scan duplicate row: %v", err)
-		}
-
-		// Check if titles are similar enough (basic similarity check)
-		if d.titlesAreSimilar(title, existingTitle) {
-			return existingKey, nil
-		}
-	}
-
-	return "", nil // No duplicate found
-}
-
-// titlesAreSimilar checks if two titles are similar enough to be considered duplicates
-func (d *Database) titlesAreSimilar(title1, title2 string) bool {
-	// Normalize titles for comparison
-	normalize := func(s string) string {
-		s = strings.ToLower(s)
-		s = strings.ReplaceAll(s, " ", "")
-		s = strings.ReplaceAll(s, "-", "")
-		s = strings.ReplaceAll(s, "_", "")
-		s = strings.ReplaceAll(s, ":", "")
-		s = strings.ReplaceAll(s, "(", "")
-		s = strings.ReplaceAll(s, ")", "")
-		return s
-	}
-
-	norm1 := normalize(title1)
-	norm2 := normalize(title2)
-
-	// Check for exact match
-	if norm1 == norm2 {
-		return true
-	}
-
-	// Check if one title contains the other (for cases like "Game of Thrones" vs "Game of Thrones (Series)")
-	if strings.Contains(norm1, norm2) || strings.Contains(norm2, norm1) {
-		return true
-	}
-
-	// Check for high similarity (at least 80% of characters match)
-	if len(norm1) > 0 && len(norm2) > 0 {
-		similarity := d.calculateStringSimilarity(norm1, norm2)
-		return similarity >= 0.8
-	}
-
-	return false
-}
-
-// calculateStringSimilarity calculates the similarity between two strings using Levenshtein distance
-func (d *Database) calculateStringSimilarity(s1, s2 string) float64 {
-	if len(s1) == 0 && len(s2) == 0 {
-		return 1.0
-	}
-	if len(s1) == 0 || len(s2) == 0 {
-		return 0.0
-	}
-
-	// Use the longer string as the denominator
-	maxLen := len(s1)
-	if len(s2) > maxLen {
-		maxLen = len(s2)
-	}
-
-	// Calculate Levenshtein distance
-	distance := d.levenshteinDistance(s1, s2)
-
-	// Convert to similarity ratio
-	return 1.0 - float64(distance)/float64(maxLen)
-}
-
-// levenshteinDistance calculates the Levenshtein distance between two strings
-func (d *Database) levenshteinDistance(s1, s2 string) int {
-	r1, r2 := []rune(s1), []rune(s2)
-	rows := len(r1) + 1
-	cols := len(r2) + 1
-
-	matrix := make([][]int, rows)
-	for i := range matrix {
-		matrix[i] = make([]int, cols)
-	}
-
-	for i := 1; i < rows; i++ {
-		matrix[i][0] = i
-	}
-	for j := 1; j < cols; j++ {
-		matrix[0][j] = j
-	}
-
-	for i := 1; i < rows; i++ {
-		for j := 1; j < cols; j++ {
-			cost := 0
-			if r1[i-1] != r2[j-1] {
-				cost = 1
-			}
-			matrix[i][j] = min(
-				min(matrix[i-1][j]+1, matrix[i][j-1]+1), // deletion vs insertion
-				matrix[i-1][j-1]+cost,                   // vs substitution
-			)
-		}
-	}
-
-	return matrix[rows-1][cols-1]
-}
-
 // summarizeTorrents parses torrent JSON and extracts summary fields
 func (d *Database) summarizeTorrents(torrents []byte) (count int, bestQuality string, maxSeeders int, hasMagnet bool) {
 	var arr []interface{}
@@ -1151,7 +1073,7 @@ func (d *Database) memGet(key string) []byte {
 }
 
 func (d *Database) memSet(key string, val []byte) {
-	if d.memKeys == nil || len(d.memKeys) == 0 {
+	if len(d.memKeys) == 0 {
 		return
 	}
 	d.memKeys[d.memPos] = key

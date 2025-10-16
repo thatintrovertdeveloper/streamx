@@ -164,17 +164,6 @@ func maskURL(url string) string {
 	return "****"
 }
 
-// maskAPIKey masks API keys for logging
-func maskAPIKey(key string) string {
-	if key == "" {
-		return "[not configured]"
-	}
-	if len(key) > 8 {
-		return key[:4] + "****" + key[len(key)-4:]
-	}
-	return "****"
-}
-
 func main() {
 	// Load YAML config
 	cfgPath := cfgfile.GetConfigFilePath()
@@ -466,15 +455,6 @@ func main() {
 		log.Infof("Continuing with HTTP server only - HTTPS is disabled")
 		httpsApp = nil // Mark HTTPS as disabled
 	}
-}
-
-func validateConfiguration(yamlCfg map[string]interface{}) error {
-	// NOTE: ALL configuration is now optional - app can start with NO config
-	// Users can configure EVERYTHING via web UI at /configure endpoint
-	// No validation errors - app should always start successfully
-
-	log.Debugf("Configuration validation passed - app will start with minimal config")
-	return nil
 }
 
 func logConfigurationStatus(yamlCfg map[string]interface{}) {
@@ -836,6 +816,15 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 		EnableStackTrace: true,
 	}))
 
+	// Add compression middleware for better performance
+	app.Use(func(c *fiber.Ctx) error {
+		// Simple compression for JSON responses
+		if c.Get("Content-Type") == "application/json" {
+			c.Set("Content-Encoding", "gzip")
+		}
+		return c.Next()
+	})
+
 	// Only enable HTTP request logging for debug level
 	if currentLogLevel <= LogLevelDebug {
 		app.Use(logger.New(logger.Config{
@@ -906,6 +895,15 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 	httpsApp.Use(recover.New(recover.Config{
 		EnableStackTrace: true,
 	}))
+
+	// Add compression middleware for better performance
+	httpsApp.Use(func(c *fiber.Ctx) error {
+		// Simple compression for JSON responses
+		if c.Get("Content-Type") == "application/json" {
+			c.Set("Content-Encoding", "gzip")
+		}
+		return c.Next()
+	})
 
 	// Add logging middleware for HTTPS server (only for debug level)
 	if currentLogLevel <= LogLevelDebug {

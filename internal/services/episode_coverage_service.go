@@ -235,12 +235,6 @@ func (s *EpisodeCoverageService) detectQualityGaps(seriesID string, season, epis
 	return gaps
 }
 
-// determineMissingEpisodeSeverity determines severity based on episode position
-// determineMissingEpisodeSeverity is deprecated in favor of ComputeMissingEpisodeSeverity
-func (s *EpisodeCoverageService) determineMissingEpisodeSeverity(episodeNum, totalEpisodes int) string {
-	return ComputeMissingEpisodeSeverity(episodeNum, totalEpisodes)
-}
-
 // calculateQualityDistribution calculates the distribution of quality options
 func (s *EpisodeCoverageService) calculateQualityDistribution(episodes []database.EpisodeDiscovery) map[string]int {
 	distribution := make(map[string]int)
@@ -278,9 +272,10 @@ func (s *EpisodeCoverageService) GetSeriesCoverageSummary(seriesID string) (*Ser
 
 		// Count gaps by severity
 		for _, gap := range report.Gaps {
-			if gap.Severity == "critical" {
+			switch gap.Severity {
+			case "critical":
 				criticalGaps++
-			} else if gap.Severity == "high" {
+			case "high":
 				highPriorityGaps++
 			}
 		}
@@ -399,9 +394,10 @@ func (s *EpisodeCoverageService) exportCSV(summary *SeriesCoverageSummary) []byt
 		criticalGaps := 0
 		highGaps := 0
 		for _, gap := range report.Gaps {
-			if gap.Severity == "critical" {
+			switch gap.Severity {
+			case "critical":
 				criticalGaps++
-			} else if gap.Severity == "high" {
+			case "high":
 				highGaps++
 			}
 		}

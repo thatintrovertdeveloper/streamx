@@ -7,6 +7,7 @@ import (
 
 	"github.com/coocood/freecache"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
@@ -334,11 +335,8 @@ func (tc *TraktCache) GetPlayedMovies(period string, limit int) ([]*TraktMovie, 
 	return deduplicated[:min(len(deduplicated), limit)], nil
 }
 
-
 // Helper function for min
+// min is now an alias to the common utility function
 func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return utils.Min(a, b)
 }

@@ -219,16 +219,15 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	var torrents []*prowlarr.Torrent
 	var err error
 
-	// Search for torrents based on content type
-	if contentType == "movie" {
-		searchQuery := title
-		if year > 0 {
-			searchQuery = fmt.Sprintf("%s %d", title, year)
-		}
+	// Search for torrents based on content type with improved search queries
+	searchQuery := s.buildImprovedSearchQuery(title, imdbID, year)
+
+	switch contentType {
+	case "movie":
 		torrents, err = s.prowlarr.SearchMoviesByTags(searchQuery, []int{})
-	} else if contentType == "series" {
-		torrents, err = s.prowlarr.SearchSeriesByTags(title, []int{})
-	} else {
+	case "series":
+		torrents, err = s.prowlarr.SearchSeriesByTags(searchQuery, []int{})
+	default:
 		return 0, fmt.Errorf("unsupported content type: %s", contentType)
 	}
 
@@ -424,16 +423,15 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	var torrents []*prowlarr.Torrent
 	var err error
 
-	// Search for torrents based on content type
-	if contentType == "movie" {
-		searchQuery := title
-		if year > 0 {
-			searchQuery = fmt.Sprintf("%s %d", title, year)
-		}
+	// Search for torrents based on content type with improved search queries
+	searchQuery := s.buildImprovedSearchQuery(title, imdbID, year)
+
+	switch contentType {
+	case "movie":
 		torrents, err = s.prowlarr.SearchMoviesByTags(searchQuery, []int{})
-	} else if contentType == "series" {
-		torrents, err = s.prowlarr.SearchSeriesByTags(title, []int{})
-	} else {
+	case "series":
+		torrents, err = s.prowlarr.SearchSeriesByTags(searchQuery, []int{})
+	default:
 		return 0, fmt.Errorf("unsupported content type: %s", contentType)
 	}
 
@@ -604,26 +602,6 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	return len(filtered), nil
 }
 
-// matchesRequest checks if a parsed torrent matches the cache request
-func (s *CacheRequestService) matchesRequest(parsed *StreamRecord, imdbID, title, contentType string) bool {
-
-	// Check IMDB ID if available
-	if parsed.MetaInfo != nil && parsed.MetaInfo.IMDBID != 0 {
-		requestIMDBID := parseIMDBID(imdbID)
-		if parsed.MetaInfo.IMDBID == requestIMDBID {
-			return true
-		}
-	}
-
-	// Fallback to title matching
-	if parsed.TitleInfo != nil && parsed.TitleInfo.Title != "" {
-		// Simple title similarity check
-		return s.titleMatches(parsed.TitleInfo.Title, title)
-	}
-
-	return false
-}
-
 // titleMatches performs basic title matching
 func (s *CacheRequestService) titleMatches(torrentTitle, requestTitle string) bool {
 	// Convert to lowercase for comparison
@@ -637,9 +615,7 @@ func (s *CacheRequestService) titleMatches(torrentTitle, requestTitle string) bo
 // parseIMDBID converts IMDB ID string to uint
 func parseIMDBID(imdbID string) uint {
 	// Remove "tt" prefix if present
-	if strings.HasPrefix(imdbID, "tt") {
-		imdbID = imdbID[2:]
-	}
+	imdbID = strings.TrimPrefix(imdbID, "tt")
 
 	// Parse as uint
 	var result uint
@@ -698,4 +674,22 @@ func (s *CacheRequestService) CleanupOldRequests(retentionDays int) error {
 	// This would require querying all cache_request entries and checking their dates
 	// For now, we'll implement a simple cleanup that removes entries older than retention days
 	return s.database.ClearMetadataByType("cache_request")
+}
+
+// buildImprovedSearchQuery creates a more precise search query including IMDB ID and year
+func (s *CacheRequestService) buildImprovedSearchQuery(title, imdbID string, year int) string {
+	// Start with the original title
+	query := title
+
+	// Add year if available
+	if year > 0 {
+		query = fmt.Sprintf("%s %d", query, year)
+	}
+
+	// Add IMDB ID for maximum precision (many indexers support IMDB ID search)
+	if imdbID != "" {
+		query = fmt.Sprintf("%s %s", query, imdbID)
+	}
+
+	return query
 }
