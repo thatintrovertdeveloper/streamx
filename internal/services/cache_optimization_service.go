@@ -349,6 +349,13 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	// Also run unrelated torrent cleanup
 	log.Debug("Cache Optimization: Running unrelated torrent cleanup")
 	cos.CleanupUnrelatedTorrents()
+
+	// Perform WAL checkpoint for major optimization operation
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("Cache optimization: WAL checkpoint failed: %v", err)
+	} else {
+		log.Info("Cache optimization: WAL checkpoint completed successfully")
+	}
 }
 
 // FixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778:1:7) instead of just IMDB ID

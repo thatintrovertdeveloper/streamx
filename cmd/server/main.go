@@ -29,6 +29,7 @@ import (
 	"gitlab.com/dx616b/streamx/internal/handlers"
 	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/static"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // Simple config - just use YAML directly
@@ -429,6 +430,10 @@ func main() {
 		// Create shutdown context with timeout
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer shutdownCancel()
+
+		// Stop WAL checkpoint manager first
+		log.Debug("Stopping WAL checkpoint manager...")
+		utils.StopWALManager()
 
 		// Shutdown HTTP server
 		log.Debug("Shutting down HTTP server...")
@@ -1438,6 +1443,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/cache/cleanup", add.HandleManualCleanup)
 	app.Post("/cache/precache", add.HandleManualPreCache)
 	app.Post("/cache/optimize", add.HandleManualCacheOptimization)
+	app.Post("/cache/wal-checkpoint", add.HandleWALCheckpoint)
 
 	// Admin endpoint: reprune single cache key
 	app.Post("/cache/reprune", add.HandleRepruneCacheKey)

@@ -779,7 +779,10 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		return err
 	}
 	title := canonical[0].MetaInfo.Name
-	return ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
+	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
+
+	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
+	return err
 }
 
 // PersistResultsByEpisode groups series records by parsed season/episode and persists each group under its own key.

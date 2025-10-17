@@ -1358,6 +1358,11 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 
 	log.Infof("EpisodeDiscovery: Successfully created %d cache entries for %s S%d from %d series results",
 		successCount, seriesID, season, len(allSeriesResults))
+
+	// Perform WAL checkpoint after database operations to prevent WAL growth
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("EpisodeDiscovery: WAL checkpoint failed after episode conversion: %v", err)
+	}
 	return nil
 }
 

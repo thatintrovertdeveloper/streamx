@@ -12,6 +12,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 )
 
 type Database struct {
-	db   *sql.DB
+	db   *utils.TrackedDB
 	path string
 	// simple in-memory LRU-ish cache (fixed size ring)
 	memKeys   []string
@@ -56,7 +57,7 @@ func New(dbPath string) (*Database, error) {
 	cacheSize := getOptimalCacheSize()
 
 	database := &Database{
-		db:        db,
+		db:        utils.NewTrackedDB(db),
 		path:      dbPath,
 		memKeys:   make([]string, cacheSize),
 		memValues: make([][]byte, cacheSize),
@@ -66,6 +67,9 @@ func New(dbPath string) (*Database, error) {
 	if err := database.initialize(); err != nil {
 		return nil, fmt.Errorf("failed to initialize database: %v", err)
 	}
+
+	// Initialize global WAL checkpoint manager
+	utils.InitializeWALManager(db)
 
 	log.Debugf("Database: Initialized SQLite database at %s with cache size %d", dbPath, cacheSize)
 	return database, nil
@@ -253,6 +257,16 @@ func (d *Database) initialize() error {
 
 	log.Debugf("Database: Schema initialized with 6 tables and %d indexes", len(indexes))
 	return nil
+}
+
+// CheckpointWAL performs a WAL checkpoint to reduce WAL file size
+func (d *Database) CheckpointWAL() error {
+	return utils.CheckpointWAL()
+}
+
+// ForceWALCheckpoint performs an aggressive WAL checkpoint that will block until complete
+func (d *Database) ForceWALCheckpoint() error {
+	return utils.ForceWALCheckpoint()
 }
 
 // maybeRecreateTorrentCache drops torrent_cache if existing schema is incompatible with required columns
@@ -478,6 +492,15 @@ func (d *Database) ClearAll() error {
 // Close closes the database connection
 func (d *Database) Close() error {
 	if d.db != nil {
+		// Stop global WAL checkpoint manager
+		utils.StopWALManager()
+
+		// Perform final WAL checkpoint before closing
+		if err := d.CheckpointWAL(); err != nil {
+			log.Warnf("Database: Final WAL checkpoint failed during close: %v", err)
+		} else {
+			log.Debug("Database: Final WAL checkpoint completed during close")
+		}
 		return d.db.Close()
 	}
 	return nil
@@ -513,18 +536,26 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 	}
 	count, bestQuality, maxSeeders, hasMagnet := d.summarizeTorrents(torrents)
 	scope := "global"
+	// First check if record exists to preserve created_at
+	var existingCreatedAt sql.NullString
+	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = ? AND scope = ?`, cacheKey, scope).Scan(&existingCreatedAt)
+
+	var createdAt string
+	if err == nil && existingCreatedAt.Valid {
+		createdAt = existingCreatedAt.String
+	} else {
+		createdAt = time.Now().Format("2006-01-02 15:04:05")
+	}
+
 	query := `INSERT OR REPLACE INTO torrent_cache (
         cache_key, scope, dimension, imdb_id, season, episode, title, content_type,
         torrent_count, best_quality, max_seeders, has_magnet, torrents, created_at, last_accessed
     ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        COALESCE((SELECT created_at FROM torrent_cache WHERE cache_key = ? AND scope = ?), CURRENT_TIMESTAMP),
-        CURRENT_TIMESTAMP
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
     )`
-	_, err := d.db.Exec(query,
+	_, err = d.db.Exec(query,
 		cacheKey, scope, dimension, normalizedIMDBID, season, episode, title, contentType,
-		count, bestQuality, maxSeeders, boolToInt(hasMagnet), torrents,
-		cacheKey, scope,
+		count, bestQuality, maxSeeders, boolToInt(hasMagnet), torrents, createdAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to set torrent results: %v", err)
@@ -567,16 +598,35 @@ func (d *Database) GetTorrentCacheAge(cacheKey string) (float64, error) {
 	if d.db == nil {
 		return 0, fmt.Errorf("database unavailable")
 	}
+
+	// First check for exact cache key match
 	var createdAt time.Time
 	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&createdAt)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return 0, fmt.Errorf("cache miss")
-		}
+	if err == nil {
+		ageHours := time.Since(createdAt).Hours()
+		return ageHours, nil
+	}
+
+	if err != sql.ErrNoRows {
 		return 0, fmt.Errorf("failed to get cache age: %v", err)
 	}
-	ageHours := time.Since(createdAt).Hours()
-	return ageHours, nil
+
+	// For series cache keys, also check if there are any episodes cached for this series
+	if strings.HasPrefix(cacheKey, "series:") {
+		seriesIMDB := strings.TrimPrefix(cacheKey, "series:")
+
+		// Get the most recent episode cache entry for this series
+		var recentCreatedAt time.Time
+		seriesErr := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ? ORDER BY created_at DESC LIMIT 1`,
+			seriesIMDB, "series:"+seriesIMDB+":_%").Scan(&recentCreatedAt)
+		if seriesErr == nil {
+			ageHours := time.Since(recentCreatedAt).Hours()
+			log.Debugf("Database: GetTorrentCacheAge - Found series cache via episodes for %s (age: %.1f hours)", cacheKey, ageHours)
+			return ageHours, nil
+		}
+	}
+
+	return 0, fmt.Errorf("cache miss")
 }
 
 // HasTorrentResults reports whether a cache entry exists for the given key.

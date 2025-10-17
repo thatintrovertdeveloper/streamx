@@ -332,6 +332,8 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 			log.Infof("TMDB Service: Cached %d torrents for %s (%s)", len(records), metaInfo.Name, source)
 		}
 	}
+
+	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 }
 
 // buildImprovedSearchQuery creates a more precise search query including year

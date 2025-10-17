@@ -1461,6 +1461,46 @@ func (add *Addon) HandleManualCacheOptimization(c *fiber.Ctx) error {
 	})
 }
 
+// HandleWALCheckpoint triggers manual WAL checkpoint to reduce WAL file size
+func (add *Addon) HandleWALCheckpoint(c *fiber.Ctx) error {
+	if add.database == nil {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "Database not available",
+		})
+	}
+
+	// Check if force parameter is provided
+	force := c.Query("force", "false") == "true"
+
+	var err error
+	if force {
+		log.Info("Manual forced WAL checkpoint requested")
+		err = add.database.ForceWALCheckpoint()
+	} else {
+		log.Info("Manual WAL checkpoint requested")
+		err = add.database.CheckpointWAL()
+	}
+
+	if err != nil {
+		log.Errorf("Manual WAL checkpoint failed: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": fmt.Sprintf("WAL checkpoint failed: %v", err),
+		})
+	}
+
+	checkpointType := "standard"
+	if force {
+		checkpointType = "forced"
+	}
+
+	log.Infof("Manual %s WAL checkpoint completed successfully", checkpointType)
+	return c.JSON(fiber.Map{
+		"status":          "success",
+		"message":         fmt.Sprintf("%s WAL checkpoint completed successfully", checkpointType),
+		"checkpoint_type": checkpointType,
+	})
+}
+
 // HandleApplyPruneAll triggers the unified prune (uses CacheService.OptimizeTorrentCache)
 // Runs the pruning in background and returns acceptance immediately.
 func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {

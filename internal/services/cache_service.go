@@ -148,7 +148,11 @@ func (cs *CacheService) SetPruneConfig(cacheKey string, topN int) error {
 	if err != nil {
 		return err
 	}
-	return cs.database.SetMetadata(fmt.Sprintf("prune_cfg_%s", cacheKey), "prune_cfg", data)
+	err = cs.database.SetMetadata(fmt.Sprintf("prune_cfg_%s", cacheKey), "prune_cfg", data)
+
+	// Skip WAL checkpoint for config operations - handled by major operations
+
+	return err
 }
 
 // getPruneConfigForCacheKey returns per-entry pruneTopN, minScore and minSeeders.
@@ -383,6 +387,9 @@ func (cs *CacheService) CacheUnfilteredResults(key string, records []interface{}
 		log.Errorf("Failed to cache unfiltered results: %v", err)
 	} else {
 		log.Debugf("Cached %d unfiltered results for key: %s", len(records), key)
+
+		// Skip WAL checkpoint for individual cache operations - too frequent
+		// WAL checkpoints are handled by major operations like cache optimization
 	}
 }
 
@@ -474,6 +481,8 @@ func (cs *CacheService) CacheIndexers(indexers []*prowlarr.Indexer) {
 			log.Errorf("Failed to cache indexers: %v", err)
 		} else {
 			log.Debugf("Cached %d indexers with signature %s", len(indexers), signature)
+
+			// Skip WAL checkpoint for metadata operations - handled by major operations
 		}
 	} else {
 		log.Warn("Database not available, skipping indexer caching")
@@ -525,6 +534,8 @@ func (cs *CacheService) CacheTags(tags []*prowlarr.Tag) {
 			log.Errorf("Failed to cache tags: %v", err)
 		} else {
 			log.Debugf("Cached %d tags", len(tags))
+
+			// Skip WAL checkpoint for metadata operations - handled by major operations
 		}
 	} else {
 		log.Warn("Database not available, skipping tags caching")
@@ -853,6 +864,8 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 		log.Debugf("Cache optimization: pruned %d -> %d for %s", len(entries), len(pruned), cacheKey)
 	}
 
+	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
+
 	// Log summary of ambiguous entry conversions
 	if convertCount > 0 {
 		log.Infof("Cache optimization: Converted %d ambiguous series entries to episode-specific entries", convertCount)
@@ -949,6 +962,8 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 	if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
 		return 0, orig, fmt.Errorf("failed to persist pruned results: %v", err)
 	}
+
+	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 
 	return len(pruned), orig, nil
 }

@@ -1076,6 +1076,13 @@ func (ts *TraktService) preCachePopularMoviesWithForce(forceRefresh bool) {
 	if err == nil {
 		ts.preCacheMoviesFromListWithForce(topRated, "top rated movies", forceRefresh)
 	}
+
+	// Perform WAL checkpoint after major movie batch operation
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("Trakt Service: WAL checkpoint failed after popular movies batch: %v", err)
+	} else {
+		log.Debug("Trakt Service: WAL checkpoint completed after popular movies batch")
+	}
 }
 
 // PreCacheTrendingMovies pre-caches trending movies for better performance
@@ -1134,6 +1141,13 @@ func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
 	if err == nil {
 		ts.preCacheMoviesFromListWithForce(mostWatchedYearly, "most watched movies (yearly)", forceRefresh)
 	}
+
+	// Perform WAL checkpoint after major trending movies batch operation
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("Trakt Service: WAL checkpoint failed after trending movies batch: %v", err)
+	} else {
+		log.Debug("Trakt Service: WAL checkpoint completed after trending movies batch")
+	}
 }
 
 // PreCachePopularShows pre-caches popular shows with season-based strategy
@@ -1179,6 +1193,13 @@ func (ts *TraktService) preCachePopularShowsWithForce(forceRefresh bool) {
 	topRated, err := ts.traktCache.GetTopRatedShows(200)
 	if err == nil {
 		ts.preCacheShowsFromListWithForce(topRated, "top-rated", "top rated shows", forceRefresh)
+	}
+
+	// Perform WAL checkpoint after major popular shows batch operation
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("Trakt Service: WAL checkpoint failed after popular shows batch: %v", err)
+	} else {
+		log.Debug("Trakt Service: WAL checkpoint completed after popular shows batch")
 	}
 }
 
@@ -1236,6 +1257,13 @@ func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
 	mostWatchedYearly, err := ts.traktCache.GetMostWatchedShows("yearly", 100)
 	if err == nil {
 		ts.preCacheShowsFromListWithForce(mostWatchedYearly, "most_watched", "most watched shows (yearly)", forceRefresh)
+	}
+
+	// Perform WAL checkpoint after major trending shows batch operation
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("Trakt Service: WAL checkpoint failed after trending shows batch: %v", err)
+	} else {
+		log.Debug("Trakt Service: WAL checkpoint completed after trending shows batch")
 	}
 }
 
@@ -1342,6 +1370,8 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 	}
 
 	log.Infof("Trakt Service: Cached %d torrents for %s", len(torrents), title)
+
+	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 	return true
 }
 
@@ -1576,6 +1606,8 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 	log.Infof("Trakt Service: Successfully cached %d episodes for series %s (%d succeeded, %d failed)",
 		successCount+failCount, title, successCount, failCount)
+
+	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 	return successCount > 0
 }
 
@@ -1841,6 +1873,13 @@ func (ts *TraktService) RunNightlyPreCaching() {
 		}
 	} else {
 		log.Warn("Trakt Service: Cache optimization service not available")
+	}
+
+	// Perform final WAL checkpoint after entire nightly pre-caching run
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("Trakt Service: Final WAL checkpoint failed after nightly pre-caching: %v", err)
+	} else {
+		log.Info("Trakt Service: Final WAL checkpoint completed after nightly pre-caching")
 	}
 }
 

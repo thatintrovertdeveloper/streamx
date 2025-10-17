@@ -461,6 +461,11 @@ func (fs *FilteringService) convertAmbiguousMovieEntry(db *database.Database, ol
 		return fmt.Errorf("failed to set data for new cache key %s: %w", newCacheKey, err)
 	}
 
+	// Perform WAL checkpoint after database operations to prevent WAL growth
+	if err := utils.CheckpointWAL(); err != nil {
+		log.Warnf("FilteringService: WAL checkpoint failed after movie conversion: %v", err)
+	}
+
 	// Remove the old cache key
 	err = db.ClearTorrentCache(oldCacheKey)
 	if err != nil {
