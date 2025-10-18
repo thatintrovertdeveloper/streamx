@@ -10,7 +10,6 @@ import (
 
 const (
 	tmdbCacheExpiry = 24 * 60 * 60 // 24 hours
-	defaultLimit    = 500          // Default number of items to fetch
 )
 
 type TMDBCache struct {
@@ -241,7 +240,7 @@ func (tc *TMDBCache) getCachedMovies(key string) []TMDBMovie {
 	return movies
 }
 
-func (tc *TMDBCache) cacheMovies(key string, movies []TMDBMovie, category string) {
+func (tc *TMDBCache) cacheMovies(key string, movies []TMDBMovie, _ string) {
 	if tc.cache == nil {
 		return
 	}
@@ -263,5 +262,178 @@ func (tc *TMDBCache) ClearCache() {
 	if tc.cache != nil {
 		tc.cache.Clear()
 		log.Info("TMDB Cache: Cache cleared")
+	}
+}
+
+// TV Show Cache Methods
+
+// GetPopularTVShows returns cached popular TV shows or fetches fresh data
+func (tc *TMDBCache) GetPopularTVShows(page int) ([]TMDBTVShow, error) {
+	if page <= 0 {
+		page = 1
+	}
+
+	cacheKey := fmt.Sprintf("popular_tv_shows_page_%d", page)
+
+	// Try cache first
+	if cached := tc.getCachedTVShows(cacheKey); cached != nil {
+		log.Debugf("TMDB Cache: Using cached popular TV shows for page %d", page)
+		return cached, nil
+	}
+
+	// Cache miss - fetch from API
+	log.Debugf("TMDB Cache: Cache miss for popular TV shows page %d, fetching from API", page)
+	tvShows, err := tc.client.GetPopularTVShows(page)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the results
+	tc.setCachedTVShows(cacheKey, tvShows)
+	log.Debugf("TMDB Cache: Cached %d popular TV shows from page %d", len(tvShows), page)
+	return tvShows, nil
+}
+
+// GetTopRatedTVShows returns cached top rated TV shows or fetches fresh data
+func (tc *TMDBCache) GetTopRatedTVShows(page int) ([]TMDBTVShow, error) {
+	if page <= 0 {
+		page = 1
+	}
+
+	cacheKey := fmt.Sprintf("top_rated_tv_shows_page_%d", page)
+
+	// Try cache first
+	if cached := tc.getCachedTVShows(cacheKey); cached != nil {
+		log.Debugf("TMDB Cache: Using cached top rated TV shows for page %d", page)
+		return cached, nil
+	}
+
+	// Cache miss - fetch from API
+	log.Debugf("TMDB Cache: Cache miss for top rated TV shows page %d, fetching from API", page)
+	tvShows, err := tc.client.GetTopRatedTVShows(page)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the results
+	tc.setCachedTVShows(cacheKey, tvShows)
+	log.Debugf("TMDB Cache: Cached %d top rated TV shows from page %d", len(tvShows), page)
+	return tvShows, nil
+}
+
+// GetOnTheAirTVShows returns cached on the air TV shows or fetches fresh data
+func (tc *TMDBCache) GetOnTheAirTVShows(page int) ([]TMDBTVShow, error) {
+	if page <= 0 {
+		page = 1
+	}
+
+	cacheKey := fmt.Sprintf("on_the_air_tv_shows_page_%d", page)
+
+	// Try cache first
+	if cached := tc.getCachedTVShows(cacheKey); cached != nil {
+		log.Debugf("TMDB Cache: Using cached on the air TV shows for page %d", page)
+		return cached, nil
+	}
+
+	// Cache miss - fetch from API
+	log.Debugf("TMDB Cache: Cache miss for on the air TV shows page %d, fetching from API", page)
+	tvShows, err := tc.client.GetOnTheAirTVShows(page)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the results
+	tc.setCachedTVShows(cacheKey, tvShows)
+	log.Debugf("TMDB Cache: Cached %d on the air TV shows from page %d", len(tvShows), page)
+	return tvShows, nil
+}
+
+// GetAiringTodayTVShows returns cached airing today TV shows or fetches fresh data
+func (tc *TMDBCache) GetAiringTodayTVShows(page int) ([]TMDBTVShow, error) {
+	if page <= 0 {
+		page = 1
+	}
+
+	cacheKey := fmt.Sprintf("airing_today_tv_shows_page_%d", page)
+
+	// Try cache first
+	if cached := tc.getCachedTVShows(cacheKey); cached != nil {
+		log.Debugf("TMDB Cache: Using cached airing today TV shows for page %d", page)
+		return cached, nil
+	}
+
+	// Cache miss - fetch from API
+	log.Debugf("TMDB Cache: Cache miss for airing today TV shows page %d, fetching from API", page)
+	tvShows, err := tc.client.GetAiringTodayTVShows(page)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the results
+	tc.setCachedTVShows(cacheKey, tvShows)
+	log.Debugf("TMDB Cache: Cached %d airing today TV shows from page %d", len(tvShows), page)
+	return tvShows, nil
+}
+
+// GetTVShowsByGenre returns cached TV shows by genre or fetches fresh data
+func (tc *TMDBCache) GetTVShowsByGenre(genreID int, page int) ([]TMDBTVShow, error) {
+	if page <= 0 {
+		page = 1
+	}
+
+	cacheKey := fmt.Sprintf("tv_shows_genre_%d_page_%d", genreID, page)
+
+	// Try cache first
+	if cached := tc.getCachedTVShows(cacheKey); cached != nil {
+		log.Debugf("TMDB Cache: Using cached TV shows for genre %d page %d", genreID, page)
+		return cached, nil
+	}
+
+	// Cache miss - fetch from API
+	log.Debugf("TMDB Cache: Cache miss for TV shows genre %d page %d, fetching from API", genreID, page)
+	tvShows, err := tc.client.GetTVShowsByGenre(genreID, page)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the results
+	tc.setCachedTVShows(cacheKey, tvShows)
+	log.Debugf("TMDB Cache: Cached %d TV shows for genre %d from page %d", len(tvShows), genreID, page)
+	return tvShows, nil
+}
+
+// Helper methods for TV show caching
+func (tc *TMDBCache) getCachedTVShows(key string) []TMDBTVShow {
+	if tc.cache == nil {
+		return nil
+	}
+
+	data, err := tc.cache.Get([]byte(key))
+	if err != nil {
+		return nil
+	}
+
+	var tvShows []TMDBTVShow
+	if err := json.Unmarshal(data, &tvShows); err != nil {
+		log.Warnf("TMDB Cache: Failed to unmarshal cached TV shows for key %s: %v", key, err)
+		return nil
+	}
+
+	return tvShows
+}
+
+func (tc *TMDBCache) setCachedTVShows(key string, tvShows []TMDBTVShow) {
+	if tc.cache == nil {
+		return
+	}
+
+	data, err := json.Marshal(tvShows)
+	if err != nil {
+		log.Warnf("TMDB Cache: Failed to marshal TV shows for caching key %s: %v", key, err)
+		return
+	}
+
+	if err := tc.cache.Set([]byte(key), data, tmdbCacheExpiry); err != nil {
+		log.Warnf("TMDB Cache: Failed to cache TV shows for key %s: %v", key, err)
 	}
 }

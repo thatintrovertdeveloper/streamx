@@ -210,16 +210,19 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 			currentLimit = remaining
 		}
 
-		var response []struct {
-			Movie *TraktMovie `json:"movie"`
-		}
-
+		// First, try to unmarshal into a generic interface to see the structure
+		var rawResponse interface{}
 		resp, err := t.client.R().
 			SetQueryParam("limit", fmt.Sprintf("%d", currentLimit)).
 			SetQueryParam("page", fmt.Sprintf("%d", page)).
 			SetQueryParam("extended", "full").
-			SetResult(&response).
+			SetResult(&rawResponse).
 			Get("/movies/trending")
+
+		// Debug: Log the raw response for troubleshooting
+		if resp != nil {
+			log.Debugf("Trakt: Raw response body for trending movies (page %d): %s", page, string(resp.Body()))
+		}
 
 		if err != nil {
 			log.Errorf("Trakt: Network error fetching trending movies (page %d): %v", page, err)
@@ -235,16 +238,167 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 			break
 		}
 
-		if len(response) == 0 {
-			log.Debugf("Trakt: No more trending movies available (page %d)", page)
+		// Debug: Log the raw response structure
+		log.Debugf("Trakt: Raw response type for trending movies: %T", rawResponse)
+
+		// Try to convert to movies array
+		var movies []*TraktMovie
+		if moviesArray, ok := rawResponse.([]interface{}); ok {
+			for _, item := range moviesArray {
+				if itemMap, ok := item.(map[string]interface{}); ok {
+					// Check if this is a trending response with movie field
+					if movieData, ok := itemMap["movie"].(map[string]interface{}); ok {
+						movie := &TraktMovie{}
+						if title, ok := movieData["title"].(string); ok {
+							movie.Title = title
+						}
+						if year, ok := movieData["year"].(float64); ok {
+							movie.Year = int(year)
+						}
+						// Parse IDs
+						if ids, ok := movieData["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								movie.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								movie.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								movie.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								movie.IDs.TMDB = int(tmdb)
+							}
+						}
+						// Parse other fields
+						if overview, ok := movieData["overview"].(string); ok {
+							movie.Overview = overview
+						}
+						if released, ok := movieData["released"].(string); ok {
+							movie.Released = released
+						}
+						if runtime, ok := movieData["runtime"].(float64); ok {
+							movie.Runtime = int(runtime)
+						}
+						if country, ok := movieData["country"].(string); ok {
+							movie.Country = country
+						}
+						if trailer, ok := movieData["trailer"].(string); ok {
+							movie.Trailer = trailer
+						}
+						if homepage, ok := movieData["homepage"].(string); ok {
+							movie.Homepage = homepage
+						}
+						if language, ok := movieData["language"].(string); ok {
+							movie.Language = language
+						}
+						if certification, ok := movieData["certification"].(string); ok {
+							movie.Certification = certification
+						}
+						// Parse genres array
+						if genres, ok := movieData["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									movie.Genres = append(movie.Genres, genreStr)
+								}
+							}
+						}
+						// Parse images
+						if images, ok := movieData["images"].(map[string]interface{}); ok {
+							movie.Images = &struct {
+								Poster interface{} `json:"poster"`
+								Fanart interface{} `json:"fanart"`
+							}{}
+							if poster, ok := images["poster"]; ok {
+								movie.Images.Poster = poster
+							}
+							if fanart, ok := images["fanart"]; ok {
+								movie.Images.Fanart = fanart
+							}
+						}
+						movies = append(movies, movie)
+					} else {
+						// Direct movie object (fallback)
+						movie := &TraktMovie{}
+						if title, ok := itemMap["title"].(string); ok {
+							movie.Title = title
+						}
+						if year, ok := itemMap["year"].(float64); ok {
+							movie.Year = int(year)
+						}
+						// Parse IDs
+						if ids, ok := itemMap["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								movie.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								movie.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								movie.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								movie.IDs.TMDB = int(tmdb)
+							}
+						}
+						// Parse other fields
+						if overview, ok := itemMap["overview"].(string); ok {
+							movie.Overview = overview
+						}
+						if released, ok := itemMap["released"].(string); ok {
+							movie.Released = released
+						}
+						if runtime, ok := itemMap["runtime"].(float64); ok {
+							movie.Runtime = int(runtime)
+						}
+						if country, ok := itemMap["country"].(string); ok {
+							movie.Country = country
+						}
+						if trailer, ok := itemMap["trailer"].(string); ok {
+							movie.Trailer = trailer
+						}
+						if homepage, ok := itemMap["homepage"].(string); ok {
+							movie.Homepage = homepage
+						}
+						if language, ok := itemMap["language"].(string); ok {
+							movie.Language = language
+						}
+						if certification, ok := itemMap["certification"].(string); ok {
+							movie.Certification = certification
+						}
+						// Parse genres array
+						if genres, ok := itemMap["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									movie.Genres = append(movie.Genres, genreStr)
+								}
+							}
+						}
+						// Parse images
+						if images, ok := itemMap["images"].(map[string]interface{}); ok {
+							movie.Images = &struct {
+								Poster interface{} `json:"poster"`
+								Fanart interface{} `json:"fanart"`
+							}{}
+							if poster, ok := images["poster"]; ok {
+								movie.Images.Poster = poster
+							}
+							if fanart, ok := images["fanart"]; ok {
+								movie.Images.Fanart = fanart
+							}
+						}
+						movies = append(movies, movie)
+					}
+				}
+			}
+		} else {
+			log.Errorf("Trakt: Unexpected response format for trending movies, expected array but got %T", rawResponse)
 			break
 		}
 
-		var movies []*TraktMovie
-		for _, item := range response {
-			if item.Movie != nil {
-				movies = append(movies, item.Movie)
-			}
+		if len(movies) == 0 {
+			log.Debugf("Trakt: No more trending movies available (page %d)", page)
+			break
 		}
 
 		allMovies = append(allMovies, movies...)
@@ -342,12 +496,13 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 			currentLimit = remaining
 		}
 
-		var movies []*TraktMovie
+		// First, try to unmarshal into a generic interface to see the structure
+		var rawResponse interface{}
 		resp, err := t.client.R().
 			SetQueryParam("limit", fmt.Sprintf("%d", currentLimit)).
 			SetQueryParam("page", fmt.Sprintf("%d", page)).
 			SetQueryParam("extended", "full").
-			SetResult(&movies).
+			SetResult(&rawResponse).
 			Get("/movies/popular")
 
 		if err != nil {
@@ -357,6 +512,167 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 
 		if resp.IsError() {
 			log.Errorf("Trakt: HTTP error %d fetching popular movies (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		// Debug: Log the raw response structure
+		log.Debugf("Trakt: Raw response type for popular movies: %T", rawResponse)
+		if resp != nil {
+			log.Debugf("Trakt: Raw response body for popular movies (page %d): %s", page, string(resp.Body()))
+		}
+
+		// Try to convert to movies array
+		var movies []*TraktMovie
+		if moviesArray, ok := rawResponse.([]interface{}); ok {
+			for _, item := range moviesArray {
+				if itemMap, ok := item.(map[string]interface{}); ok {
+					// Check if this is a popular response with movie field (same as trending)
+					if movieData, ok := itemMap["movie"].(map[string]interface{}); ok {
+						movie := &TraktMovie{}
+						if title, ok := movieData["title"].(string); ok {
+							movie.Title = title
+						}
+						if year, ok := movieData["year"].(float64); ok {
+							movie.Year = int(year)
+						}
+						// Parse IDs
+						if ids, ok := movieData["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								movie.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								movie.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								movie.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								movie.IDs.TMDB = int(tmdb)
+							}
+						}
+						// Parse other fields
+						if overview, ok := movieData["overview"].(string); ok {
+							movie.Overview = overview
+						}
+						if released, ok := movieData["released"].(string); ok {
+							movie.Released = released
+						}
+						if runtime, ok := movieData["runtime"].(float64); ok {
+							movie.Runtime = int(runtime)
+						}
+						if country, ok := movieData["country"].(string); ok {
+							movie.Country = country
+						}
+						if trailer, ok := movieData["trailer"].(string); ok {
+							movie.Trailer = trailer
+						}
+						if homepage, ok := movieData["homepage"].(string); ok {
+							movie.Homepage = homepage
+						}
+						if language, ok := movieData["language"].(string); ok {
+							movie.Language = language
+						}
+						if certification, ok := movieData["certification"].(string); ok {
+							movie.Certification = certification
+						}
+						// Parse genres array
+						if genres, ok := movieData["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									movie.Genres = append(movie.Genres, genreStr)
+								}
+							}
+						}
+						// Parse images
+						if images, ok := movieData["images"].(map[string]interface{}); ok {
+							movie.Images = &struct {
+								Poster interface{} `json:"poster"`
+								Fanart interface{} `json:"fanart"`
+							}{}
+							if poster, ok := images["poster"]; ok {
+								movie.Images.Poster = poster
+							}
+							if fanart, ok := images["fanart"]; ok {
+								movie.Images.Fanart = fanart
+							}
+						}
+						movies = append(movies, movie)
+					} else {
+						// Direct movie object (fallback)
+						movie := &TraktMovie{}
+						if title, ok := itemMap["title"].(string); ok {
+							movie.Title = title
+						}
+						if year, ok := itemMap["year"].(float64); ok {
+							movie.Year = int(year)
+						}
+						// Parse IDs
+						if ids, ok := itemMap["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								movie.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								movie.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								movie.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								movie.IDs.TMDB = int(tmdb)
+							}
+						}
+						// Parse other fields
+						if overview, ok := itemMap["overview"].(string); ok {
+							movie.Overview = overview
+						}
+						if released, ok := itemMap["released"].(string); ok {
+							movie.Released = released
+						}
+						if runtime, ok := itemMap["runtime"].(float64); ok {
+							movie.Runtime = int(runtime)
+						}
+						if country, ok := itemMap["country"].(string); ok {
+							movie.Country = country
+						}
+						if trailer, ok := itemMap["trailer"].(string); ok {
+							movie.Trailer = trailer
+						}
+						if homepage, ok := itemMap["homepage"].(string); ok {
+							movie.Homepage = homepage
+						}
+						if language, ok := itemMap["language"].(string); ok {
+							movie.Language = language
+						}
+						if certification, ok := itemMap["certification"].(string); ok {
+							movie.Certification = certification
+						}
+						// Parse genres array
+						if genres, ok := itemMap["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									movie.Genres = append(movie.Genres, genreStr)
+								}
+							}
+						}
+						// Parse images
+						if images, ok := itemMap["images"].(map[string]interface{}); ok {
+							movie.Images = &struct {
+								Poster interface{} `json:"poster"`
+								Fanart interface{} `json:"fanart"`
+							}{}
+							if poster, ok := images["poster"]; ok {
+								movie.Images.Poster = poster
+							}
+							if fanart, ok := images["fanart"]; ok {
+								movie.Images.Fanart = fanart
+							}
+						}
+						movies = append(movies, movie)
+					}
+				}
+			}
+		} else {
+			log.Errorf("Trakt: Unexpected response format for popular movies, expected array but got %T", rawResponse)
 			break
 		}
 

@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -139,20 +140,29 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 
 		// Size
 		if uint64(torrent.Size) < minSizeBytes || uint64(torrent.Size) > maxSizeBytes {
+			sizeGB := float64(torrent.Size) / (1024 * 1024 * 1024)
+			log.Debugf("FilteringService: Excluded torrent '%s' - size %.2fGB not in range [%.1f-%.1f]GB",
+				torrent.Title, sizeGB, minSizeGB, maxSizeGB)
 			return true
 		}
 
-		// Resolution
+		// Resolution - reject torrents with unknown resolution
 		res := titleInfo.Resolution
 		if res == 0 {
-			res = 1080 // default assumption for unknown
+			log.Debugf("FilteringService: Excluded torrent '%s' - unknown resolution (no resolution detected in title)",
+				torrent.Title)
+			return true
 		}
 		if res < minRes || res > maxRes {
+			log.Debugf("FilteringService: Excluded torrent '%s' - resolution %d not in range [%d-%d]",
+				torrent.Title, res, minRes, maxRes)
 			return true
 		}
 
 		// Seeders
 		if int(torrent.Seeders) < minSeeders {
+			log.Debugf("FilteringService: Excluded torrent '%s' - seeders %d below minimum %d",
+				torrent.Title, torrent.Seeders, minSeeders)
 			return true
 		}
 
@@ -288,6 +298,11 @@ func (fs *FilteringService) IsAmbiguousEntry(cacheKey string) bool {
 		return true
 	}
 
+	// Check for malformed IMDB ID entries
+	if fs.IsMalformedIMDBEntry(cacheKey) {
+		return true
+	}
+
 	return false
 }
 
@@ -320,6 +335,70 @@ func (fs *FilteringService) IsAmbiguousMovieEntry(cacheKey string) bool {
 	return false
 }
 
+// IsMalformedIMDBEntry checks if a cache key contains a malformed IMDB ID
+func (fs *FilteringService) IsMalformedIMDBEntry(cacheKey string) bool {
+	// Extract IMDB ID from cache key
+	imdbID := fs.ExtractIMDBIDFromCacheKey(cacheKey)
+	if imdbID == "" {
+		return false
+	}
+
+	// Check if the IMDB ID is malformed (not tt + 7 digits)
+	return utils.IsMalformedIMDBID(imdbID)
+}
+
+// IsUnfixableIMDBID checks if an IMDB ID is unfixable (contains letters or other invalid characters)
+func (fs *FilteringService) IsUnfixableIMDBID(imdbID string) bool {
+	if imdbID == "" {
+		return true
+	}
+
+	// Extract digits to check if we have 7-8 digits
+	digits := regexp.MustCompile(`\d+`).FindString(imdbID)
+	if len(digits) < 7 || len(digits) > 8 {
+		return true // Wrong number of digits, unfixable
+	}
+
+	// Check if it contains letters or other non-digit characters after "tt"
+	if !strings.HasPrefix(imdbID, "tt") {
+		return false // Let the normalizer handle missing "tt" prefix
+	}
+
+	// Check if there are any non-digit characters after "tt"
+	remaining := imdbID[2:]
+	for _, char := range remaining {
+		if char < '0' || char > '9' {
+			// Check if it's just extra characters after a valid IMDB ID
+			if len(digits) >= 7 && len(digits) <= 8 {
+				return false // Can be fixed by removing extra characters
+			}
+			return true // Contains letters or other invalid characters
+		}
+	}
+
+	return false // Only digits and correct length, can be fixed
+}
+
+// FixMalformedIMDBID attempts to fix a malformed IMDB ID (only for fixable cases)
+func (fs *FilteringService) FixMalformedIMDBID(imdbID string) (string, error) {
+	if utils.IsValidIMDBID(imdbID) {
+		return imdbID, nil // Already valid
+	}
+
+	// Don't try to fix unfixable IMDB IDs
+	if fs.IsUnfixableIMDBID(imdbID) {
+		return "", fmt.Errorf("IMDB ID %s is unfixable (contains letters or invalid characters)", imdbID)
+	}
+
+	// Try to normalize the malformed IMDB ID
+	normalized, err := utils.NormalizeIMDBID(imdbID)
+	if err != nil {
+		return "", fmt.Errorf("cannot fix malformed IMDB ID %s: %w", imdbID, err)
+	}
+
+	return normalized, nil
+}
+
 // ExtractIMDBIDFromCacheKey extracts the IMDB ID from a cache key
 func (fs *FilteringService) ExtractIMDBIDFromCacheKey(cacheKey string) string {
 	// Handle series cache keys: series:ttXXXXXXX or series:ttXXXXXXX:season:episode
@@ -335,6 +414,11 @@ func (fs *FilteringService) ExtractIMDBIDFromCacheKey(cacheKey string) string {
 
 	// Handle ambiguous movie entries: just ttXXXXXXX
 	if fs.IsAmbiguousMovieEntry(cacheKey) {
+		return cacheKey
+	}
+
+	// Handle standalone IMDB IDs that might be malformed
+	if strings.HasPrefix(cacheKey, "tt") && !strings.Contains(cacheKey, ":") {
 		return cacheKey
 	}
 

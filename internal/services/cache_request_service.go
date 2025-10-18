@@ -11,6 +11,7 @@ import (
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // CacheRequestService handles requests to cache new content
@@ -220,7 +221,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	var err error
 
 	// Search for torrents based on content type with improved search queries
-	searchQuery := s.buildImprovedSearchQuery(title, imdbID, year)
+	searchQuery := s.buildImprovedSearchQuery(title, year)
 
 	switch contentType {
 	case "movie":
@@ -424,7 +425,7 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	var err error
 
 	// Search for torrents based on content type with improved search queries
-	searchQuery := s.buildImprovedSearchQuery(title, imdbID, year)
+	searchQuery := s.buildImprovedSearchQuery(title, year)
 
 	switch contentType {
 	case "movie":
@@ -661,10 +662,88 @@ func (s *CacheRequestService) GetCacheRequest(requestID string) (*CacheRequestRe
 
 // GetCacheRequests retrieves all cache requests
 func (s *CacheRequestService) GetCacheRequests() ([]*CacheRequestResult, error) {
-	// This would require querying the metadata_cache table for cache_request entries
-	// For now, return an empty list with a message
-	log.Info("CacheRequestService: GetCacheRequests called - not implemented")
-	return []*CacheRequestResult{}, fmt.Errorf("cache request retrieval not implemented")
+	if s.database == nil {
+		return nil, utils.NewDatabaseError("database unavailable")
+	}
+
+	// Query metadata_cache table for cache_request entries
+	query := `SELECT cache_key, content, created_at FROM metadata_cache WHERE cache_type = 'cache_request' ORDER BY created_at DESC`
+	rows, err := s.database.Query(query)
+	if err != nil {
+		log.Errorf("CacheRequestService: Failed to query cache requests: %v", err)
+		return nil, utils.NewDatabaseErrorWithCause("failed to query cache requests", err)
+	}
+	defer rows.Close()
+
+	// Pre-allocate slice with estimated capacity to reduce allocations
+	results := make([]*CacheRequestResult, 0, 100)
+	for rows.Next() {
+		var cacheKey string
+		var content []byte
+		var createdAt time.Time
+
+		if err := rows.Scan(&cacheKey, &content, &createdAt); err != nil {
+			log.Errorf("CacheRequestService: Failed to scan cache request row: %v", err)
+			continue
+		}
+
+		var result CacheRequestResult
+		if err := json.Unmarshal(content, &result); err != nil {
+			log.Errorf("CacheRequestService: Failed to unmarshal cache request content: %v", err)
+			continue
+		}
+
+		// Update status based on current cache state
+		result = s.updateRequestStatus(result)
+
+		results = append(results, &result)
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Errorf("CacheRequestService: Error iterating cache request rows: %v", err)
+		return nil, utils.NewDatabaseErrorWithCause("error iterating cache request rows", err)
+	}
+
+	log.Debugf("CacheRequestService: Retrieved %d cache requests", len(results))
+	return results, nil
+}
+
+// updateRequestStatus updates the status of a cache request based on current cache state
+func (s *CacheRequestService) updateRequestStatus(result CacheRequestResult) CacheRequestResult {
+	if s.database == nil {
+		return result
+	}
+
+	// Check if content is cached
+	var cacheKey string
+	if result.ContentType == "movie" {
+		cacheKey = fmt.Sprintf("movie:%s", result.IMDBID)
+	} else {
+		cacheKey = fmt.Sprintf("series:%s", result.IMDBID)
+	}
+
+	// Check if torrents are cached
+	if s.database.HasTorrentResults(cacheKey) {
+		// Get torrent count from cache
+		if torrents, err := s.database.GetTorrentResults(cacheKey); err == nil {
+			var cached cachedResults
+			if json.Unmarshal(torrents, &cached) == nil {
+				result.TorrentCount = len(cached.Records)
+				result.Status = "completed"
+				result.CompletedAt = time.Now()
+			}
+		}
+	} else {
+		// Check if request is still processing (created within last 5 minutes)
+		if time.Since(result.CreatedAt) < 5*time.Minute {
+			result.Status = "processing"
+		} else {
+			result.Status = "failed"
+			result.Error = "Cache request timed out or failed"
+		}
+	}
+
+	return result
 }
 
 // CleanupOldRequests removes old cache requests
@@ -676,8 +755,8 @@ func (s *CacheRequestService) CleanupOldRequests(retentionDays int) error {
 	return s.database.ClearMetadataByType("cache_request")
 }
 
-// buildImprovedSearchQuery creates a more precise search query including IMDB ID and year
-func (s *CacheRequestService) buildImprovedSearchQuery(title, imdbID string, year int) string {
+// buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
+func (s *CacheRequestService) buildImprovedSearchQuery(title string, year int) string {
 	// Start with the original title
 	query := title
 
@@ -686,10 +765,8 @@ func (s *CacheRequestService) buildImprovedSearchQuery(title, imdbID string, yea
 		query = fmt.Sprintf("%s %d", query, year)
 	}
 
-	// Add IMDB ID for maximum precision (many indexers support IMDB ID search)
-	if imdbID != "" {
-		query = fmt.Sprintf("%s %s", query, imdbID)
-	}
+	// Note: IMDB ID removed from query as it reduces results on most indexers
+	// Most indexers don't support IMDB ID search or handle it poorly
 
 	return query
 }

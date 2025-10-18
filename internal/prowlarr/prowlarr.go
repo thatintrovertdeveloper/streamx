@@ -204,6 +204,42 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 	return result, nil
 }
 
+func (j *Prowlarr) SearchMoviesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
+
+	result := []*Torrent{}
+	resp, err := j.client.
+		R().
+		SetQueryParam("query", name).
+		SetQueryParam("categories", moviesCategory).
+		SetQueryParam("type", "movie").
+		SetQueryParam("limit", "100").
+		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
+		SetResult(&result).
+		Get("/api/v1/search")
+
+	if err != nil {
+		log.Errorf("Prowlarr: Network error searching for movie '%s' on %s: %v", name, indexer.Name, err)
+		return nil, err
+	}
+
+	log.Infof("Prowlarr: Movie search response from %s - Status: %d, Results: %d", indexer.Name, resp.StatusCode(), len(result))
+
+	if resp.IsError() {
+		log.Errorf("Prowlarr: HTTP error %d searching for movie '%s' on %s: %s", resp.StatusCode(), name, indexer.Name, string(resp.Body()))
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	log.Infof("Prowlarr: Processing %d movie torrents from %s", len(result), indexer.Name)
+
+	for _, torrent := range result {
+		normaliseTorrent(torrent, j.apiURL)
+	}
+
+	log.Infof("Prowlarr: Movie search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
+	return result, nil
+}
+
 func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting series search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 
@@ -249,7 +285,7 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100"). // Increase from default 50 to 100
+		SetQueryParam("limit", "1000"). // Increase limit to get more results, filtering will handle quality
 		SetResult(&result)
 
 	// Add tags if specified
@@ -298,7 +334,7 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 		SetQueryParam("query", name).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100"). // Increase from default 50 to 100
+		SetQueryParam("limit", "1000"). // Increase limit to get more results, filtering will handle quality
 		SetResult(&result)
 
 	// Add tags if specified

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
-import { api } from '../services/api'
+import api from '../services/api'
 
 interface ItemDetails {
   title: string
@@ -69,8 +69,6 @@ const ItemDetailsPage: React.FC = () => {
   const [torrents, setTorrents] = useState<TorrentData[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [currentPage] = useState(1)
-  const [episodesPerPage] = useState(50) // Show 50 episodes per page for series
   const [returnMode, setReturnMode] = useState<string>('search')
   const [showNotification, setShowNotification] = useState<{type: 'success' | 'error', message: string} | null>(null)
   const [selectedEpisode, setSelectedEpisode] = useState<TorrentData | null>(null)
@@ -168,10 +166,7 @@ const ItemDetailsPage: React.FC = () => {
         cacheKey = `${type}:${imdbId}`
       }
       
-      console.log('Loading torrent data with cache key:', cacheKey)
       const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)
-      
-      console.log('API Response:', response.data)
       
       if (response.data && response.data.data && response.data.data.torrents) {
         setTorrents(response.data.data.torrents)
@@ -182,7 +177,7 @@ const ItemDetailsPage: React.FC = () => {
         // Alternative structure for series episodes
         setTorrents(response.data.data.episodes)
       } else {
-        console.log('No torrent data found in response')
+        // No torrent data found in response
       }
     } catch (err) {
       console.error('Failed to load torrent data:', err)
@@ -197,18 +192,6 @@ const ItemDetailsPage: React.FC = () => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
   }
 
-  const getPaginatedEpisodes = () => {
-    if (itemDetails?.type !== 'series') return torrents
-    
-    const startIndex = (currentPage - 1) * episodesPerPage
-    const endIndex = startIndex + episodesPerPage
-    return torrents.slice(startIndex, endIndex)
-  }
-
-  const getTotalPages = () => {
-    if (itemDetails?.type !== 'series') return 1
-    return Math.ceil(torrents.length / episodesPerPage)
-  }
 
   const getReturnUrl = () => {
     // For non-search modes, add the mode as a query parameter to restore the state

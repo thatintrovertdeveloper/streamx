@@ -243,6 +243,11 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		add.traktService.StartNightlyPreCaching()
 	} else {
 		add.traktService = services.NewTraktService(newClient, newCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
+		// Set default user data on newly created TraktService
+		if add.defaultUserData != nil {
+			add.traktService.SetUserData(add.defaultUserData)
+			log.Infof("Addon: Set default user data on newly created TraktService")
+		}
 	}
 
 	if add.cacheService != nil {
@@ -272,6 +277,11 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 		// Set TMDB service in cache service for smart pre-cache
 		if add.cacheService != nil {
 			add.cacheService.SetTMDBService(add.tmdbService)
+		}
+		// Set default user data on newly created TMDB service
+		if add.defaultUserData != nil {
+			add.tmdbService.SetUserData(add.defaultUserData)
+			log.Infof("Addon: Set default user data on newly created TMDB service")
 		}
 	}
 }
@@ -453,6 +463,28 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 	// Store as default user data (this could be used by services that need default search settings)
 	add.defaultUserData = defaults
 	log.Infof("Addon: Default search settings loaded from YAML config")
+
+	// Update TraktService with the new user data if it exists
+	if add.traktService != nil {
+		add.traktService.SetUserData(defaults)
+		log.Infof("Addon: Updated TraktService with YAML user data for background filtering")
+	}
+
+	// Update CacheService with the user's PruneTopN and CacheMinSeeders settings for consistent behavior
+	if add.cacheService != nil {
+		if v := defaults.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				add.cacheService.SetUserPruneTopN(n)
+				log.Infof("Addon: Updated CacheService with user PruneTopN setting: %d", n)
+			}
+		}
+		if v := defaults.GetMinSeeders(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				add.cacheService.SetUserCacheMinSeeders(n)
+				log.Infof("Addon: Updated CacheService with user CacheMinSeeders setting: %d", n)
+			}
+		}
+	}
 }
 
 // No global providers needed - user config is the single source of truth
@@ -547,12 +579,52 @@ func (add *Addon) HandleSetLogLevel(c *fiber.Ctx) error {
 }
 
 func (add *Addon) HandleGetLogs(c *fiber.Ctx) error {
-	// No centralized log buffer; return empty list placeholder
-	return c.JSON(fiber.Map{"logs": []string{}})
+	// Get logs from centralized log buffer
+	buffer := log.GetLogBuffer()
+	entries := buffer.GetEntries()
+
+	// Convert to string format for backward compatibility with pre-allocated capacity
+	logs := make([]string, len(entries))
+	for i, entry := range entries {
+		// Use string builder for better memory efficiency
+		var sb strings.Builder
+		sb.Grow(len(entry.Message) + 20) // Pre-allocate estimated capacity
+		sb.WriteString("[")
+		sb.WriteString(entry.Timestamp.Format("15:04:05"))
+		sb.WriteString("] ")
+		sb.WriteString(entry.Level)
+		sb.WriteString(": ")
+		sb.WriteString(entry.Message)
+		logs[i] = sb.String()
+	}
+
+	return c.JSON(fiber.Map{"logs": logs})
+}
+
+func (add *Addon) HandleValidateConfig(c *fiber.Ctx) error {
+	// Load current configuration
+	configPath := cfgfile.GetConfigFilePath()
+	result, err := cfgfile.ValidateConfigFile(configPath)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error":   "Failed to validate configuration",
+			"details": err.Error(),
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"valid":       result.Valid,
+		"errors":      result.Errors,
+		"warnings":    result.Warnings,
+		"config_path": configPath,
+	})
 }
 
 func (add *Addon) HandleClearLogs(c *fiber.Ctx) error {
-	// No-op; success response for UI
+	// Clear the centralized log buffer
+	buffer := log.GetLogBuffer()
+	buffer.Clear()
+
 	return c.JSON(fiber.Map{"status": "cleared"})
 }
 
@@ -1089,10 +1161,23 @@ func New(opts ...Option) *Addon {
 
 	// Initialize services after configuration is applied
 	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
+
+	// Set default user data on TraktService for background pre-caching operations
+	if addon.defaultUserData != nil && addon.traktService != nil {
+		addon.traktService.SetUserData(addon.defaultUserData)
+		log.Infof("Addon: Set default user data on TraktService for background filtering")
+	}
+
 	// TMDB service is initialized in SetTmdbAPIKey when API key is set
 	if addon.tmdbService == nil && addon.tmdbAPIKey != "" {
 		addon.tmdbService = services.NewTMDBService(addon.tmdbAPIKey, addon.database, addon.prowlarrClient)
 		log.Infof("Addon: TMDB service initialized in ApplyConfig")
+	}
+
+	// Update TMDB service with the new user data if it exists
+	if addon.tmdbService != nil {
+		addon.tmdbService.SetUserData(addon.defaultUserData)
+		log.Infof("Addon: Updated TMDB service with YAML user data for background filtering")
 	}
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
 
@@ -1104,12 +1189,18 @@ func New(opts ...Option) *Addon {
 		addon.cacheRequestService.SetProwlarrClient(addon.prowlarrClient)
 	}
 
-	// Apply pruneTopN from YAML defaultUserData into CacheService
+	// Apply pruneTopN and cacheMinSeeders from YAML defaultUserData into CacheService
 	if addon.defaultUserData != nil && addon.cacheService != nil {
 		if v := addon.defaultUserData.GetPruneTopN(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				addon.cacheService.SetDefaultPruneTopN(n)
-				log.Infof("CacheService: Set default pruneTopN=%d from YAML", n)
+				addon.cacheService.SetUserPruneTopN(n)
+				log.Infof("CacheService: Set user PruneTopN=%d from YAML", n)
+			}
+		}
+		if v := addon.defaultUserData.GetMinSeeders(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				addon.cacheService.SetUserCacheMinSeeders(n)
+				log.Infof("CacheService: Set user CacheMinSeeders=%d from YAML", n)
 			}
 		}
 	}
@@ -1408,6 +1499,7 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 		add.traktService.RunNightlyPreCaching()
 		if add.tmdbService != nil {
 			add.tmdbService.PreCacheTMDBMovies()
+			add.tmdbService.PreCacheTMDBShows()
 		}
 		log.Info("Manual precache: Manual nightly precache completed")
 	}()
@@ -1863,13 +1955,21 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 	// If no records passed filters, fall back to best unfiltered results using the centralized service
 	if len(filteredRecords) == 0 && len(records) > 0 {
+		// Get user's PruneTopN setting for consistent behavior
+		pruneTopN := 5 // Default fallback
+		if v := userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				pruneTopN = n
+			}
+		}
+
 		// Build adapters slice
 		adapters := make([]services.FilterRecord, 0, len(records))
 		for _, r := range records {
 			adapters = append(adapters, &addonFilterAdapter{r})
 		}
 
-		fb := fs.FallbackTop(adapters, contentType, contentID, 5)
+		fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN)
 		// Convert back to addon records
 		for _, fr := range fb {
 			if ada, ok := fr.(*addonFilterAdapter); ok {

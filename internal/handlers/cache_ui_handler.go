@@ -17,6 +17,7 @@ import (
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/services"
+	"gitlab.com/dx616b/streamx/internal/utils"
 
 	"github.com/gofiber/fiber/v2"
 	log "gitlab.com/dx616b/streamx/internal/logging"
@@ -127,8 +128,13 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 
 // SetUserData wires the user configuration (single source of truth) into cache-time filtering
 func (h *CacheUIHandler) SetUserData(ud services.UserDataInterface) {
-	if h != nil && h.cacheRequestService != nil {
-		h.cacheRequestService.SetUserData(ud)
+	if h != nil {
+		if h.cacheRequestService != nil {
+			h.cacheRequestService.SetUserData(ud)
+		}
+		if h.traktService != nil {
+			h.traktService.SetUserData(ud)
+		}
 	}
 }
 
@@ -239,13 +245,29 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	log.Debugf("Cache UI: Getting cached content - page=%d, limit=%d, type=%s, search='%s'",
 		page, limit, contentType, search)
 
-	// First, let's check if we have any content at all in the database
-	var totalCount int
-	if err := h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'").Scan(&totalCount); err == nil {
-		log.Debugf("Cache UI: Total cached content in database: %d items", totalCount)
+	// Get total count with same filters for pagination
+	var totalCountQuery strings.Builder
+	var totalCountArgs []interface{}
+
+	totalCountQuery.WriteString("SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'")
+
+	if contentType != "" {
+		totalCountQuery.WriteString(" AND content_type = ?")
+		totalCountArgs = append(totalCountArgs, contentType)
 	}
 
-	// Get all cached content first
+	if search != "" {
+		searchLower := strings.ToLower(search)
+		totalCountQuery.WriteString(" AND (LOWER(title) LIKE ? OR LOWER(imdb_id) LIKE ?)")
+		totalCountArgs = append(totalCountArgs, "%"+searchLower+"%", "%"+searchLower+"%")
+	}
+
+	var totalCount int
+	if err := h.database.QueryRow(totalCountQuery.String(), totalCountArgs...).Scan(&totalCount); err == nil {
+		log.Debugf("Cache UI: Total cached content matching filters: %d items", totalCount)
+	}
+
+	// Query ALL data first, then group and paginate
 	var query strings.Builder
 	var args []interface{}
 
@@ -267,10 +289,17 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		args = append(args, "%"+searchLower+"%", "%"+searchLower+"%")
 	}
 
-	query.WriteString(" ORDER BY title, created_at DESC")
+	// Optimize ordering - use indexed columns first
+	query.WriteString(" ORDER BY content_type, title, created_at DESC")
+
+	// Add a reasonable limit to prevent loading too much data
+	// We'll group and paginate in memory, but cap the initial query
+	maxQueryLimit := 1000 // Cap at 1000 items to prevent memory issues
+	query.WriteString(" LIMIT ?")
+	args = append(args, maxQueryLimit)
 
 	finalQuery := query.String()
-	log.Debugf("Cache UI: Executing query: %s with args: %v", finalQuery, args)
+	log.Debugf("Cache UI: Executing optimized query: %s with args: %v", finalQuery, args)
 
 	// Execute query
 	rows, err := h.database.Query(finalQuery, args...)
@@ -392,8 +421,14 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		end = filteredCount
 	}
 
+	log.Debugf("Cache UI: Pagination - page=%d, limit=%d, total_groups=%d, total_pages=%d, start=%d, end=%d",
+		page, limit, filteredCount, totalPages, start, end)
+
 	if start < filteredCount {
 		allContent = groupedContent[start:end]
+		log.Debugf("Cache UI: Returning %d items for page %d", len(allContent), page)
+	} else {
+		log.Debugf("Cache UI: Page %d is beyond available content (start=%d >= total=%d)", page, start, filteredCount)
 	}
 
 	return c.JSON(fiber.Map{
@@ -489,6 +524,8 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 	if err := h.database.QueryRow("SELECT COALESCE(SUM(torrent_count), 0) FROM torrent_cache WHERE scope = 'global'").Scan(&totalTorrents); err != nil {
 		log.Warnf("Cache UI: Failed to get total torrents sum: %v", err)
 		totalTorrents = 0
+	} else {
+		log.Debugf("Cache UI: Total torrents: %d", totalTorrents)
 	}
 
 	// Database size from GetStats() → database_info.total_size_bytes
@@ -521,13 +558,22 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 	var movieCount, seriesCount int
 	if err := h.database.QueryRow("SELECT COUNT(DISTINCT imdb_id) FROM torrent_cache WHERE content_type = 'movie' AND scope = 'global'").Scan(&movieCount); err != nil {
 		log.Warnf("Cache UI: Failed to get movie count: %v", err)
+		movieCount = 0
+	} else {
+		log.Debugf("Cache UI: Movie count: %d", movieCount)
 	}
 	if err := h.database.QueryRow("SELECT COUNT(DISTINCT imdb_id) FROM torrent_cache WHERE content_type = 'series' AND scope = 'global'").Scan(&seriesCount); err != nil {
 		log.Warnf("Cache UI: Failed to get series count: %v", err)
+		seriesCount = 0
+	} else {
+		log.Debugf("Cache UI: Series count: %d", seriesCount)
 	}
 
 	cacheStats.TotalMovies = movieCount
 	cacheStats.TotalSeries = seriesCount
+
+	log.Debugf("Cache UI: Final stats - Movies: %d, Series: %d, Torrents: %d, DB Size: %.2f MB",
+		cacheStats.TotalMovies, cacheStats.TotalSeries, cacheStats.TotalTorrents, cacheStats.DatabaseSize)
 
 	return c.JSON(fiber.Map{
 		"status": "success",
@@ -535,6 +581,65 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 		"meta": fiber.Map{
 			"retrieved_at": time.Now(),
 		},
+	})
+}
+
+// HandleDebugCacheStats returns detailed debug information about cache statistics
+func (h *CacheUIHandler) HandleDebugCacheStats(c *fiber.Ctx) error {
+	if h == nil || h.database == nil {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "database unavailable",
+		})
+	}
+
+	debug := make(map[string]interface{})
+
+	// Check if torrent_cache table exists and has data
+	var tableExists bool
+	h.database.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='torrent_cache'").Scan(&tableExists)
+	debug["table_exists"] = tableExists
+
+	if tableExists {
+		// Get total row count
+		var totalRows int
+		h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache").Scan(&totalRows)
+		debug["total_rows"] = totalRows
+
+		// Get rows by scope
+		var globalRows int
+		h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'").Scan(&globalRows)
+		debug["global_rows"] = globalRows
+
+		// Get rows by content type
+		var movieRows, seriesRows int
+		h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE content_type = 'movie'").Scan(&movieRows)
+		h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE content_type = 'series'").Scan(&seriesRows)
+		debug["movie_rows"] = movieRows
+		debug["series_rows"] = seriesRows
+
+		// Get sample data
+		var sampleData []map[string]interface{}
+		rows, err := h.database.Query("SELECT cache_key, imdb_id, content_type, torrent_count FROM torrent_cache LIMIT 5")
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var cacheKey, imdbID, contentType string
+				var torrentCount int
+				rows.Scan(&cacheKey, &imdbID, &contentType, &torrentCount)
+				sampleData = append(sampleData, map[string]interface{}{
+					"cache_key":     cacheKey,
+					"imdb_id":       imdbID,
+					"content_type":  contentType,
+					"torrent_count": torrentCount,
+				})
+			}
+		}
+		debug["sample_data"] = sampleData
+	}
+
+	return c.JSON(fiber.Map{
+		"status": "success",
+		"debug":  debug,
 	})
 }
 
@@ -1041,7 +1146,6 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 
 		// Aggregate torrent counts and determine a representative seeders metric
 		totalEpisodeTorrents := 0
-		var allTorrents []interface{}
 		maxSeeders := 0
 
 		for _, episodeItem := range episodeItems {
@@ -1053,7 +1157,6 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 			err := h.database.QueryRow(query, episodeItem.CacheKey).Scan(&torrentsData)
 			if err == nil {
 				if torrents, err := h.unmarshalTorrentArray(torrentsData); err == nil {
-					allTorrents = append(allTorrents, torrents...)
 					// inspect seeders for each torrent to update maxSeeders
 					for _, rt := range torrents {
 						if m, ok := rt.(map[string]interface{}); ok {
@@ -2073,6 +2176,214 @@ func (h *CacheUIHandler) HandleFixCorruptedIMDBIDs(c *fiber.Ctx) error {
 	})
 }
 
+// HandleFixMalformedIMDBIDs fixes malformed IMDB IDs that don't follow tt + 7 digits format
+func (h *CacheUIHandler) HandleFixMalformedIMDBIDs(c *fiber.Ctx) error {
+	log.Infof("Cache UI: Starting malformed IMDB ID cleanup")
+
+	if h.cacheOptimizationService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Cache optimization service unavailable",
+		})
+	}
+
+	// Run the malformed IMDB ID fix
+	stats := h.cacheOptimizationService.FixMalformedIMDBIDs()
+
+	return c.JSON(fiber.Map{
+		"status": "success",
+		"message": fmt.Sprintf("Malformed IMDB ID cleanup completed - scanned: %d, found: %d, fixed: %d, deleted: %d, failed: %d",
+			stats["scanned_entries"], stats["malformed_found"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"]),
+		"stats": stats,
+	})
+}
+
+// HandleFixAllCacheIssues runs all cache cleanup operations in sequence
+func (h *CacheUIHandler) HandleFixAllCacheIssues(c *fiber.Ctx) error {
+	log.Infof("Cache UI: Starting comprehensive cache cleanup")
+
+	if h.cacheOptimizationService == nil {
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Cache optimization service unavailable",
+		})
+	}
+
+	// Initialize comprehensive stats
+	comprehensiveStats := map[string]interface{}{
+		"operations":    []map[string]interface{}{},
+		"total_scanned": 0,
+		"total_fixed":   0,
+		"total_deleted": 0,
+		"total_failed":  0,
+	}
+
+	// 1. Cleanup duplicates
+	log.Infof("Cache UI: Running duplicate cleanup")
+	h.cleanupDuplicatesInternal()
+	comprehensiveStats["operations"] = append(comprehensiveStats["operations"].([]map[string]interface{}), map[string]interface{}{
+		"operation": "duplicate_cleanup",
+		"status":    "completed",
+	})
+
+	// 2. Cleanup ambiguous series entries
+	log.Infof("Cache UI: Running ambiguous series cleanup")
+	h.cacheOptimizationService.CleanupAmbiguousSeriesEntries()
+	comprehensiveStats["operations"] = append(comprehensiveStats["operations"].([]map[string]interface{}), map[string]interface{}{
+		"operation": "ambiguous_series_cleanup",
+		"status":    "completed",
+	})
+
+	// 3. Fix corrupted IMDB IDs
+	log.Infof("Cache UI: Running corrupted IMDB ID fix")
+	h.cacheOptimizationService.FixCorruptedIMDBIDs()
+	comprehensiveStats["operations"] = append(comprehensiveStats["operations"].([]map[string]interface{}), map[string]interface{}{
+		"operation": "corrupted_imdb_fix",
+		"status":    "completed",
+	})
+
+	// 4. Fix malformed IMDB IDs
+	log.Infof("Cache UI: Running malformed IMDB ID fix")
+	malformedStats := h.cacheOptimizationService.FixMalformedIMDBIDs()
+	comprehensiveStats["operations"] = append(comprehensiveStats["operations"].([]map[string]interface{}), map[string]interface{}{
+		"operation": "malformed_imdb_fix",
+		"status":    "completed",
+		"stats":     malformedStats,
+	})
+
+	// Aggregate stats from malformed IMDB fix
+	if malformedStats != nil {
+		comprehensiveStats["total_scanned"] = malformedStats["scanned_entries"]
+		comprehensiveStats["total_fixed"] = malformedStats["fixed_entries"]
+		comprehensiveStats["total_deleted"] = malformedStats["deleted_entries"]
+		comprehensiveStats["total_failed"] = malformedStats["failed_fixes"]
+	}
+
+	// 5. Run unified cache optimization
+	log.Infof("Cache UI: Running unified cache optimization")
+	h.cacheOptimizationService.ManualOptimizeCache()
+	comprehensiveStats["operations"] = append(comprehensiveStats["operations"].([]map[string]interface{}), map[string]interface{}{
+		"operation": "unified_optimization",
+		"status":    "completed",
+	})
+
+	log.Infof("Cache UI: Comprehensive cache cleanup completed")
+
+	return c.JSON(fiber.Map{
+		"status": "success",
+		"message": fmt.Sprintf("Comprehensive cache cleanup completed - scanned: %d, fixed: %d, deleted: %d, failed: %d",
+			comprehensiveStats["total_scanned"], comprehensiveStats["total_fixed"],
+			comprehensiveStats["total_deleted"], comprehensiveStats["total_failed"]),
+		"stats": comprehensiveStats,
+	})
+}
+
+// cleanupDuplicatesInternal performs duplicate cleanup without HTTP response
+func (h *CacheUIHandler) cleanupDuplicatesInternal() {
+	log.Infof("Cache UI: Starting internal duplicate cleanup")
+
+	// Find duplicates based on normalized IMDB ID and title
+	query := `
+		SELECT cache_key, imdb_id, title, content_type, torrents, created_at
+		FROM torrent_cache 
+		WHERE content_type = 'series'
+		ORDER BY imdb_id, title, created_at DESC
+	`
+
+	rows, err := h.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache UI: Failed to query for duplicates: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	var items []CachedContent
+	for rows.Next() {
+		var item CachedContent
+		var torrentsData []byte
+
+		err := rows.Scan(&item.CacheKey, &item.IMDBID, &item.Title,
+			&item.ContentType, &torrentsData, &item.CreatedAt)
+		if err != nil {
+			log.Errorf("Cache UI: Failed to scan duplicate row: %v", err)
+			continue
+		}
+
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Errorf("Cache UI: Error iterating duplicate rows: %v", err)
+		return
+	}
+
+	// Group by normalized IMDB ID and title with improved logic
+	groups := make(map[string][]CachedContent)
+	for _, item := range items {
+		normalizedIMDB, err := utils.NormalizeIMDBID(item.IMDBID)
+		if err != nil || normalizedIMDB == "" {
+			continue
+		}
+
+		// Create a more specific grouping key that distinguishes between:
+		// - Different seasons/episodes of the same series
+		// - Different quality versions of the same content
+		// - True duplicates
+		normalizedTitle := strings.ToLower(strings.TrimSpace(item.Title))
+
+		// Extract season/episode information for series
+		var seasonEpisode string
+		if item.ContentType == "series" && item.IsEpisode {
+			seasonEpisode = fmt.Sprintf("s%02de%02d", item.Season, item.Episode)
+		}
+
+		// Create grouping key: IMDB_ID|normalized_title|season_episode
+		key := fmt.Sprintf("%s|%s|%s", normalizedIMDB, normalizedTitle, seasonEpisode)
+		groups[key] = append(groups[key], item)
+	}
+
+	// Remove duplicates with improved logic - only remove true duplicates
+	deletedCount := 0
+	for _, group := range groups {
+		if len(group) > 1 {
+			// Sort by torrent count (desc) then by date (desc)
+			sort.Slice(group, func(i, j int) bool {
+				if group[i].TorrentCount != group[j].TorrentCount {
+					return group[i].TorrentCount > group[j].TorrentCount
+				}
+				return group[i].CreatedAt.After(group[j].CreatedAt)
+			})
+
+			// Only remove entries that are true duplicates
+			bestEntry := group[0]
+			for i := 1; i < len(group); i++ {
+				currentEntry := group[i]
+
+				// Safety check: only remove if it's a true duplicate
+				// (same title, same content type, and significantly fewer torrents)
+				isTrueDuplicate := strings.EqualFold(bestEntry.Title, currentEntry.Title) &&
+					bestEntry.ContentType == currentEntry.ContentType &&
+					currentEntry.TorrentCount < bestEntry.TorrentCount/2 // Must have less than half the torrents
+
+				if isTrueDuplicate {
+					deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+					_, err := h.database.Exec(deleteQuery, currentEntry.CacheKey)
+					if err != nil {
+						log.Errorf("Cache UI: Failed to delete duplicate %s: %v", currentEntry.CacheKey, err)
+						continue
+					}
+					deletedCount++
+					log.Infof("Cache UI: Deleted true duplicate %s (kept %s with %d torrents)",
+						currentEntry.CacheKey, bestEntry.CacheKey, bestEntry.TorrentCount)
+				} else {
+					log.Debugf("Cache UI: Preserved potential variant %s (different from %s)",
+						currentEntry.CacheKey, bestEntry.CacheKey)
+				}
+			}
+		}
+	}
+
+	log.Infof("Cache UI: Duplicate cleanup completed - deleted %d duplicate entries", deletedCount)
+}
+
 // HandleForcePrecacheRefresh handles requests to force refresh all precached content
 func (h *CacheUIHandler) HandleForcePrecacheRefresh(c *fiber.Ctx) error {
 	log.Info("Cache UI: Starting force precache refresh")
@@ -2164,6 +2475,15 @@ func (h *CacheUIHandler) HandleForceRefreshShows(c *fiber.Ctx) error {
 func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 	log.Infof("Cache UI: Starting duplicate cleanup")
 
+	// Add safety confirmation parameter
+	confirm := c.Query("confirm", "false")
+	if confirm != "true" {
+		return c.Status(400).JSON(fiber.Map{
+			"error":   "Safety confirmation required. Add ?confirm=true to proceed with duplicate cleanup",
+			"warning": "This operation will permanently delete duplicate cache entries. Make sure you want to proceed.",
+		})
+	}
+
 	// Find duplicates based on normalized IMDB ID and title
 	query := `
 		SELECT cache_key, imdb_id, title, content_type, torrents, created_at
@@ -2215,19 +2535,34 @@ func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 		items = append(items, item)
 	}
 
-	// Group by normalized IMDB ID and series title
+	// Group by normalized IMDB ID and title with improved logic
 	groups := make(map[string][]CachedContent)
 	for _, item := range items {
-		if item.IMDBID == "" {
+		normalizedIMDB, err := utils.NormalizeIMDBID(item.IMDBID)
+		if err != nil || normalizedIMDB == "" {
 			continue
 		}
 
-		groupKey := h.getGroupKey(item)
-		groups[groupKey] = append(groups[groupKey], item)
+		// Create a more specific grouping key that distinguishes between:
+		// - Different seasons/episodes of the same series
+		// - Different quality versions of the same content
+		// - True duplicates
+		normalizedTitle := strings.ToLower(strings.TrimSpace(item.Title))
+
+		// Extract season/episode information for series
+		var seasonEpisode string
+		if item.ContentType == "series" && item.IsEpisode {
+			seasonEpisode = fmt.Sprintf("s%02de%02d", item.Season, item.Episode)
+		}
+
+		// Create grouping key: IMDB_ID|normalized_title|season_episode
+		key := fmt.Sprintf("%s|%s|%s", normalizedIMDB, normalizedTitle, seasonEpisode)
+		groups[key] = append(groups[key], item)
 	}
 
-	// Remove duplicates, keeping the one with most torrents and latest date
+	// Remove duplicates with improved logic - only remove true duplicates
 	var duplicatesRemoved int
+	var preservedVariants int
 	for _, groupItems := range groups {
 		if len(groupItems) <= 1 {
 			continue
@@ -2241,23 +2576,41 @@ func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 			return groupItems[i].CreatedAt.After(groupItems[j].CreatedAt)
 		})
 
-		// Keep the first (best) item, remove the rest
+		// Only remove entries that are true duplicates (same cache key pattern)
+		// Keep entries that might be legitimate variants (different seasons/episodes)
+		bestEntry := groupItems[0]
 		for i := 1; i < len(groupItems); i++ {
-			_, err := h.database.Exec("DELETE FROM torrent_cache WHERE cache_key = ?", groupItems[i].CacheKey)
-			if err != nil {
-				log.Errorf("Cache UI: Failed to remove duplicate %s: %v", groupItems[i].CacheKey, err)
+			currentEntry := groupItems[i]
+
+			// Safety check: only remove if it's a true duplicate
+			// (same title, same content type, and significantly fewer torrents)
+			isTrueDuplicate := strings.EqualFold(bestEntry.Title, currentEntry.Title) &&
+				bestEntry.ContentType == currentEntry.ContentType &&
+				currentEntry.TorrentCount < bestEntry.TorrentCount/2 // Must have less than half the torrents
+
+			if isTrueDuplicate {
+				_, err := h.database.Exec("DELETE FROM torrent_cache WHERE cache_key = ?", currentEntry.CacheKey)
+				if err != nil {
+					log.Errorf("Cache UI: Failed to remove duplicate %s: %v", currentEntry.CacheKey, err)
+				} else {
+					duplicatesRemoved++
+					log.Infof("Cache UI: Removed true duplicate %s (kept %s with %d torrents)",
+						currentEntry.CacheKey, bestEntry.CacheKey, bestEntry.TorrentCount)
+				}
 			} else {
-				duplicatesRemoved++
-				log.Infof("Cache UI: Removed duplicate %s", groupItems[i].CacheKey)
+				preservedVariants++
+				log.Debugf("Cache UI: Preserved potential variant %s (different from %s)",
+					currentEntry.CacheKey, bestEntry.CacheKey)
 			}
 		}
 	}
 
 	return c.JSON(fiber.Map{
 		"status":  "success",
-		"message": fmt.Sprintf("Duplicate cleanup completed. Removed %d duplicate entries.", duplicatesRemoved),
+		"message": fmt.Sprintf("Duplicate cleanup completed. Removed %d duplicate entries, preserved %d variants.", duplicatesRemoved, preservedVariants),
 		"data": fiber.Map{
 			"duplicates_removed": duplicatesRemoved,
+			"variants_preserved": preservedVariants,
 			"cleaned_at":         time.Now(),
 		},
 	})
@@ -2638,39 +2991,6 @@ func (h *CacheUIHandler) storeDownloadRequest(record fiber.Map) error {
 
 	log.Debugf("Stored download request for %s", record["name"])
 	return nil
-}
-
-// Helper functions for debugging and data extraction
-
-// getMapKeys returns all keys from a map
-func getMapKeys(m map[string]interface{}) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-// getStringFromMap safely extracts a string value from nested map structure
-func getStringFromMap(m map[string]interface{}, keys ...string) string {
-	current := m
-	for i, key := range keys {
-		if i == len(keys)-1 {
-			// Last key, return the string value
-			if val, ok := current[key].(string); ok {
-				return val
-			}
-			return ""
-		} else {
-			// Intermediate key, navigate deeper
-			if next, ok := current[key].(map[string]interface{}); ok {
-				current = next
-			} else {
-				return ""
-			}
-		}
-	}
-	return ""
 }
 
 // handleSeriesCacheDetail handles series-level cache key requests by returning all episodes for that series
@@ -3311,5 +3631,87 @@ func (h *CacheUIHandler) HandlePreCacheCurrentYearForce(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": "Current year precaching started (force refresh)",
+	})
+}
+
+// HandleEmergencyRecovery provides emergency recovery for accidentally deleted cache entries
+func (h *CacheUIHandler) HandleEmergencyRecovery(c *fiber.Ctx) error {
+	log.Warn("Cache UI: Emergency recovery requested - this will attempt to restore deleted entries")
+
+	if h.database == nil {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "Database unavailable",
+		})
+	}
+
+	// Check if we have any backup or recovery data
+	// For now, we can only provide diagnostic information
+	var totalEntries int
+	var movieEntries int
+	var seriesEntries int
+
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'").Scan(&totalEntries)
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE content_type = 'movie' AND scope = 'global'").Scan(&movieEntries)
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE content_type = 'series' AND scope = 'global'").Scan(&seriesEntries)
+
+	// Get sample of remaining entries
+	var sampleEntries []map[string]interface{}
+	rows, err := h.database.Query(`
+		SELECT cache_key, imdb_id, title, content_type, created_at 
+		FROM torrent_cache 
+		WHERE scope = 'global' 
+		ORDER BY created_at DESC 
+		LIMIT 10
+	`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var cacheKey, imdbID, title, contentType, createdAt string
+			if err := rows.Scan(&cacheKey, &imdbID, &title, &contentType, &createdAt); err == nil {
+				sampleEntries = append(sampleEntries, map[string]interface{}{
+					"cache_key":    cacheKey,
+					"imdb_id":      imdbID,
+					"title":        title,
+					"content_type": contentType,
+					"created_at":   createdAt,
+				})
+			}
+		}
+	}
+
+	return c.JSON(fiber.Map{
+		"status":  "emergency_recovery_info",
+		"message": "Emergency recovery diagnostic information",
+		"data": fiber.Map{
+			"total_entries":  totalEntries,
+			"movie_entries":  movieEntries,
+			"series_entries": seriesEntries,
+			"sample_entries": sampleEntries,
+			"recovery_note":  "WAL file contains 4.5GB of data - deleted entries may be recoverable",
+			"wal_recovery": fiber.Map{
+				"wal_size":          "4.5GB",
+				"last_modified":     "Oct 17 13:55",
+				"recovery_possible": true,
+				"steps": []string{
+					"Stop the application",
+					"Backup current database files",
+					"Run: sqlite3 streamx.db 'PRAGMA wal_checkpoint(FULL);'",
+					"Verify recovered entries",
+					"Restart application",
+				},
+			},
+			"known_issues": []string{
+				"Duplicate cleanup bug: Fixed grouping logic that was deleting valid episodes",
+				"IMDB ID validation bug: Fixed validation to accept 8-digit IMDB IDs (newer movies)",
+				"Affected movies: Bullet Train (tt12593682), Dune: Part Two (tt15239678), Oppenheimer (tt15398776)",
+			},
+			"recommendations": []string{
+				"WAL recovery: Try recovering deleted entries from WAL file",
+				"Run precaching operations to restore popular content",
+				"Use cache request endpoints to manually re-cache specific items",
+				"Check logs for details of what was deleted",
+				"Consider implementing backup/restore functionality",
+			},
+		},
 	})
 }

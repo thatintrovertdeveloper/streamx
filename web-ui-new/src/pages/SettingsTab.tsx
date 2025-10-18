@@ -13,7 +13,7 @@ export default function SettingsTab() {
       return (res.data && res.data.data) ? res.data.data : (res.data || {})
     },
     staleTime: 0,
-    cacheTime: 0,
+    gcTime: 0,
   })
 
   const [form, setForm] = React.useState<any>({})
@@ -252,7 +252,7 @@ export default function SettingsTab() {
         setLastSaved(newFlat)
         setToast('Saved and applied')
         qc.invalidateQueries()
-        qc.refetchQueries({ active: true })
+        qc.refetchQueries()
       } else {
         setToast('Saved')
       }
@@ -282,7 +282,7 @@ export default function SettingsTab() {
       if (!host) errs.push('HOST_IP is required when SSL is enabled')
       else {
         const parts = host.split('.')
-        if (parts.length !== 4 || parts.some(p => isNaN(Number(p)) || Number(p) < 0 || Number(p) > 255)) {
+        if (parts.length !== 4 || parts.some((p: string) => isNaN(Number(p)) || Number(p) < 0 || Number(p) > 255)) {
           errs.push('HOST_IP must be a valid IPv4 address')
         }
       }
@@ -338,13 +338,13 @@ export default function SettingsTab() {
     return window.location.host
   }, [form.SSL_ENABLED, form.HOST_IP])
 
-  const manifestURL = React.useMemo(() => {
-    const ud = buildUserData()
-    const encoded = encodeURIComponent(JSON.stringify(ud))
-    return `https://${sslDomain}/${encoded}/manifest.json`
-  }, [form, sslDomain])
+  // const manifestURL = React.useMemo(() => {
+  //   const ud = buildUserData()
+  //   const encoded = encodeURIComponent(JSON.stringify(ud))
+  //   return `https://${sslDomain}/${encoded}/manifest.json`
+  // }, [form, sslDomain])
 
-  const baseManifestURL = React.useMemo(() => `https://${sslDomain}/manifest.json`, [sslDomain])
+  // const baseManifestURL = React.useMemo(() => `https://${sslDomain}/manifest.json`, [sslDomain])
   const stremioLink = React.useMemo(() => `stremio://${sslDomain}/${encodeURIComponent(JSON.stringify(buildUserData()))}/manifest.json`, [form, sslDomain])
   const httpsOrigin = React.useMemo(() => `https://${sslDomain}`, [sslDomain])
 
@@ -381,111 +381,111 @@ export default function SettingsTab() {
               <div className="settings-grid">
             <SettingsSection title="Prowlarr">
               <SettingsRow label="URL">
-                <Input value={form.pUrl||''} onChange={e=>set('pUrl', e.target.value)} placeholder="http://prowlarr:9696"/>
+                <Input value={form.pUrl||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pUrl', e.target.value)} placeholder="http://prowlarr:9696"/>
               </SettingsRow>
               <SettingsRow label="API Key">
-                <Input value={form.pKey||''} onChange={e=>set('pKey', e.target.value)} />
+                <Input value={form.pKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pKey', e.target.value)} />
               </SettingsRow>
               <SettingsRow label="Tags (comma)">
-                <Input value={form.pTags||''} onChange={e=>set('pTags', e.target.value)} />
+                <Input value={form.pTags||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pTags', e.target.value)} />
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="Filtering">
               <SettingsRow label="Min Resolution">
-                <Input value={form.minRes||''} onChange={e=>set('minRes', e.target.value)} placeholder="720"/>
+                <Input value={form.minRes||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minRes', e.target.value)} placeholder="720"/>
               </SettingsRow>
               <SettingsRow label="Max Resolution">
-                <Input value={form.maxRes||''} onChange={e=>set('maxRes', e.target.value)} placeholder="2160"/>
+                <Input value={form.maxRes||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('maxRes', e.target.value)} placeholder="2160"/>
               </SettingsRow>
               <SettingsRow label="Min Size (GB)">
-                <Input value={form.minSize||''} onChange={e=>set('minSize', e.target.value)} placeholder="0.5"/>
+                <Input value={form.minSize||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minSize', e.target.value)} placeholder="0.5"/>
               </SettingsRow>
               <SettingsRow label="Max Size (GB)">
-                <Input value={form.maxSize||''} onChange={e=>set('maxSize', e.target.value)} placeholder="25"/>
+                <Input value={form.maxSize||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('maxSize', e.target.value)} placeholder="25"/>
               </SettingsRow>
               <SettingsRow label="Min Seeders (global)">
                 <div>
-                  <Input value={form.minSeeders||''} onChange={e=>set('minSeeders', e.target.value)} placeholder="10"/>
+                  <Input value={form.minSeeders||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minSeeders', e.target.value)} placeholder="10"/>
                   <div className="field-help">
                     Global-only: applies to pruning and request-time filtering. Per-entry overrides are ignored.
                   </div>
                 </div>
               </SettingsRow>
               <SettingsRow label="Exclude Qualities (comma)">
-                <Input value={form.excludedQualities||''} onChange={e=>set('excludedQualities', e.target.value)} placeholder="cam,camrip,..."/>
+                <Input value={form.excludedQualities||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('excludedQualities', e.target.value)} placeholder="cam,camrip,..."/>
               </SettingsRow>
               <SettingsRow label="Search Timeout (s)">
-                <Input value={form.searchTimeout||''} onChange={e=>set('searchTimeout', e.target.value)} placeholder="60"/>
+                <Input value={form.searchTimeout||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('searchTimeout', e.target.value)} placeholder="60"/>
               </SettingsRow>
               <SettingsRow label="Prune Top N">
-                <Input value={form.pruneTopN||'5'} onChange={e=>set('pruneTopN', e.target.value)} placeholder="5"/>
+                <Input value={form.pruneTopN||'5'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pruneTopN', e.target.value)} placeholder="5"/>
               </SettingsRow>
               <SettingsRow label="Min Score">
-                <Input value={form.minScore||'30'} onChange={e=>set('minScore', e.target.value)} placeholder="30"/>
+                <Input value={form.minScore||'30'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minScore', e.target.value)} placeholder="30"/>
               </SettingsRow>
               <SettingsRow label="Forced discovery seasons">
-                <Input value={form.forcedDiscoverySeasons||'3'} onChange={e=>set('forcedDiscoverySeasons', e.target.value)} placeholder="3"/>
+                <Input value={form.forcedDiscoverySeasons||'3'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('forcedDiscoverySeasons', e.target.value)} placeholder="3"/>
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="SSL">
               <SettingsRow label="Enable SSL">
-                <input type="checkbox" checked={!!form.SSL_ENABLED} onChange={e=>set('SSL_ENABLED', e.currentTarget.checked)} />
+                <input type="checkbox" checked={!!form.SSL_ENABLED} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('SSL_ENABLED', e.currentTarget.checked)} />
               </SettingsRow>
               <SettingsRow label="Host IP">
-                <Input value={form.HOST_IP||''} onChange={e=>set('HOST_IP', e.target.value)} placeholder="192.168.x.x"/>
+                <Input value={form.HOST_IP||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('HOST_IP', e.target.value)} placeholder="192.168.x.x"/>
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="Downloads / Seeding">
               <SettingsRow label="Enable Downloads">
-                <input type="checkbox" checked={!!form.ENABLE_DOWNLOADS} onChange={e=>set('ENABLE_DOWNLOADS', e.currentTarget.checked)} />
+                <input type="checkbox" checked={!!form.ENABLE_DOWNLOADS} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('ENABLE_DOWNLOADS', e.currentTarget.checked)} />
               </SettingsRow>
               <SettingsRow label="Seed Ratio Limit">
-                <Input value={form.SEED_RATIO_LIMIT||''} onChange={e=>set('SEED_RATIO_LIMIT', e.target.value)} placeholder="2.0"/>
+                <Input value={form.SEED_RATIO_LIMIT||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('SEED_RATIO_LIMIT', e.target.value)} placeholder="2.0"/>
               </SettingsRow>
               <SettingsRow label="Idle Limit (minutes)">
-                <Input value={form.SEED_IDLE_LIMIT_MINUTES||''} onChange={e=>set('SEED_IDLE_LIMIT_MINUTES', e.target.value)} placeholder="30"/>
+                <Input value={form.SEED_IDLE_LIMIT_MINUTES||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('SEED_IDLE_LIMIT_MINUTES', e.target.value)} placeholder="30"/>
               </SettingsRow>
               <SettingsRow label="Auto-delete Completed">
-                <input type="checkbox" checked={!!form.AUTO_DELETE_COMPLETED} onChange={e=>set('AUTO_DELETE_COMPLETED', e.currentTarget.checked)} />
+                <input type="checkbox" checked={!!form.AUTO_DELETE_COMPLETED} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('AUTO_DELETE_COMPLETED', e.currentTarget.checked)} />
               </SettingsRow>
               <SettingsRow label="Cleanup Interval (minutes)">
-                <Input value={form.CLEANUP_INTERVAL_MINUTES||''} onChange={e=>set('CLEANUP_INTERVAL_MINUTES', e.target.value)} placeholder="10"/>
+                <Input value={form.CLEANUP_INTERVAL_MINUTES||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('CLEANUP_INTERVAL_MINUTES', e.target.value)} placeholder="10"/>
               </SettingsRow>
               <SettingsRow label="Download Tags (comma)">
-                <Input value={form.DOWNLOAD_TAGS||''} onChange={e=>set('DOWNLOAD_TAGS', e.target.value)} placeholder="private,internal"/>
+                <Input value={form.DOWNLOAD_TAGS||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('DOWNLOAD_TAGS', e.target.value)} placeholder="private,internal"/>
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="Transmission">
               <SettingsRow label="URL">
-                <Input value={form.TRANSMISSION_URL||''} onChange={e=>set('TRANSMISSION_URL', e.target.value)} placeholder="http://transmission:9091/transmission/rpc"/>
+                <Input value={form.TRANSMISSION_URL||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('TRANSMISSION_URL', e.target.value)} placeholder="http://transmission:9091/transmission/rpc"/>
               </SettingsRow>
               <SettingsRow label="User">
-                <Input value={form.TRANSMISSION_USER||''} onChange={e=>set('TRANSMISSION_USER', e.target.value)} />
+                <Input value={form.TRANSMISSION_USER||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('TRANSMISSION_USER', e.target.value)} />
               </SettingsRow>
               <SettingsRow label="Pass">
-                <Input value={form.TRANSMISSION_PASS||''} onChange={e=>set('TRANSMISSION_PASS', e.target.value)} />
+                <Input value={form.TRANSMISSION_PASS||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('TRANSMISSION_PASS', e.target.value)} />
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="Trakt">
               <SettingsRow label="API Key">
-                <Input value={form.traktApiKey||''} onChange={e=>set('traktApiKey', e.target.value)} />
+                <Input value={form.traktApiKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('traktApiKey', e.target.value)} />
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="TMDB">
               <SettingsRow label="API Key">
-                <Input value={form.tmdbApiKey||''} onChange={e=>set('tmdbApiKey', e.target.value)} placeholder="Your TMDB API key for movie/show images" />
+                <Input value={form.tmdbApiKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('tmdbApiKey', e.target.value)} placeholder="Your TMDB API key for movie/show images" />
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="Logging">
               <SettingsRow label="Log Level">
-                <select value={form.logLevel||''} onChange={e=>set('logLevel', e.target.value)} className="select-input">
+                <select value={form.logLevel||''} onChange={(e: React.ChangeEvent<HTMLSelectElement>)=>set('logLevel', e.target.value)} className="select-input">
                   <option value="">Default (info)</option>
                   <option value="debug">Debug</option>
                   <option value="info">Info</option>
@@ -500,10 +500,10 @@ export default function SettingsTab() {
           <div className="settings-actions">
             <button
               onClick={handleSaveClick}
-              disabled={save.isLoading}
+              disabled={save.isPending}
               className="btn btn-primary"
             >
-              {save.isLoading ? 'Saving...' : 'Save Configuration'}
+              {save.isPending ? 'Saving...' : 'Save Configuration'}
             </button>
             <button
               onClick={refreshConfig}
@@ -605,7 +605,15 @@ function DocsPage() {
         { method: "GET", path: "/api/cache/content/:cacheKey", description: "Get specific cached item details" },
         { method: "DELETE", path: "/api/cache/content/:cacheKey", description: "Delete cached content" },
         { method: "DELETE", path: "/api/cache/clear", description: "Clear all cache" },
-        { method: "POST", path: "/cache-refresh", description: "Refresh cache", params: "?type=trakt" }
+        { method: "POST", path: "/cache-refresh", description: "Refresh cache", params: "?type=trakt" },
+        { method: "POST", path: "/api/cache/cleanup-duplicates", description: "Cleanup duplicate cache entries" },
+        { method: "POST", path: "/api/cache/cleanup-ambiguous-series", description: "Cleanup ambiguous series entries" },
+        { method: "POST", path: "/api/cache/fix-corrupted-imdb-ids", description: "Fix corrupted IMDB IDs (with colons)" },
+        { method: "POST", path: "/api/cache/fix-malformed-imdb-ids", description: "Fix malformed IMDB IDs (wrong format)" },
+        { method: "POST", path: "/api/cache/fix-all-issues", description: "Fix all cache issues (comprehensive cleanup)" },
+        { method: "POST", path: "/api/cache/force-precache-refresh", description: "Force refresh all precached content" },
+        { method: "POST", path: "/api/cache/force-refresh-movies", description: "Force refresh movies only" },
+        { method: "POST", path: "/api/cache/force-refresh-shows", description: "Force refresh shows only" }
       ]
     },
     {
@@ -613,6 +621,7 @@ function DocsPage() {
       endpoints: [
         { method: "GET", path: "/api/v1/config/yaml", description: "Get YAML configuration" },
         { method: "POST", path: "/api/v1/config/yaml", description: "Save YAML configuration" },
+        { method: "GET", path: "/api/v1/config/validate", description: "Validate configuration file" },
         { method: "POST", path: "/config/reload", description: "Reload configuration" },
         { method: "GET", path: "/debug/config", description: "Debug configuration" }
       ]
@@ -678,50 +687,6 @@ function DocsPage() {
         ))}
       </div>
       
-      <div className="docs-footer">
-        <h4>Cache Management</h4>
-        <div className="cache-actions">
-          <button 
-            className="btn btn-primary"
-            onClick={async () => {
-              try {
-                await api.post('/cache-refresh?type=trakt')
-                alert('Trakt cache refreshed successfully!')
-              } catch (error) {
-                alert('Failed to refresh Trakt cache')
-              }
-            }}
-          >
-            Refresh Trakt Cache
-          </button>
-          <button 
-            className="btn btn-secondary"
-            onClick={async () => {
-              try {
-                await api.delete('/api/tmdb/images/cache')
-                alert('TMDB images cache cleared successfully!')
-              } catch (error) {
-                alert('Failed to clear TMDB images cache')
-              }
-            }}
-          >
-            Clear TMDB Images Cache
-          </button>
-          <button 
-            className="btn btn-secondary"
-            onClick={async () => {
-              try {
-                await api.post('/cache-refresh?type=all')
-                alert('All caches refreshed successfully!')
-              } catch (error) {
-                alert('Failed to refresh caches')
-              }
-            }}
-          >
-            Refresh All Caches
-          </button>
-        </div>
-      </div>
     </div>
   )
 }

@@ -9,7 +9,7 @@ export default function TraktSearchTab() {
   const { showNotification } = useNotifications()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const [mode, setMode] = useState<'search' | 'trending' | 'popular' | 'anticipated'>('search')
+  const [mode, setMode] = useState<'search' | 'discovery' | 'trending' | 'popular' | 'anticipated'>('search')
   const [query, setQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [contentType, setContentType] = useState<'movie' | 'series'>('movie')
@@ -19,8 +19,8 @@ export default function TraktSearchTab() {
   // Restore mode from URL parameters when returning from details page
   useEffect(() => {
     const urlMode = searchParams.get('mode')
-    if (urlMode && ['search', 'trending', 'popular', 'anticipated'].includes(urlMode)) {
-      setMode(urlMode as 'search' | 'trending' | 'popular' | 'anticipated')
+    if (urlMode && ['search', 'discovery', 'trending', 'popular', 'anticipated'].includes(urlMode)) {
+      setMode(urlMode as 'search' | 'discovery' | 'trending' | 'popular' | 'anticipated')
       // Clean up the URL by removing the mode parameter
       if (urlMode !== 'search') {
         const newSearchParams = new URLSearchParams(searchParams)
@@ -37,6 +37,17 @@ export default function TraktSearchTab() {
   const [genres, setGenres] = useState('')
   const [languages, setLanguages] = useState('')
   const [ratings, setRatings] = useState('')
+  
+  // Auto-search for discovery mode when filters change
+  useEffect(() => {
+    if (mode === 'discovery' && !submittedQuery) {
+      const hasFilters = years.trim() || genres.trim() || languages.trim() || ratings.trim()
+      if (hasFilters) {
+        setSubmittedQuery('') // Trigger search with empty query but filters
+        setPage(1)
+      }
+    }
+  }, [mode, years, genres, languages, ratings, submittedQuery])
   
   // Modal state for cached content
   const [cachedContentModal, setCachedContentModal] = useState<{
@@ -69,10 +80,10 @@ export default function TraktSearchTab() {
   }
 
   const searchQuery = useQuery({
-    queryKey: mode === 'search' 
+    queryKey: (mode === 'search' || mode === 'discovery')
       ? ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings]
       : ['trakt-search-tab', mode, submittedQuery, contentType, page],
-    enabled: mode !== 'search' || submittedQuery.length > 0,
+    enabled: mode === 'discovery' || mode !== 'search' || submittedQuery.length > 0,
     queryFn: async () => {
       try {
         const searchParams: any = {
@@ -80,11 +91,11 @@ export default function TraktSearchTab() {
           query: submittedQuery,
           type: contentType,
           page,
-          limit: 50,
+          limit: 100,
         }
         
-        // Add filter parameters only for search mode (Trakt API doesn't support filters for trending/popular/anticipated)
-        if (mode === 'search') {
+        // Add filter parameters for search and discovery modes (Trakt API doesn't support filters for trending/popular/anticipated)
+        if (mode === 'search' || mode === 'discovery') {
           if (years.trim()) searchParams.years = years.trim()
           if (genres.trim()) searchParams.genres = genres.trim()
           if (languages.trim()) searchParams.languages = languages.trim()
@@ -118,11 +129,7 @@ export default function TraktSearchTab() {
             const poster = item.poster
             const fanart = item.fanart
             
-            // Debug logging for cache status
-            if (item.has_cache) {
-              console.log(`✅ CACHED: ${item.title} (${item.ids?.imdb || item.imdb_id})`)
-              console.log(`Cache stats:`, (item as any).cache_stats)
-            }
+            // Cache status is available in item.has_cache and item.cache_stats
             
             return {
               title: item.title,
@@ -191,7 +198,7 @@ export default function TraktSearchTab() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (mode !== 'search') {
+    if (mode !== 'search' && mode !== 'discovery') {
       setSubmittedQuery('')
       setPage(1)
       searchQuery.refetch()
@@ -199,10 +206,19 @@ export default function TraktSearchTab() {
     }
 
     const trimmed = query.trim()
-    if (!trimmed) {
+    
+    // For discovery mode, allow empty query if filters are provided
+    if (mode === 'discovery') {
+      const hasFilters = years.trim() || genres.trim() || languages.trim() || ratings.trim()
+      if (!trimmed && !hasFilters) {
+        showNotification('error', 'Enter a search term or apply filters for discovery')
+        return
+      }
+    } else if (mode === 'search' && !trimmed) {
       showNotification('error', 'Enter a search term first')
       return
     }
+    
     setSubmittedQuery(trimmed)
     setPage(1)
   }
@@ -517,6 +533,12 @@ export default function TraktSearchTab() {
             🔍 Search
           </button>
           <button
+            className={`mode-btn ${mode === 'discovery' ? 'active' : ''}`}
+            onClick={() => setMode('discovery')}
+          >
+            🎭 Discovery
+          </button>
+          <button
             className={`mode-btn ${mode === 'trending' ? 'active' : ''}`}
             onClick={() => setMode('trending')}
           >
@@ -539,10 +561,16 @@ export default function TraktSearchTab() {
         <form onSubmit={handleSearchSubmit} className="search-form">
           <input
             type="text"
-            placeholder={mode === 'search' ? 'Search Trakt titles...' : 'Optional filter...'}
+            placeholder={
+              mode === 'search' 
+                ? 'Search Trakt titles...' 
+                : mode === 'discovery'
+                ? 'Optional search term or use filters below...'
+                : 'Optional filter...'
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            disabled={mode !== 'search'}
+            disabled={mode !== 'search' && mode !== 'discovery'}
             className="search-input"
           />
           <select
@@ -593,9 +621,18 @@ export default function TraktSearchTab() {
         {/* Advanced Filters */}
         {showFilters && (
           <div className="advanced-filters">
-            {mode !== 'search' && (
+            {mode !== 'search' && mode !== 'discovery' && (
               <div className="filter-notice">
-                <p>⚠️ Filters are only available in Search mode. Trending, Popular, and Anticipated lists cannot be filtered.</p>
+                <p>⚠️ Filters are only available in Search and Discovery modes. Trending, Popular, and Anticipated lists cannot be filtered.</p>
+              </div>
+            )}
+            {mode === 'discovery' && (
+              <div className="discovery-notice">
+                <p>🎭 Discovery mode: Use filters to find content by genre, year, language, or rating. Search term is optional.</p>
+                <div className="discovery-examples">
+                  <p><strong>Popular genres:</strong> action, drama, comedy, thriller, sci-fi, horror, romance, adventure, fantasy, mystery</p>
+                  <p><strong>Examples:</strong> Try "sci-fi" for science fiction, "2020-2023" for recent releases, or "en" for English content</p>
+                </div>
               </div>
             )}
             <div className="filter-row">
@@ -606,7 +643,7 @@ export default function TraktSearchTab() {
                 value={years}
                 onChange={(e) => setYears(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
+                disabled={mode !== 'search' && mode !== 'discovery'}
               />
             </div>
             <div className="filter-row">
@@ -617,7 +654,7 @@ export default function TraktSearchTab() {
                 value={genres}
                 onChange={(e) => setGenres(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
+                disabled={mode !== 'search' && mode !== 'discovery'}
               />
             </div>
             <div className="filter-row">
@@ -628,7 +665,7 @@ export default function TraktSearchTab() {
                 value={languages}
                 onChange={(e) => setLanguages(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
+                disabled={mode !== 'search' && mode !== 'discovery'}
               />
             </div>
             <div className="filter-row">
@@ -639,7 +676,7 @@ export default function TraktSearchTab() {
                 value={ratings}
                 onChange={(e) => setRatings(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
+                disabled={mode !== 'search' && mode !== 'discovery'}
               />
             </div>
           </div>
@@ -682,9 +719,14 @@ export default function TraktSearchTab() {
         </div>
       )}
 
-      {results.length === 0 && !searchQuery.isLoading && submittedQuery && (
+      {results.length === 0 && !searchQuery.isLoading && (submittedQuery || mode === 'discovery') && (
         <div className="empty-state">
-          <p>No results found for "{submittedQuery}"</p>
+          <p>
+            {mode === 'discovery' 
+              ? 'No results found with the current filters. Try adjusting your filter criteria.'
+              : `No results found for "${submittedQuery}"`
+            }
+          </p>
         </div>
       )}
 

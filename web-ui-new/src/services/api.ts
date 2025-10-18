@@ -15,9 +15,7 @@ class ApiClient {
   })
 
   async get<T = any>(url: string, params?: Record<string, any>, config?: any): Promise<{ data: T }> {
-    console.log('API GET request:', { url, params: JSON.stringify(params, null, 2), config })
     const res: AxiosResponse<T> = await this.instance.get(url, { params, ...(config || {}) })
-    console.log('API GET response:', { status: res.status, dataLength: Array.isArray(res.data) ? res.data.length : 'not array', headers: res.headers })
     return { data: res.data }
   }
 
@@ -48,12 +46,22 @@ class ApiClient {
       params = {}
       const scope = opts.scope || 'search'
       
-      if (scope === 'search') {
-        // Text search
+      if (scope === 'search' || scope === 'discovery') {
+        // Text search or discovery mode
+        params.scope = scope // Add scope parameter
         if (opts.query && opts.query.trim()) {
           params.q = opts.query.trim()
         }
-        if (opts.type && opts.type !== 'all') params.type = opts.type
+        // Apply type mapping for search/discovery modes too
+        if (opts.type && opts.type !== 'all') {
+          if (opts.type === 'series') {
+            params.type = 'shows'
+          } else if (opts.type === 'movie') {
+            params.type = 'movies'
+          } else {
+            params.type = opts.type
+          }
+        }
         if (opts.page) params.page = opts.page
         if (opts.limit) params.limit = opts.limit
         if (opts.mode) params.mode = opts.mode

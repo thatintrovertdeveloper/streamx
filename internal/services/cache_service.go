@@ -115,12 +115,30 @@ func (cs *CacheService) SetDefaultPruneTopN(n int) {
 	cs.defaultPruneTopN = n
 }
 
+// SetUserPruneTopN sets the user's PruneTopN setting for consistent behavior
+func (cs *CacheService) SetUserPruneTopN(pruneTopN int) {
+	if pruneTopN <= 0 {
+		pruneTopN = 5 // Default fallback
+	}
+	cs.defaultPruneTopN = pruneTopN
+	log.Debugf("Cache Service: Set user PruneTopN to %d", pruneTopN)
+}
+
 // SetDefaultMinSeeders sets a global default minimum seeders requirement used during pruning
 func (cs *CacheService) SetDefaultMinSeeders(n int) {
 	if n < 0 {
 		n = 0
 	}
 	cs.defaultMinSeeders = n
+}
+
+// SetUserCacheMinSeeders sets the user's CacheMinSeeders setting for consistent behavior
+func (cs *CacheService) SetUserCacheMinSeeders(cacheMinSeeders int) {
+	if cacheMinSeeders < 0 {
+		cacheMinSeeders = 1 // Default fallback
+	}
+	cs.defaultMinSeeders = cacheMinSeeders
+	log.Debugf("Cache Service: Set user CacheMinSeeders to %d", cacheMinSeeders)
 }
 
 // GetDefaultMinSeeders returns the configured global default minimum seeders
@@ -156,9 +174,11 @@ func (cs *CacheService) SetPruneConfig(cacheKey string, topN int) error {
 }
 
 // getPruneConfigForCacheKey returns per-entry pruneTopN, minScore and minSeeders.
-// minScore returns -1 if unset. minSeeders returns -1 if unset.
+// minScore returns user's MinScore setting if unset. minSeeders returns -1 if unset.
 func (cs *CacheService) getPruneConfigForCacheKey(cacheKey string) (int, float64, int) {
-	defaultMin := -1.0
+	// Use user's MinScore setting as default instead of -1
+	defaultUserConfig := config.DefaultUserConfig()
+	defaultMin := defaultUserConfig.MinScore
 	if cs.database == nil {
 		return cs.defaultPruneTopNOrDefault(), defaultMin, -1
 	}

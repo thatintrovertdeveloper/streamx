@@ -16,15 +16,17 @@ import (
 
 // CacheOptimizationService handles cache optimization and cleanup
 type CacheOptimizationService struct {
-	database   *database.Database
-	userConfig *config.UserConfig
+	database         *database.Database
+	userConfig       *config.UserConfig
+	filteringService *FilteringService
 }
 
 // NewCacheOptimizationService creates a new cache optimization service
 func NewCacheOptimizationService(db *database.Database) *CacheOptimizationService {
 	return &CacheOptimizationService{
-		database:   db,
-		userConfig: config.DefaultUserConfig(),
+		database:         db,
+		userConfig:       config.DefaultUserConfig(),
+		filteringService: NewFilteringService(),
 	}
 }
 
@@ -207,8 +209,41 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 		return beforeCount, beforeCount, nil
 	}
 
-	// Use unified user config for optimization settings
+	// Apply user-defined filtering first (same as on-demand searches and pre-caching)
+	defaultUserConfig := config.DefaultUserConfig()
+	defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
+	excludeFilter := cos.filteringService.CreateExcludeFilter(defaultUserData)
+
+	filteredEntries := make([]appmodel.CachedStreamRecord, 0, len(entries))
+	for _, e := range entries {
+		// Adapt to FilterRecord interface
+		adapter := &cacheRecordAdapter{&e}
+		if !excludeFilter(adapter) {
+			// Also drop explicit zero-seeder torrents
+			if e.Torrent != nil && int(e.Torrent.Seeders) > 0 {
+				filteredEntries = append(filteredEntries, e)
+			}
+		}
+	}
+
+	// If no entries pass filtering, delete the cache entry
+	if len(filteredEntries) == 0 {
+		if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
+			log.Errorf("Cache Optimization: failed to delete empty cache row %s: %v", entry.CacheKey, err)
+		} else {
+			log.Infof("Cache Optimization: deleted empty cache row %s (all records excluded by user filtering)", entry.CacheKey)
+		}
+		return beforeCount, 0, nil
+	}
+
+	entries = filteredEntries
+	log.Debugf("Cache Optimization: User filtering reduced %d → %d entries for %s", beforeCount, len(entries), entry.CacheKey)
+
+	// Use user's PruneTopN setting (default 5) for consistent behavior
 	entryTopN := cos.userConfig.PruneTopN
+	if entryTopN <= 0 {
+		entryTopN = 5 // Fallback to default
+	}
 	entryMinScore := cos.userConfig.MinScore
 	entryMinSeeders := cos.userConfig.CacheMinSeeders
 
@@ -427,6 +462,104 @@ func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
 	if fixedCount > 0 {
 		log.Infof("Cache Optimization: Fixed %d corrupted IMDB IDs", fixedCount)
 	}
+}
+
+// FixMalformedIMDBIDs finds and fixes malformed IMDB IDs in cache entries
+func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
+	log.Infof("Cache optimization: Starting malformed IMDB ID cleanup")
+
+	stats := map[string]int{
+		"scanned_entries": 0,
+		"malformed_found": 0,
+		"fixed_entries":   0,
+		"deleted_entries": 0,
+		"failed_fixes":    0,
+	}
+
+	if cos.database == nil {
+		log.Errorf("Cache optimization: Database unavailable")
+		return stats
+	}
+
+	// Find all cache entries with malformed IMDB IDs
+	query := `
+		SELECT cache_key, imdb_id, title, content_type
+		FROM torrent_cache 
+		WHERE scope = 'global'
+		ORDER BY created_at DESC
+	`
+
+	rows, err := cos.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache optimization: Failed to query cache entries: %v", err)
+		return stats
+	}
+	defer rows.Close()
+
+	fs := NewFilteringService()
+
+	for rows.Next() {
+		stats["scanned_entries"]++
+
+		var cacheKey, imdbID, title, contentType string
+		if err := rows.Scan(&cacheKey, &imdbID, &title, &contentType); err != nil {
+			log.Errorf("Cache optimization: Failed to scan entry: %v", err)
+			continue
+		}
+
+		// Check if this entry has a malformed IMDB ID
+		if fs.IsMalformedIMDBEntry(cacheKey) {
+			stats["malformed_found"]++
+
+			// Extract the IMDB ID from the cache key (this handles series keys correctly)
+			extractedIMDBID := fs.ExtractIMDBIDFromCacheKey(cacheKey)
+			if extractedIMDBID == "" {
+				log.Errorf("Cache optimization: Cannot extract IMDB ID from cache key %s", cacheKey)
+				stats["failed_fixes"]++
+				continue
+			}
+
+			// Check if the IMDB ID contains letters or other invalid characters
+			if fs.IsUnfixableIMDBID(extractedIMDBID) {
+				// Delete the entire cache entry as it's unfixable
+				deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+				_, err := cos.database.Exec(deleteQuery, cacheKey)
+				if err != nil {
+					log.Errorf("Cache optimization: Failed to delete unfixable cache entry %s: %v", cacheKey, err)
+					stats["failed_fixes"]++
+					continue
+				}
+
+				log.Infof("Cache optimization: Deleted unfixable cache entry %s (malformed IMDB ID: %s)", title, extractedIMDBID)
+				stats["deleted_entries"]++
+			} else {
+				// Attempt to fix the malformed IMDB ID (only for fixable cases)
+				fixedIMDBID, err := fs.FixMalformedIMDBID(extractedIMDBID)
+				if err != nil {
+					log.Errorf("Cache optimization: Cannot fix malformed IMDB ID %s for %s: %v", extractedIMDBID, title, err)
+					stats["failed_fixes"]++
+					continue
+				}
+
+				// Update the database with the fixed IMDB ID
+				updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
+				_, err = cos.database.Exec(updateQuery, fixedIMDBID, cacheKey)
+				if err != nil {
+					log.Errorf("Cache optimization: Failed to update IMDB ID for %s: %v", cacheKey, err)
+					stats["failed_fixes"]++
+					continue
+				}
+
+				log.Infof("Cache optimization: Fixed malformed IMDB ID for %s: %s -> %s", title, extractedIMDBID, fixedIMDBID)
+				stats["fixed_entries"]++
+			}
+		}
+	}
+
+	log.Infof("Cache optimization: Malformed IMDB ID cleanup completed - scanned: %d, found: %d, fixed: %d, deleted: %d, failed: %d",
+		stats["scanned_entries"], stats["malformed_found"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"])
+
+	return stats
 }
 
 // CleanupAmbiguousSeriesEntries removes series-level entries (series:imdbID) when episode-specific entries exist

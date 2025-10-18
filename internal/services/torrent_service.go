@@ -55,6 +55,8 @@ type TorrentService struct {
 	// Auto-delete configuration
 	autoDeleteEnabled bool
 	cleanupInterval   time.Duration
+	// Configuration from YAML
+	config map[string]interface{}
 }
 
 // NewTorrentService creates a new torrent service
@@ -67,7 +69,13 @@ func NewTorrentService(database *database.Database, metadataService *MetadataSer
 		prowlarrClient:      prowlarrClient,
 		autoDeleteEnabled:   false,
 		cleanupInterval:     30 * time.Minute,
+		config:              make(map[string]interface{}),
 	}
+}
+
+// SetConfig sets the YAML configuration for the torrent service
+func (ts *TorrentService) SetConfig(config map[string]interface{}) {
+	ts.config = config
 }
 
 // filteringSvc is a package-level filtering service used by TorrentService; initialized lazily
@@ -329,11 +337,13 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 	var err error
 
 	// Build improved search query with IMDB ID and year for better precision
-	searchQuery := ts.buildImprovedSearchQuery(r.MetaInfo.Name, r.ID, r.MetaInfo.FromYear)
+	searchQuery := ts.buildImprovedSearchQuery(r.MetaInfo.Name, r.MetaInfo.FromYear)
 
 	if r.ContentType == "movie" {
+		// Use single query across all indexers for movies
 		torrents, err = r.Prowlarr.SearchMoviesByTags(searchQuery, requestedTags)
 	} else {
+		// Use single query across all indexers for series
 		torrents, err = r.Prowlarr.SearchSeriesByTags(searchQuery, requestedTags)
 	}
 
@@ -969,20 +979,6 @@ func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, err
 	return []*StreamRecord{r}, nil
 }
 
-// CreateExcludeTorrentsFilter creates a filter function for excluding torrents.
-// Deprecated: use FilteringService.CreateExcludeFilter directly. This adapter
-// remains for backwards compatibility with callers that expect the old
-// signature.
-func (ts *TorrentService) CreateExcludeTorrentsFilter(userData interface{}) func(r *StreamRecord) bool {
-	// Delegate to the centralized FilteringService for consistency
-	fs := getFilteringService()
-	return func(r *StreamRecord) bool {
-		// Adapt StreamRecord to FilterRecord interface
-		adapter := &streamRecordFilterAdapter{r}
-		return fs.CreateExcludeFilter(userData)(adapter)
-	}
-}
-
 // Adapter to implement FilterRecord for StreamRecord
 type streamRecordFilterAdapter struct {
 	r *StreamRecord
@@ -1194,11 +1190,20 @@ func (ts *TorrentService) getIndexerTagLabels(record *StreamRecord) []string {
 
 // StartTorrentCleanup starts a background service to clean up completed torrents
 func (ts *TorrentService) StartTorrentCleanup() {
-	// Determine auto-delete enabled (prefer persisted runtime config, fallback to env)
+	// Determine auto-delete enabled (prefer YAML config, then runtime config, then env)
 	autoDelete := ts.autoDeleteEnabled
 	if !autoDelete {
-		if os.Getenv("AUTO_DELETE_COMPLETED") == "true" || os.Getenv("AUTO_DELETE_TORRENTS") == "true" {
-			autoDelete = true
+		// Check YAML config first
+		if transmissionConfig, ok := ts.config["transmission"].(map[string]interface{}); ok {
+			if autoDeleteStr, ok := transmissionConfig["autoDeleteCompleted"].(string); ok {
+				autoDelete = autoDeleteStr == "true"
+			}
+		}
+		// Fallback to environment variables
+		if !autoDelete {
+			if os.Getenv("AUTO_DELETE_COMPLETED") == "true" || os.Getenv("AUTO_DELETE_TORRENTS") == "true" {
+				autoDelete = true
+			}
 		}
 	}
 	if !autoDelete {
@@ -1206,20 +1211,31 @@ func (ts *TorrentService) StartTorrentCleanup() {
 		return
 	}
 
-	// Determine cleanup interval (prefer persisted runtime config, fallback to env)
+	// Determine cleanup interval (prefer YAML config, then runtime config, then env)
 	cleanupInterval := ts.cleanupInterval
 	if cleanupInterval == 0 {
-		// Try TORRENT_CLEANUP_INTERVAL as duration string
-		if v := os.Getenv("TORRENT_CLEANUP_INTERVAL"); v != "" {
-			if d, err := time.ParseDuration(v); err == nil {
-				cleanupInterval = d
+		// Check YAML config first
+		if transmissionConfig, ok := ts.config["transmission"].(map[string]interface{}); ok {
+			if cleanupStr, ok := transmissionConfig["cleanupIntervalMinutes"].(string); ok {
+				if mins, err := strconv.Atoi(cleanupStr); err == nil && mins > 0 {
+					cleanupInterval = time.Duration(mins) * time.Minute
+				}
 			}
 		}
-		// Try CLEANUP_INTERVAL_MINUTES as number of minutes (config.example uses this)
+		// Fallback to environment variables
 		if cleanupInterval == 0 {
-			if v := os.Getenv("CLEANUP_INTERVAL_MINUTES"); v != "" {
-				if mins, err := strconv.Atoi(v); err == nil {
-					cleanupInterval = time.Duration(mins) * time.Minute
+			// Try TORRENT_CLEANUP_INTERVAL as duration string
+			if v := os.Getenv("TORRENT_CLEANUP_INTERVAL"); v != "" {
+				if d, err := time.ParseDuration(v); err == nil {
+					cleanupInterval = d
+				}
+			}
+			// Try CLEANUP_INTERVAL_MINUTES as number of minutes
+			if cleanupInterval == 0 {
+				if v := os.Getenv("CLEANUP_INTERVAL_MINUTES"); v != "" {
+					if mins, err := strconv.Atoi(v); err == nil {
+						cleanupInterval = time.Duration(mins) * time.Minute
+					}
 				}
 			}
 		}
@@ -1326,6 +1342,15 @@ func (ts *TorrentService) getSeedRatioLimit() float64 {
 		}
 	}
 
+	// Check YAML config
+	if transmissionConfig, ok := ts.config["transmission"].(map[string]interface{}); ok {
+		if ratioStr, ok := transmissionConfig["seedRatioLimit"].(string); ok {
+			if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil && ratio > 0 {
+				return ratio
+			}
+		}
+	}
+
 	// Fallback to environment variable
 	if ratioStr := os.Getenv("SEED_RATIO_LIMIT"); ratioStr != "" {
 		if ratio, err := strconv.ParseFloat(ratioStr, 64); err == nil && ratio > 0 {
@@ -1377,8 +1402,8 @@ func bytesConvert(bytes uint64) string {
 	return utils.BytesConvert(bytes)
 }
 
-// buildImprovedSearchQuery creates a more precise search query including IMDB ID and year
-func (ts *TorrentService) buildImprovedSearchQuery(title, imdbID string, year int) string {
+// buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
+func (ts *TorrentService) buildImprovedSearchQuery(title string, year int) string {
 	// Start with the original title
 	query := title
 
@@ -1387,10 +1412,8 @@ func (ts *TorrentService) buildImprovedSearchQuery(title, imdbID string, year in
 		query = fmt.Sprintf("%s %d", query, year)
 	}
 
-	// Add IMDB ID for maximum precision (many indexers support IMDB ID search)
-	if imdbID != "" {
-		query = fmt.Sprintf("%s %s", query, imdbID)
-	}
+	// Note: IMDB ID removed from query as it reduces results on most indexers
+	// Most indexers don't support IMDB ID search or handle it poorly
 
 	return query
 }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
 import StatsGrid from '../components/StatsGrid'
@@ -8,7 +8,7 @@ import Pagination from '../components/Pagination'
 import ConfirmationDialog from '../components/ConfirmationDialog'
 import { CacheItem, SelectedItem, CombinedRow } from '../types'
 
-export default function DatabaseTab() {
+export default function DashboardTab() {
   const { showNotification } = useNotifications()
   const queryClient = useQueryClient()
   
@@ -41,7 +41,9 @@ export default function DatabaseTab() {
     queryFn: async () => {
       const res = await api.get<any>('/api/cache/stats')
       let payload: any = res.data
-      if (payload && typeof payload === 'object' && payload.data) payload = payload.data
+      if (payload && typeof payload === 'object' && payload.data) {
+        payload = payload.data
+      }
       return payload as any
     },
   })
@@ -49,23 +51,25 @@ export default function DatabaseTab() {
   const listQuery = useQuery({
     queryKey: ['cache-content', page, limit, submittedQuery, contentType],
     queryFn: async () => {
-      const params: any = { page, limit: limit + 1 }
+      const params: any = { page, limit }
       if (submittedQuery.trim()) params.search = submittedQuery.trim()
       if (contentType) params.type = contentType
       
       const res = await api.get<any>('/api/cache/content', params)
+      
       let payload: any = res.data
-      if (payload && typeof payload === 'object' && payload.data) payload = payload.data
+      if (payload && typeof payload === 'object' && payload.data) {
+        payload = payload.data
+      }
       
       const content = payload.content || []
       const pagination = payload.pagination || {}
       const total = payload.total ?? payload.count ?? payload.total_items ?? pagination.total_count ?? null
       const total_pages = pagination.total_pages ?? null
       const server_limit = pagination.limit ?? params.limit
-      const hasMore = total == null ? (content.length > params.limit) : false
-      const pageContent = (content.length > params.limit) ? content.slice(0, params.limit) : content
+      const hasMore = total_pages != null ? (page < total_pages) : false
       
-      return { content: pageContent, total, total_pages, server_limit, hasMore } as any
+      return { content, total, total_pages, server_limit, hasMore } as any
     },
     staleTime: 0,
   })
@@ -84,8 +88,8 @@ export default function DatabaseTab() {
       try {
         const payload = JSON.parse((ev as any).data || '{}')
         if (payload.action === 'upsert' || payload.action === 'delete') {
-          queryClient.invalidateQueries(['cache-content'])
-          queryClient.invalidateQueries(['cache-stats'])
+          queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+          queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
         }
       } catch (err) {
         // ignore
@@ -223,15 +227,10 @@ export default function DatabaseTab() {
     e.preventDefault()
     setPage(1)
     setSubmittedQuery(searchQuery)
-    queryClient.invalidateQueries(['cache-content'])
+    queryClient.invalidateQueries({ queryKey: ['cache-content'] })
     listQuery.refetch()
   }
 
-  const openDetails = (item: CacheItem) => {
-    // For now, just show a notification. In a full implementation, 
-    // you might want to navigate to a details page or open a modal
-    showNotification('info', `Opening details for ${item.title}`)
-  }
 
   const handleDeleteSelected = async () => {
     setConfirmationDialog({
@@ -283,19 +282,75 @@ export default function DatabaseTab() {
   }
 
   return (
-    <div className="database-tab">
+    <div className="dashboard-tab">
       <div className="tab-header">
-        <h2>Database</h2>
-        <p>Manage torrent database and cached content</p>
+        <h2>Dashboard</h2>
+        <p>Overview of cached content and database statistics</p>
       </div>
 
       {/* Stats */}
-      <StatsGrid
-        movies={statsQuery.data?.total_movies ?? 0}
-        series={statsQuery.data?.total_series ?? 0}
-        torrents={statsQuery.data?.total_torrents ?? 0}
-        dbSize={statsQuery.data?.database_size_mb ?? 0}
-      />
+      {statsQuery.isLoading && (
+        <div className="loading-state">
+          <div className="loading-spinner"></div>
+          <p>Loading statistics...</p>
+        </div>
+      )}
+      
+      {statsQuery.isError && (
+        <div className="error-state">
+          <p>Failed to load statistics: {statsQuery.error?.message}</p>
+        </div>
+      )}
+      
+      {statsQuery.data && (
+        <>
+          <StatsGrid
+            movies={statsQuery.data?.total_movies ?? 0}
+            series={statsQuery.data?.total_series ?? 0}
+            torrents={statsQuery.data?.total_torrents ?? 0}
+            dbSize={statsQuery.data?.database_size_mb ?? 0}
+          />
+          
+          {/* Debug Panel - Remove in production */}
+          <div className="debug-panel" style={{ marginTop: '20px', padding: '10px', backgroundColor: '#1f2937', borderRadius: '4px', fontSize: '12px' }}>
+            <h4>Debug Info:</h4>
+            <pre>{JSON.stringify(statsQuery.data, null, 2)}</pre>
+            <button 
+              className="btn btn-sm btn-secondary" 
+              onClick={async () => {
+                try {
+                  const response = await api.get('/api/cache/debug')
+                  console.log('Debug response:', response.data)
+                  alert('Debug info logged to console')
+                } catch (error) {
+                  console.error('Debug error:', error)
+                  alert('Debug failed: ' + error)
+                }
+              }}
+            >
+              Debug Database
+            </button>
+            <button 
+              className="btn btn-sm btn-secondary" 
+              onClick={async () => {
+                try {
+                  console.log('Testing pagination...')
+                  const page1 = await api.get('/api/cache/content', { page: 1, limit: 5 })
+                  const page2 = await api.get('/api/cache/content', { page: 2, limit: 5 })
+                  console.log('Page 1:', page1.data)
+                  console.log('Page 2:', page2.data)
+                  alert('Pagination test logged to console')
+                } catch (error) {
+                  console.error('Pagination test error:', error)
+                  alert('Pagination test failed: ' + error)
+                }
+              }}
+            >
+              Test Pagination
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Search Controls */}
       <div className="search-controls">
@@ -377,11 +432,6 @@ export default function DatabaseTab() {
         onSelectAll={handleSelectAll}
         onToggleSelection={toggleSelection}
         onSort={handleHeaderSort}
-        onOpenDetails={openDetails}
-        onOpenTorrents={() => {}}
-        onPrecache={() => {}}
-        working={working}
-        useInternalScroll={useInternalScroll}
       />
 
       {/* Pagination */}

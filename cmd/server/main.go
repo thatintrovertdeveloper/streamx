@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/compress"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
@@ -180,6 +181,9 @@ func main() {
 	} else {
 		configureLogging("info")
 	}
+
+	// Initialize centralized log buffer
+	log.InitializeLogBuffer(1000) // Keep last 1000 log entries
 
 	// Initialize addon
 	add := initializeAddon()
@@ -738,6 +742,9 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		log.Infof("Applied Downloads configuration from YAML")
 
 		if torrentSvc := add.GetTorrentService(); torrentSvc != nil {
+			// Set the YAML configuration for unified config access
+			torrentSvc.SetConfig(yamlCfg)
+
 			if v, ok := downloads["autoDeleteCompleted"].(bool); ok {
 				torrentSvc.SetAutoDelete(v)
 			}
@@ -817,15 +824,18 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 
 	// Add middleware
 	app.Use(cors.New())
+	app.Use(compress.New(compress.Config{
+		Level: compress.LevelBestSpeed, // Use fastest compression for better performance
+	}))
 	app.Use(recover.New(recover.Config{
 		EnableStackTrace: true,
 	}))
 
-	// Add compression middleware for better performance
+	// Add HTTP caching headers for better performance
 	app.Use(func(c *fiber.Ctx) error {
-		// Simple compression for JSON responses
-		if c.Get("Content-Type") == "application/json" {
-			c.Set("Content-Encoding", "gzip")
+		// Add cache headers for static responses
+		if c.Path() == "/manifest.json" || c.Path() == "/configure" {
+			c.Set("Cache-Control", "public, max-age=300") // 5 minutes
 		}
 		return c.Next()
 	})
@@ -897,15 +907,18 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 
 	// Add same middleware as HTTP server
 	httpsApp.Use(cors.New())
+	httpsApp.Use(compress.New(compress.Config{
+		Level: compress.LevelBestSpeed, // Use fastest compression for better performance
+	}))
 	httpsApp.Use(recover.New(recover.Config{
 		EnableStackTrace: true,
 	}))
 
-	// Add compression middleware for better performance
+	// Add HTTP caching headers for HTTPS server
 	httpsApp.Use(func(c *fiber.Ctx) error {
-		// Simple compression for JSON responses
-		if c.Get("Content-Type") == "application/json" {
-			c.Set("Content-Encoding", "gzip")
+		// Add cache headers for static responses
+		if c.Path() == "/manifest.json" || c.Path() == "/configure" {
+			c.Set("Cache-Control", "public, max-age=300") // 5 minutes
 		}
 		return c.Next()
 	})
@@ -1453,6 +1466,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// Admin endpoint: convert ambiguous series cache entries into per-episode rows
 	// Example: POST /cache/convert-ambiguous?imdbId=tt5875444
+	// Note: This endpoint is duplicated at /api/cache/convert-ambiguous - keeping both for backward compatibility
 	app.Post("/cache/convert-ambiguous", func(c *fiber.Ctx) error {
 		imdb := c.Query("imdbId")
 		if imdb == "" {
@@ -1494,12 +1508,12 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 		return c.JSON(fiber.Map{"status": "ok", "stats": stats})
 	})
 
-	// Logging configuration routes
-	app.Get("/api/logging/level", add.HandleGetLogLevel)
-	app.Post("/api/logging/level", add.HandleSetLogLevel)
-
 	// Logging configuration UI
 	app.Get("/logging", static.HandleLoggingConfig)
+
+	// Missing cache UI handler routes
+	app.Post("/api/cache/convert-ambiguous", cacheUIHandler.HandleConvertAmbiguousEntries)
+	app.Get("/api/cache/duplicate-prevention-stats", cacheUIHandler.HandleGetDuplicatePreventionStats)
 
 	// Episode Discovery API routes
 	app.Get("/api/episodes/discover/:seriesId/:season", add.HandleDiscoverEpisodes)
@@ -1515,6 +1529,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// API Routes - Cache Management
 	app.Get("/api/cache/stats", cacheUIHandler.HandleGetCacheStats)
+	app.Get("/api/cache/debug", cacheUIHandler.HandleDebugCacheStats)
 	app.Get("/api/cache/content", cacheUIHandler.HandleGetCachedContent)
 	app.Get("/api/events", cacheUIHandler.HandleEvents)
 	app.Get("/api/cache/content/:cacheKey", cacheUIHandler.HandleGetCachedContentDetail)
@@ -1535,6 +1550,8 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/api/cache/cleanup-duplicates", cacheUIHandler.HandleCleanupDuplicates)
 	app.Post("/api/cache/cleanup-ambiguous-series", cacheUIHandler.HandleCleanupAmbiguousSeriesEntries)
 	app.Post("/api/cache/fix-corrupted-imdb-ids", cacheUIHandler.HandleFixCorruptedIMDBIDs)
+	app.Post("/api/cache/fix-malformed-imdb-ids", cacheUIHandler.HandleFixMalformedIMDBIDs)
+	app.Post("/api/cache/fix-all-issues", cacheUIHandler.HandleFixAllCacheIssues)
 	app.Post("/api/cache/force-precache-refresh", cacheUIHandler.HandleForcePrecacheRefresh)
 	app.Post("/api/cache/force-refresh-movies", cacheUIHandler.HandleForceRefreshMovies)
 	app.Post("/api/cache/force-refresh-shows", cacheUIHandler.HandleForceRefreshShows)
@@ -1572,6 +1589,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// Requests/queue endpoints
 	app.Get("/api/requests", cacheUIHandler.HandleGetRequests)
 	app.Get("/api/requests/:id", cacheUIHandler.HandleGetRequest)
+	app.Get("/api/cache/emergency-recovery", cacheUIHandler.HandleEmergencyRecovery)
 
 	// API Routes - System
 	app.Get("/api/v1/system/health", add.HandleGetHealth)
@@ -1586,11 +1604,12 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/logging/level", add.HandleGetLogLevel)
 	app.Post("/api/logging/level", add.HandleSetLogLevel)
 	app.Get("/api/v1/logs", add.HandleGetLogs)
+	app.Delete("/api/v1/logs", add.HandleClearLogs)
+	app.Get("/api/v1/config/validate", add.HandleValidateConfig)
 
 	// TMDB API endpoints
 	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
 	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
-	app.Delete("/api/v1/logs", add.HandleClearLogs)
 
 	// Web UI routes (SPA fallback - serves built React app)
 	// This should come after API routes to avoid conflicts

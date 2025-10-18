@@ -239,6 +239,37 @@ func (d *Database) initialize() error {
 		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_has_magnet ON torrent_cache(has_magnet)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_best_quality ON torrent_cache(best_quality)`,
 		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_max_seeders ON torrent_cache(max_seeders)`,
+
+		// PERFORMANCE OPTIMIZATION: Indexes for frequently used query patterns
+		// 1. Cache key lookups with scope filtering
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_key_scope ON torrent_cache(cache_key, scope)`,
+
+		// 2. IMDB ID queries with scope filtering (most common pattern)
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_imdb_scope ON torrent_cache(imdb_id, scope)`,
+
+		// 3. Series-specific queries (season/episode filtering)
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_series_lookup ON torrent_cache(imdb_id, season, episode, scope)`,
+
+		// 4. Content type filtering with scope
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_content_scope ON torrent_cache(content_type, scope)`,
+
+		// 5. Cache key pattern matching (LIKE queries)
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_key_pattern ON torrent_cache(cache_key)`,
+
+		// 6. Dimension-based filtering
+		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_dimension_scope ON torrent_cache(dimension, scope)`,
+
+		// 7. Metadata cache key lookups
+		`CREATE INDEX IF NOT EXISTS idx_metadata_cache_key ON metadata_cache(cache_key)`,
+
+		// 8. Trakt cache category lookups
+		`CREATE INDEX IF NOT EXISTS idx_trakt_cache_category ON trakt_cache(category)`,
+
+		// 9. Episode discovery series lookups
+		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_series ON episode_discovery(series_id)`,
+
+		// 10. Coverage series lookups
+		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_series_updated ON episode_coverage(series_id, last_updated)`,
 	}
 
 	// Execute schema creation
@@ -535,6 +566,13 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 		dimension = "season"
 	}
 	count, bestQuality, maxSeeders, hasMagnet := d.summarizeTorrents(torrents)
+
+	// Skip storing entries with 0 torrents to prevent empty cache entries
+	if count == 0 {
+		log.Debugf("Database: Skipping storage of cache entry with 0 torrents for key: %s", cacheKey)
+		return nil
+	}
+
 	scope := "global"
 	// First check if record exists to preserve created_at
 	var existingCreatedAt sql.NullString
@@ -1185,19 +1223,46 @@ func (d *Database) GetMetadataStats() (map[string]interface{}, error) {
 	return stats, nil
 }
 
-// Query executes a query and returns the rows
+// Query executes a query and returns the rows with performance monitoring
 func (d *Database) Query(query string, args ...interface{}) (*sql.Rows, error) {
-	return d.db.Query(query, args...)
+	start := time.Now()
+	rows, err := d.db.Query(query, args...)
+	duration := time.Since(start)
+
+	// Log slow queries (>10ms) for performance monitoring
+	if duration > 10*time.Millisecond {
+		log.Debugf("Database: Slow query (%.2fms): %s", float64(duration.Nanoseconds())/1e6, query)
+	}
+
+	return rows, err
 }
 
-// QueryRow executes a query and returns a single row
+// QueryRow executes a query and returns a single row with performance monitoring
 func (d *Database) QueryRow(query string, args ...interface{}) *sql.Row {
-	return d.db.QueryRow(query, args...)
+	start := time.Now()
+	row := d.db.QueryRow(query, args...)
+	duration := time.Since(start)
+
+	// Log slow queries (>10ms) for performance monitoring
+	if duration > 10*time.Millisecond {
+		log.Debugf("Database: Slow query (%.2fms): %s", float64(duration.Nanoseconds())/1e6, query)
+	}
+
+	return row
 }
 
-// Exec executes a query without returning any rows
+// Exec executes a query without returning any rows with performance monitoring
 func (d *Database) Exec(query string, args ...interface{}) (sql.Result, error) {
-	return d.db.Exec(query, args...)
+	start := time.Now()
+	result, err := d.db.Exec(query, args...)
+	duration := time.Since(start)
+
+	// Log slow queries (>10ms) for performance monitoring
+	if duration > 10*time.Millisecond {
+		log.Debugf("Database: Slow query (%.2fms): %s", float64(duration.Nanoseconds())/1e6, query)
+	}
+
+	return result, err
 }
 
 // Episode Discovery Methods

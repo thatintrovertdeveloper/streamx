@@ -37,6 +37,8 @@ type TraktService struct {
 	defaultProwlarrTags      []int
 	precacheMutex            sync.Mutex
 	workerPool               *utils.WorkerPool
+	userData                 UserDataInterface
+	filteringService         *FilteringService
 }
 
 type TraktSearchItem struct {
@@ -87,7 +89,30 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 	}
 
 	query := strings.TrimSpace(c.Query("q"))
-	if query == "" {
+	scope := strings.TrimSpace(c.Query("scope"))
+
+	// For discovery mode, allow empty query if filters are provided
+	if query == "" && scope == "discovery" {
+		years := strings.TrimSpace(c.Query("years"))
+		genres := strings.TrimSpace(c.Query("genres"))
+		languages := strings.TrimSpace(c.Query("languages"))
+		ratings := strings.TrimSpace(c.Query("ratings"))
+
+		if years == "" && genres == "" && languages == "" && ratings == "" {
+			// For discovery mode without filters, use popular content as base
+			// Redirect to popular endpoint for better results
+			limit := c.QueryInt("limit", 25)
+			if limit > 100 {
+				limit = 100
+			}
+
+			// Use popular endpoint for discovery without filters
+			return ts.HandleTraktPopular(c)
+		}
+		// For discovery mode WITH filters, use a simple broad search term
+		// The Trakt API search with filters should work fine
+		query = "the" // Use a common word that will match many results
+	} else if query == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "query parameter 'q' is required",
 		})
@@ -200,6 +225,18 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 	genres := strings.TrimSpace(c.Query("genres"))
 	languages := strings.TrimSpace(c.Query("languages"))
 	ratings := strings.TrimSpace(c.Query("ratings"))
+
+	// Validate filter parameters to prevent API errors
+	if years != "" && !isValidYearRange(years) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "invalid years filter format; use YYYY-YYYY or YYYY",
+		})
+	}
+	if ratings != "" && !isValidRatingRange(ratings) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "invalid ratings filter format; use X.X-Y.Y or X.X",
+		})
+	}
 
 	log.Debugf("Trakt Service: Received filter parameters - years: '%s', genres: '%s', languages: '%s', ratings: '%s'", years, genres, languages, ratings)
 
@@ -394,12 +431,20 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		cinemetaClient:           cinemetaClient,
 		defaultProwlarrTags:      []int{},
 		workerPool:               workerPool,
+		filteringService:         NewFilteringService(),
 	}
 }
 
 func (ts *TraktService) SetEpisodeDiscoveryService(eds *EpisodeDiscoveryService) {
 	if ts != nil {
 		ts.episodeDiscoveryService = eds
+	}
+}
+
+// SetUserData sets the user configuration for filtering
+func (ts *TraktService) SetUserData(ud UserDataInterface) {
+	if ts != nil {
+		ts.userData = ud
 	}
 }
 
@@ -1309,7 +1354,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 
 	// Search for torrents using Prowlarr with improved search terms
 	// Include IMDB ID and year for better precision
-	searchQuery := ts.buildImprovedSearchQuery(title, imdbID, 0) // Year not available from Trakt movie
+	searchQuery := ts.buildImprovedSearchQuery(title, 0) // Year not available from Trakt movie
 	torrents, err := ts.prowlarrClient.SearchMoviesByTags(searchQuery, requestedTags)
 	if err != nil {
 		log.Warnf("Trakt Service: Failed to search torrents for %s: %v", title, err)
@@ -1342,10 +1387,9 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 		allRecords = append(allRecords, record)
 	}
 
-	// Filter to keep only top 50 best quality torrents with improved quality validation
-	// Store more torrents but skip InfoHash (fetched in background after precache)
-	filteredRecords := ts.filterTopTorrentsForCachingWithValidation(allRecords, 50, title, imdbID)
-	log.Infof("Trakt Service: Filtered %d → %d top torrents for %s", len(allRecords), len(filteredRecords), title)
+	// Apply user-defined filtering instead of hardcoded top 50 limit
+	filteredRecords := ts.filterTorrentsWithUserSettings(allRecords, "movie", title, imdbID)
+	log.Infof("Trakt Service: Filtered %d → %d torrents for %s using user settings", len(allRecords), len(filteredRecords), title)
 
 	// SKIP InfoHash fetching during precache - background enrichment will handle it
 	// This makes precache 10x faster - just caching torrent metadata
@@ -1369,7 +1413,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 		return false
 	}
 
-	log.Infof("Trakt Service: Cached %d torrents for %s", len(torrents), title)
+	log.Infof("Trakt Service: Cached %d torrents for %s", len(records), title)
 
 	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 	return true
@@ -1450,7 +1494,7 @@ func (ts *TraktService) preCacheShowEntireSeries(imdbID, title string) bool {
 		// so we don't check for a single series cache key here
 
 		// Use improved search query with IMDB ID for better precision
-		searchQuery := ts.buildImprovedSearchQuery(title, imdbID, 0) // Year not available from Trakt show
+		searchQuery := ts.buildImprovedSearchQuery(title, 0) // Year not available from Trakt show
 		requestedTags := ts.resolveProwlarrTags()
 
 		results, err := ts.prowlarrClient.SearchSeriesByTags(searchQuery, requestedTags)
@@ -1526,15 +1570,15 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		log.Debugf("Trakt Service: Skipped %d season packs/ambiguous torrents for %s (no episode info)", skippedSeasonPacks, title)
 	}
 
-	// Filter each episode to keep top 10 torrents with improved quality validation (saves InfoHash fetches)
+	// Apply user-defined filtering for each episode instead of hardcoded top 10 limit
 	episodeFilteredGroups := make(map[string][]appmodel.CachedStreamRecord)
 	totalFiltered := 0
 	for episodeKey, episodeRecords := range episodeGroups {
-		filtered := ts.filterTopTorrentsForCachingWithValidation(episodeRecords, 10, title, imdbID)
+		filtered := ts.filterTorrentsWithUserSettings(episodeRecords, "series", title, imdbID)
 		episodeFilteredGroups[episodeKey] = filtered
 		totalFiltered += len(filtered)
-		if len(episodeRecords) > 10 {
-			log.Debugf("Trakt Service: %s filtered %d → %d torrents", episodeKey, len(episodeRecords), len(filtered))
+		if len(episodeRecords) > len(filtered) {
+			log.Debugf("Trakt Service: %s filtered %d → %d torrents using user settings", episodeKey, len(episodeRecords), len(filtered))
 		}
 	}
 
@@ -2778,8 +2822,8 @@ func extractImageURL(img interface{}) string {
 	return ""
 }
 
-// buildImprovedSearchQuery creates a more precise search query including IMDB ID and year
-func (ts *TraktService) buildImprovedSearchQuery(title, imdbID string, year int) string {
+// buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
+func (ts *TraktService) buildImprovedSearchQuery(title string, year int) string {
 	// Start with the original title
 	query := title
 
@@ -2788,67 +2832,166 @@ func (ts *TraktService) buildImprovedSearchQuery(title, imdbID string, year int)
 		query = fmt.Sprintf("%s %d", query, year)
 	}
 
-	// Add IMDB ID for maximum precision (many indexers support IMDB ID search)
-	if imdbID != "" {
-		query = fmt.Sprintf("%s %s", query, imdbID)
-	}
+	// Note: IMDB ID removed from query as it reduces results on most indexers
+	// Most indexers don't support IMDB ID search or handle it poorly
 
 	return query
 }
 
-// filterTopTorrentsForCachingWithValidation filters torrents with improved quality validation
-func (ts *TraktService) filterTopTorrentsForCachingWithValidation(records []appmodel.CachedStreamRecord, topN int, expectedTitle, expectedIMDBID string) []appmodel.CachedStreamRecord {
-	if len(records) <= topN {
-		return ts.validateAndFilterRecords(records, expectedTitle, expectedIMDBID)
+// filterTorrentsWithUserSettings applies user-defined filtering using FilteringService
+func (ts *TraktService) filterTorrentsWithUserSettings(records []appmodel.CachedStreamRecord, contentType, expectedTitle, expectedIMDBID string) []appmodel.CachedStreamRecord {
+	if len(records) == 0 {
+		return records
 	}
 
 	// First, validate and filter records for quality
 	validRecords := ts.validateAndFilterRecords(records, expectedTitle, expectedIMDBID)
-
-	if len(validRecords) <= topN {
+	if len(validRecords) == 0 {
 		return validRecords
 	}
 
-	// Sort by quality score (IMDB match, title similarity, seeders, resolution)
-	sort.Slice(validRecords, func(i, j int) bool {
-		scoreI := ts.calculateQualityScore(validRecords[i], expectedTitle, expectedIMDBID)
-		scoreJ := ts.calculateQualityScore(validRecords[j], expectedTitle, expectedIMDBID)
+	// If no user data is available, fall back to top 5 records (conservative default)
+	if ts.userData == nil || ts.filteringService == nil {
+		log.Debugf("Trakt Service: No user data available, using fallback filtering (top 5)")
+		return ts.fallbackTopRecords(validRecords, 5)
+	}
 
-		if scoreI != scoreJ {
-			return scoreI > scoreJ
+	// Get user's PruneTopN setting for consistent behavior
+	pruneTopN := 5 // Default fallback
+	if v := ts.userData.GetPruneTopN(); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			pruneTopN = n
 		}
+	}
 
-		// Secondary sort by seeders
-		if validRecords[i].Torrent != nil && validRecords[j].Torrent != nil {
-			if validRecords[i].Torrent.Seeders != validRecords[j].Torrent.Seeders {
-				return validRecords[i].Torrent.Seeders > validRecords[j].Torrent.Seeders
+	// Log user filtering settings being applied
+	log.Debugf("Trakt Service: Applying user filtering - MinResolution: %s, MinSize: %s, MinSeeders: %s",
+		ts.userData.GetMinResolution(), ts.userData.GetMinSize(), ts.userData.GetMinSeeders())
+
+	// Convert records to FilterRecord interface for FilteringService
+	filterRecords := make([]FilterRecord, 0, len(validRecords))
+	for _, record := range validRecords {
+		filterRecords = append(filterRecords, &traktFilterRecord{
+			record:      record,
+			contentType: contentType,
+		})
+	}
+
+	// Apply user-defined filtering
+	excludeFilter := ts.filteringService.CreateExcludeFilter(ts.userData)
+	filteredRecords := make([]FilterRecord, 0, len(filterRecords))
+	for _, record := range filterRecords {
+		if !excludeFilter(record) {
+			filteredRecords = append(filteredRecords, record)
+		} else {
+			// Log why this record was excluded
+			if tr, ok := record.(*traktFilterRecord); ok && tr.record.Torrent != nil {
+				sizeGB := float64(tr.record.Torrent.Size) / (1024 * 1024 * 1024) // Convert bytes to GB
+				log.Debugf("Trakt Service: Excluded torrent '%s' (size: %.2fGB, seeders: %d) - failed user filtering",
+					tr.record.Torrent.Title, sizeGB, tr.record.Torrent.Seeders)
 			}
 		}
+	}
 
-		// Tertiary sort by resolution
-		if validRecords[i].TitleInfo != nil && validRecords[j].TitleInfo != nil {
-			return validRecords[i].TitleInfo.Resolution > validRecords[j].TitleInfo.Resolution
+	// If filtering removed all records, use fallback with user's PruneTopN setting
+	if len(filteredRecords) == 0 {
+		log.Debugf("Trakt Service: User filtering removed all records, using fallback (top %d)", pruneTopN)
+		return ts.fallbackTopRecords(validRecords, pruneTopN)
+	}
+
+	// Convert back to CachedStreamRecord
+	result := make([]appmodel.CachedStreamRecord, 0, len(filteredRecords))
+	for _, record := range filteredRecords {
+		if tr, ok := record.(*traktFilterRecord); ok {
+			result = append(result, tr.record)
 		}
+	}
 
+	// Apply final fallback to ensure we have at least some results
+	if len(result) == 0 {
+		log.Debugf("Trakt Service: No records after filtering, using fallback (top %d)", pruneTopN)
+		return ts.fallbackTopRecords(validRecords, pruneTopN)
+	}
+
+	return result
+}
+
+// fallbackTopRecords provides a fallback when user filtering removes all records
+func (ts *TraktService) fallbackTopRecords(records []appmodel.CachedStreamRecord, max int) []appmodel.CachedStreamRecord {
+	if len(records) <= max {
+		return records
+	}
+
+	// Sort by quality score and return top N
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Torrent != nil && records[j].Torrent != nil {
+			return records[i].Torrent.Seeders > records[j].Torrent.Seeders
+		}
 		return false
 	})
 
-	return validRecords[:topN]
+	return records[:max]
+}
+
+// traktFilterRecord implements FilterRecord interface for TraktService
+type traktFilterRecord struct {
+	record      appmodel.CachedStreamRecord
+	contentType string
+}
+
+func (tfr *traktFilterRecord) GetTorrent() *prowlarr.Torrent {
+	return tfr.record.Torrent
+}
+
+func (tfr *traktFilterRecord) GetTitleInfo() *titleparser.MetaInfo {
+	return tfr.record.TitleInfo
+}
+
+func (tfr *traktFilterRecord) GetContentType() string {
+	return tfr.contentType
+}
+
+func (tfr *traktFilterRecord) GetMetaInfoIMDB() uint {
+	if tfr.record.MetaInfo != nil {
+		return tfr.record.MetaInfo.IMDBID
+	}
+	return 0
+}
+
+func (tfr *traktFilterRecord) GetRequestedSeason() int {
+	if tfr.record.TitleInfo != nil {
+		return tfr.record.TitleInfo.FromSeason
+	}
+	return 0
+}
+
+func (tfr *traktFilterRecord) GetRequestedEpisode() int {
+	if tfr.record.TitleInfo != nil {
+		return tfr.record.TitleInfo.Episode
+	}
+	return 0
 }
 
 // validateAndFilterRecords validates torrent records against expected movie/show metadata
 func (ts *TraktService) validateAndFilterRecords(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID string) []appmodel.CachedStreamRecord {
 	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
 
-	for _, record := range records {
+	log.Debugf("Trakt Service: Validating %d torrents for '%s' (IMDB: %s)", len(records), expectedTitle, expectedIMDBID)
+
+	for i, record := range records {
 		if record.Torrent == nil {
+			log.Debugf("Trakt Service: Record %d skipped - no torrent data", i)
 			continue
 		}
+
+		torrentTitle := record.Torrent.Title
+		log.Debugf("Trakt Service: Checking torrent %d: '%s'", i, torrentTitle)
 
 		// Check IMDB ID match (highest priority) - works for both movies and series
 		if record.Torrent.Imdb != 0 && expectedIMDBID != "" {
 			expectedIMDBInt := ts.parseIMDBIDToUint(expectedIMDBID)
 			if expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
+				log.Debugf("Trakt Service: Torrent %d passed - IMDB ID match", i)
 				validRecords = append(validRecords, record)
 				continue
 			}
@@ -2856,7 +2999,8 @@ func (ts *TraktService) validateAndFilterRecords(records []appmodel.CachedStream
 
 		// For series, also check if the torrent title contains the series name
 		if record.ContentType == "series" {
-			if ts.isSeriesTitleInTorrent(record.Torrent.Title, expectedTitle) {
+			if ts.isSeriesTitleInTorrent(torrentTitle, expectedTitle) {
+				log.Debugf("Trakt Service: Torrent %d passed - series title match", i)
 				validRecords = append(validRecords, record)
 				continue
 			}
@@ -2865,49 +3009,23 @@ func (ts *TraktService) validateAndFilterRecords(records []appmodel.CachedStream
 		// Check title similarity (fallback)
 		if record.TitleInfo != nil && record.TitleInfo.Title != "" {
 			if ts.isTitleSimilar(record.TitleInfo.Title, expectedTitle) {
+				log.Debugf("Trakt Service: Torrent %d passed - title info similarity", i)
 				validRecords = append(validRecords, record)
 				continue
 			}
 		}
 
 		// Check torrent title similarity (last resort)
-		if ts.isTitleSimilar(record.Torrent.Title, expectedTitle) {
+		if ts.isTitleSimilar(torrentTitle, expectedTitle) {
+			log.Debugf("Trakt Service: Torrent %d passed - torrent title similarity", i)
 			validRecords = append(validRecords, record)
+		} else {
+			log.Debugf("Trakt Service: Torrent %d rejected - no match criteria met", i)
 		}
 	}
 
+	log.Debugf("Trakt Service: Validation complete - %d/%d torrents passed", len(validRecords), len(records))
 	return validRecords
-}
-
-// calculateQualityScore calculates a quality score for a torrent record
-func (ts *TraktService) calculateQualityScore(record appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID string) float64 {
-	score := 0.0
-
-	// IMDB ID match gets highest score
-	if record.Torrent != nil && record.Torrent.Imdb != 0 && expectedIMDBID != "" {
-		expectedIMDBInt := ts.parseIMDBIDToUint(expectedIMDBID)
-		if expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
-			score += 100.0 // Perfect match
-		}
-	}
-
-	// Title similarity score
-	if record.TitleInfo != nil && record.TitleInfo.Title != "" {
-		similarity := ts.calculateTitleSimilarity(record.TitleInfo.Title, expectedTitle)
-		score += similarity * 50.0 // Up to 50 points for title similarity
-	}
-
-	// Seeders score (logarithmic to avoid overwhelming other factors)
-	if record.Torrent != nil && record.Torrent.Seeders > 0 {
-		score += math.Log10(float64(record.Torrent.Seeders)) * 5.0
-	}
-
-	// Resolution score
-	if record.TitleInfo != nil && record.TitleInfo.Resolution > 0 {
-		score += float64(record.TitleInfo.Resolution) * 0.1 // 1080p = 108 points
-	}
-
-	return score
 }
 
 // isTitleSimilar checks if two titles are similar enough to be considered the same content
@@ -2939,6 +3057,8 @@ func (ts *TraktService) calculateTitleSimilarity(title1, title2 string) float64 
 		"with": true, "by": true, "from": true, "up": true, "about": true, "into": true,
 	}
 
+	log.Debugf("Trakt Service: Calculating similarity between '%s' and '%s'", title1, title2)
+
 	// Tokenize titles
 	tokens1 := ts.tokenizeTitle(title1, commonWords)
 	tokens2 := ts.tokenizeTitle(title2, commonWords)
@@ -2960,15 +3080,19 @@ func (ts *TraktService) calculateTitleSimilarity(title1, title2 string) float64 
 
 	union := len(tokens1) + len(tokens2) - intersection
 	if union == 0 {
+		log.Debugf("Trakt Service: Similarity = 0.0 (empty union)")
 		return 0.0
 	}
 
-	return float64(intersection) / float64(union)
+	similarity := float64(intersection) / float64(union)
+	log.Debugf("Trakt Service: Similarity = %.2f (intersection: %d, union: %d)", similarity, intersection, union)
+	return similarity
 }
 
 // tokenizeTitle tokenizes a title into a set of meaningful words
 func (ts *TraktService) tokenizeTitle(title string, commonWords map[string]bool) map[string]bool {
 	tokens := make(map[string]bool)
+	log.Debugf("Trakt Service: Tokenizing title: '%s'", title)
 
 	// Split by common delimiters
 	words := strings.FieldsFunc(title, func(r rune) bool {
@@ -2981,6 +3105,12 @@ func (ts *TraktService) tokenizeTitle(title string, commonWords map[string]bool)
 			tokens[word] = true
 		}
 	}
+
+	var tokenList []string
+	for token := range tokens {
+		tokenList = append(tokenList, token)
+	}
+	log.Debugf("Trakt Service: Extracted tokens: %v", tokenList)
 
 	return tokens
 }
@@ -3040,4 +3170,62 @@ func (ts *TraktService) isSeriesTitleInTorrent(torrentTitle, seriesTitle string)
 	}
 
 	return false
+}
+
+// isValidYearRange validates year filter format (YYYY-YYYY or YYYY)
+func isValidYearRange(years string) bool {
+	if years == "" {
+		return true
+	}
+
+	// Check for range format (YYYY-YYYY)
+	if strings.Contains(years, "-") {
+		parts := strings.Split(years, "-")
+		if len(parts) != 2 {
+			return false
+		}
+		start, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		end, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		// Basic validation: years should be reasonable
+		return start >= 1900 && end >= 1900 && start <= end && end <= 2100
+	}
+
+	// Check for single year format (YYYY)
+	year, err := strconv.Atoi(strings.TrimSpace(years))
+	if err != nil {
+		return false
+	}
+	return year >= 1900 && year <= 2100
+}
+
+// isValidRatingRange validates rating filter format (X.X-Y.Y or X.X)
+func isValidRatingRange(ratings string) bool {
+	if ratings == "" {
+		return true
+	}
+
+	// Check for range format (X.X-Y.Y)
+	if strings.Contains(ratings, "-") {
+		parts := strings.Split(ratings, "-")
+		if len(parts) != 2 {
+			return false
+		}
+		start, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		end, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		// Basic validation: ratings should be between 0 and 10
+		return start >= 0 && end >= 0 && start <= 10 && end <= 10 && start <= end
+	}
+
+	// Check for single rating format (X.X)
+	rating, err := strconv.ParseFloat(strings.TrimSpace(ratings), 64)
+	if err != nil {
+		return false
+	}
+	return rating >= 0 && rating <= 10
 }

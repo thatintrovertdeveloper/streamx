@@ -32,12 +32,38 @@ type TMDBMovie struct {
 	OriginalLanguage string  `json:"original_language"`
 }
 
-// TMDBResponse represents a paginated response from TMDB
+// TMDBTVShow represents a TV show from TMDB
+type TMDBTVShow struct {
+	ID               int     `json:"id"`
+	Name             string  `json:"name"`
+	OriginalName     string  `json:"original_name"`
+	Overview         string  `json:"overview"`
+	FirstAirDate     string  `json:"first_air_date"`
+	PosterPath       string  `json:"poster_path"`
+	BackdropPath     string  `json:"backdrop_path"`
+	GenreIDs         []int   `json:"genre_ids"`
+	Popularity       float64 `json:"popularity"`
+	VoteAverage      float64 `json:"vote_average"`
+	VoteCount        int     `json:"vote_count"`
+	Adult            bool    `json:"adult"`
+	OriginalLanguage string  `json:"original_language"`
+	OriginCountry    []string `json:"origin_country"`
+}
+
+// TMDBResponse represents a paginated response from TMDB for movies
 type TMDBResponse struct {
 	Page         int         `json:"page"`
 	Results      []TMDBMovie `json:"results"`
 	TotalPages   int         `json:"total_pages"`
 	TotalResults int         `json:"total_results"`
+}
+
+// TMDBTVResponse represents a paginated response from TMDB for TV shows
+type TMDBTVResponse struct {
+	Page         int          `json:"page"`
+	Results      []TMDBTVShow `json:"results"`
+	TotalPages   int          `json:"total_pages"`
+	TotalResults int          `json:"total_results"`
 }
 
 // NewTMDB creates a new TMDB client
@@ -250,5 +276,143 @@ func (t *TMDB) GetSimilarMovies(movieID int, page int) ([]TMDBMovie, error) {
 	}
 
 	log.Infof("TMDB: Retrieved %d similar movies for movie %d from page %d", len(response.Results), movieID, page)
+	return response.Results, nil
+}
+
+// TV Show Methods
+
+// GetPopularTVShows fetches popular TV shows from TMDB
+func (t *TMDB) GetPopularTVShows(page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching popular TV shows (page: %d)", page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/tv/popular")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch popular TV shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d popular TV shows from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetTopRatedTVShows fetches top rated TV shows from TMDB
+func (t *TMDB) GetTopRatedTVShows(page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching top rated TV shows (page: %d)", page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/tv/top_rated")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch top rated TV shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d top rated TV shows from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetOnTheAirTVShows fetches currently airing TV shows from TMDB
+func (t *TMDB) GetOnTheAirTVShows(page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching on the air TV shows (page: %d)", page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/tv/on_the_air")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch on the air TV shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d on the air TV shows from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetAiringTodayTVShows fetches TV shows airing today from TMDB
+func (t *TMDB) GetAiringTodayTVShows(page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching airing today TV shows (page: %d)", page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/tv/airing_today")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch airing today TV shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d airing today TV shows from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
+// GetTVShowsByGenre fetches TV shows by genre from TMDB
+func (t *TMDB) GetTVShowsByGenre(genreID int, page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching TV shows by genre %d (page: %d)", genreID, page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("with_genres", strconv.Itoa(genreID)).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/discover/tv")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch TV shows by genre: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d TV shows for genre %d from page %d", len(response.Results), genreID, page)
 	return response.Results, nil
 }
