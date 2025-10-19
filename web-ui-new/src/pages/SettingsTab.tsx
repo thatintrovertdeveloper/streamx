@@ -92,6 +92,11 @@ export default function SettingsTab() {
       flat.forcedDiscoverySeasons = d.search.forcedDiscoverySeasons ?? ''
     }
     
+    // Cache configuration
+    if (d.cache && typeof d.cache === 'object') {
+      flat.sortMethod = d.cache.sortMethod ?? ''
+    }
+    
     // Log level
     flat.logLevel = d.logLevel ?? ''
     
@@ -168,6 +173,13 @@ export default function SettingsTab() {
       if (flat.pruneTopN) nested.search.pruneTopN = flat.pruneTopN
       if (flat.minScore) nested.search.minScore = flat.minScore
       if (flat.forcedDiscoverySeasons) nested.search.forcedDiscoverySeasons = flat.forcedDiscoverySeasons
+    }
+    
+    // Cache configuration
+    if (flat.sortMethod) {
+      nested.cache = {
+        sortMethod: flat.sortMethod
+      }
     }
     
     // Log level
@@ -426,6 +438,21 @@ export default function SettingsTab() {
               </SettingsRow>
               <SettingsRow label="Forced discovery seasons">
                 <Input value={form.forcedDiscoverySeasons||'3'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('forcedDiscoverySeasons', e.target.value)} placeholder="3"/>
+              </SettingsRow>
+            </SettingsSection>
+
+            <SettingsSection title="Cache & Sorting">
+              <SettingsRow label="Sort Method">
+                <select value={form.sortMethod||'quality'} onChange={(e: React.ChangeEvent<HTMLSelectElement>)=>set('sortMethod', e.target.value)} className="select-input">
+                  <option value="quality">Quality Score (Recommended)</option>
+                  <option value="size">File Size (Largest First)</option>
+                  <option value="seeders">Seeders (Most First)</option>
+                  <option value="resolution">Resolution (Highest First)</option>
+                  <option value="date">Upload Date (Newest First)</option>
+                </select>
+                <div className="field-help">
+                  How torrents are sorted when multiple options are available. Quality Score uses a sophisticated algorithm balancing quality, size, and availability.
+                </div>
               </SettingsRow>
             </SettingsSection>
 

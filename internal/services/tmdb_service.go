@@ -18,12 +18,13 @@ import (
 
 // TMDBService handles TMDB-related operations
 type TMDBService struct {
-	tmdbClient       *tmdb.TMDB
-	tmdbCache        *tmdb.TMDBCache
-	database         *database.Database
-	prowlarrClient   *prowlarr.Prowlarr
-	userData         UserDataInterface
-	filteringService *FilteringService
+	tmdbClient        *tmdb.TMDB
+	tmdbCache         *tmdb.TMDBCache
+	database          *database.Database
+	prowlarrClient    *prowlarr.Prowlarr
+	userData          UserDataInterface
+	filteringService  *FilteringService
+	filteringPipeline *FilteringPipeline
 }
 
 // NewTMDBService creates a new TMDB service instance
@@ -38,11 +39,12 @@ func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClie
 	}
 
 	return &TMDBService{
-		tmdbClient:       tmdbClient,
-		tmdbCache:        tmdbCache,
-		database:         database,
-		prowlarrClient:   prowlarrClient,
-		filteringService: NewFilteringService(),
+		tmdbClient:        tmdbClient,
+		tmdbCache:         tmdbCache,
+		database:          database,
+		prowlarrClient:    prowlarrClient,
+		filteringService:  NewFilteringService(),
+		filteringPipeline: nil, // Will be set when user data is available
 	}
 }
 
@@ -55,6 +57,16 @@ func (ts *TMDBService) IsAvailable() bool {
 func (ts *TMDBService) SetUserData(ud UserDataInterface) {
 	if ts != nil {
 		ts.userData = ud
+		// Create pipeline adapter for the user data
+		if ud != nil {
+			// Convert UserDataInterface to PipelineUserDataInterface
+			if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
+				ts.filteringPipeline = NewFilteringPipeline(adapter)
+			} else {
+				// Create a wrapper adapter
+				ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
+			}
+		}
 	}
 }
 
@@ -420,33 +432,23 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		allRecords = append(allRecords, record)
 	}
 
-	// Apply user-defined filtering
+	// Use unified filtering pipeline
 	var filteredRecords []appmodel.CachedStreamRecord
-	if ts.userData != nil && ts.filteringService != nil {
-		// Convert records to FilterRecord interface for FilteringService
-		filterRecords := make([]FilterRecord, 0, len(allRecords))
-		for _, record := range allRecords {
-			filterRecords = append(filterRecords, &tmdbFilterRecord{
-				record:      record,
-				contentType: "series",
-			})
-		}
+	if ts.filteringPipeline != nil {
+		options := PreCachingOptions()
+		options.ContentType = "series"
+		options.ContentID = "" // TMDB doesn't provide IMDB ID
+		options.LogFiltering = true
 
-		// Apply user-defined filtering
-		excludeFilter := ts.filteringService.CreateExcludeFilter(ts.userData)
-		for _, record := range filterRecords {
-			if !excludeFilter(record) {
-				if tr, ok := record.(*tmdbFilterRecord); ok {
-					filteredRecords = append(filteredRecords, tr.record)
-				}
-			}
-		}
+		// Process through unified pipeline
+		filteredRecords, result := ts.filteringPipeline.ProcessCachedStreamRecords(allRecords, options)
 
-		log.Infof("TMDB Service: Filtered %d → %d torrents for TV show %s using user settings", len(allRecords), len(filteredRecords), metaInfo.Name)
+		log.Infof("TMDB Service: Pipeline processed %d → %d torrents for TV show %s (filtered: %d, final: %d)",
+			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
 	} else {
-		// No user data available, use all records
+		// No filtering pipeline available, use all records
 		filteredRecords = allRecords
-		log.Debugf("TMDB Service: No user data available, caching all %d torrents for TV show %s", len(allRecords), metaInfo.Name)
+		log.Debugf("TMDB Service: No filtering pipeline available, caching all %d torrents for TV show %s", len(allRecords), metaInfo.Name)
 	}
 
 	// Cache the filtered results
@@ -554,33 +556,23 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		allRecords = append(allRecords, record)
 	}
 
-	// Apply user-defined filtering
+	// Use unified filtering pipeline
 	var filteredRecords []appmodel.CachedStreamRecord
-	if ts.userData != nil && ts.filteringService != nil {
-		// Convert records to FilterRecord interface for FilteringService
-		filterRecords := make([]FilterRecord, 0, len(allRecords))
-		for _, record := range allRecords {
-			filterRecords = append(filterRecords, &tmdbFilterRecord{
-				record:      record,
-				contentType: "movie",
-			})
-		}
+	if ts.filteringPipeline != nil {
+		options := PreCachingOptions()
+		options.ContentType = "movie"
+		options.ContentID = "" // TMDB doesn't provide IMDB ID
+		options.LogFiltering = true
 
-		// Apply user-defined filtering
-		excludeFilter := ts.filteringService.CreateExcludeFilter(ts.userData)
-		for _, record := range filterRecords {
-			if !excludeFilter(record) {
-				if tr, ok := record.(*tmdbFilterRecord); ok {
-					filteredRecords = append(filteredRecords, tr.record)
-				}
-			}
-		}
+		// Process through unified pipeline
+		filteredRecords, result := ts.filteringPipeline.ProcessCachedStreamRecords(allRecords, options)
 
-		log.Infof("TMDB Service: Filtered %d → %d torrents for %s using user settings", len(allRecords), len(filteredRecords), metaInfo.Name)
+		log.Infof("TMDB Service: Pipeline processed %d → %d torrents for %s (filtered: %d, final: %d)",
+			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
 	} else {
-		// No user data available, use all records
+		// No filtering pipeline available, use all records
 		filteredRecords = allRecords
-		log.Debugf("TMDB Service: No user data available, caching all %d torrents for %s", len(allRecords), metaInfo.Name)
+		log.Debugf("TMDB Service: No filtering pipeline available, caching all %d torrents for %s", len(allRecords), metaInfo.Name)
 	}
 
 	// Cache the filtered results
@@ -622,43 +614,4 @@ func (ts *TMDBService) buildImprovedSearchQuery(title string, year int) string {
 	// Most indexers don't support IMDB ID search or handle it poorly
 
 	return query
-}
-
-// tmdbFilterRecord adapter to implement FilterRecord interface for TMDB service
-type tmdbFilterRecord struct {
-	record      appmodel.CachedStreamRecord
-	contentType string
-}
-
-func (tfr *tmdbFilterRecord) GetTorrent() *prowlarr.Torrent {
-	return tfr.record.Torrent
-}
-
-func (tfr *tmdbFilterRecord) GetTitleInfo() *titleparser.MetaInfo {
-	return tfr.record.TitleInfo
-}
-
-func (tfr *tmdbFilterRecord) GetContentType() string {
-	return tfr.contentType
-}
-
-func (tfr *tmdbFilterRecord) GetMetaInfoIMDB() uint {
-	if tfr.record.MetaInfo != nil {
-		return tfr.record.MetaInfo.IMDBID
-	}
-	return 0
-}
-
-func (tfr *tmdbFilterRecord) GetRequestedSeason() int {
-	if tfr.record.TitleInfo != nil {
-		return tfr.record.TitleInfo.FromSeason
-	}
-	return 0
-}
-
-func (tfr *tmdbFilterRecord) GetRequestedEpisode() int {
-	if tfr.record.TitleInfo != nil {
-		return tfr.record.TitleInfo.Episode
-	}
-	return 0
 }

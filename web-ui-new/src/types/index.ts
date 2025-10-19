@@ -96,6 +96,16 @@ export type TraktResult = {
   }
 }
 
+export type TraktSearchResponse = {
+  query?: string
+  type?: string
+  page?: number
+  limit?: number
+  page_count?: number
+  item_count?: number
+  items: TraktResult[]
+}
+
 export type TorrentDetail = {
   id: string
   title: string

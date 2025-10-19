@@ -58,6 +58,11 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 	titleInfo := r.GetTitleInfo()
 	torrent := r.GetTorrent()
 
+	// Handle nil pointers gracefully
+	if titleInfo == nil || torrent == nil {
+		return 0.0 // Return lowest score for incomplete data
+	}
+
 	// Resolution score (0-120) - Visual quality with 1080p preference
 	resolutionScore := float64(titleInfo.Resolution) / 21.6 // 2160p = 100
 	if titleInfo.Resolution == 1080 {
@@ -139,6 +144,11 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason, requestedEpisode int) float64 {
 	titleInfo := r.GetTitleInfo()
 	torrent := r.GetTorrent()
+
+	// Handle nil pointers gracefully
+	if titleInfo == nil || torrent == nil {
+		return 0.0 // Return lowest score for incomplete data
+	}
 
 	// Episode relevance score (0-200) - Most important for series
 	var episodeScore float64 = 0
@@ -231,9 +241,9 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 }
 
 // isLikelyPlayable returns false when container/codec indicate poor support
-func isLikelyPlayable(ti *titleparser.MetaInfo, t *prowlarr.Torrent) bool {
-	if ti == nil && t == nil {
-		return true
+func isLikelyPlayable(ti *titleparser.MetaInfo, _ *prowlarr.Torrent) bool {
+	if ti == nil {
+		return true // Assume playable if no title info
 	}
 	// Known playable containers
 	playable := map[string]bool{"mkv": true, "mp4": true, "m4v": true, "mov": true, "avi": true}
@@ -262,9 +272,13 @@ func GroupByResolution[T StreamRecordForSorting](records []T, maxPerGroup int) [
 	// Group by resolution
 	resolutionGroups := make(map[int][]T)
 	for _, record := range records {
-		resolution := record.GetTitleInfo().Resolution
-		if resolution == 0 {
-			resolution = 1080 // Default for unknown
+		titleInfo := record.GetTitleInfo()
+		resolution := 1080 // Default for unknown/nil
+		if titleInfo != nil {
+			resolution = titleInfo.Resolution
+			if resolution == 0 {
+				resolution = 1080 // Default for unknown
+			}
 		}
 		resolutionGroups[resolution] = append(resolutionGroups[resolution], record)
 	}

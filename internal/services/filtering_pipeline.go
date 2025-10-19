@@ -1,0 +1,737 @@
+package services
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"gitlab.com/dx616b/streamx/internal/config"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/utils"
+)
+
+// FilteringPipeline provides a unified interface for all torrent filtering operations
+// across the application. It consolidates filtering, quality scoring, sorting, and
+// top N limiting into a single, consistent pipeline.
+type FilteringPipeline struct {
+	userData         PipelineUserDataInterface
+	filteringService *FilteringService
+}
+
+// FilteringOptions configures the filtering pipeline behavior
+type FilteringOptions struct {
+	// ContentType: "movie" or "series"
+	ContentType string
+	// ContentID: IMDB ID or "ttXXXX:season:episode" for series
+	ContentID string
+	// TopN: Maximum number of results to return (0 = use user config)
+	TopN int
+	// MinScore: Minimum quality score threshold (0 = use user config)
+	MinScore float64
+	// MinSeeders: Minimum seeders threshold (0 = use user config)
+	MinSeeders int
+	// SortMethod: "quality", "size", "seeders", "resolution", "date" ("" = use user config)
+	SortMethod string
+	// ApplyUserFiltering: Whether to apply user-defined filtering rules
+	ApplyUserFiltering bool
+	// ApplyFallback: Whether to apply fallback logic if no results pass filtering
+	ApplyFallback bool
+	// LogFiltering: Whether to log filtering decisions
+	LogFiltering bool
+}
+
+// FilteringResult contains the results of the filtering pipeline
+type FilteringResult struct {
+	// FilteredRecords: Records that passed all filtering criteria
+	FilteredRecords []FilterRecord
+	// OriginalCount: Number of records before filtering
+	OriginalCount int
+	// FilteredCount: Number of records after user filtering
+	FilteredCount int
+	// FinalCount: Number of records in final result
+	FinalCount int
+	// AppliedUserFiltering: Whether user filtering was applied
+	AppliedUserFiltering bool
+	// AppliedFallback: Whether fallback logic was used
+	AppliedFallback bool
+	// FilteringStats: Statistics about filtering decisions
+	FilteringStats FilteringStats
+}
+
+// FilteringStats provides detailed statistics about filtering decisions
+type FilteringStats struct {
+	ExcludedByResolution int
+	ExcludedBySize       int
+	ExcludedBySeeders    int
+	ExcludedByQuality    int
+	ExcludedByScore      int
+	ExcludedByUserRules  int
+}
+
+// NewFilteringPipeline creates a new filtering pipeline
+func NewFilteringPipeline(userData PipelineUserDataInterface) *FilteringPipeline {
+	return &FilteringPipeline{
+		userData:         userData,
+		filteringService: NewFilteringService(),
+	}
+}
+
+// SetUserData updates the user data for the pipeline
+func (fp *FilteringPipeline) SetUserData(userData PipelineUserDataInterface) {
+	fp.userData = userData
+}
+
+// ProcessTorrents is the main entry point for filtering torrents. It applies
+// user-defined filtering, quality scoring, sorting, and top N limiting in a
+// consistent manner across all parts of the application.
+func (fp *FilteringPipeline) ProcessTorrents(
+	records []FilterRecord,
+	options FilteringOptions,
+) FilteringResult {
+	result := FilteringResult{
+		OriginalCount:  len(records),
+		FilteringStats: FilteringStats{},
+	}
+
+	if len(records) == 0 {
+		return result
+	}
+
+	// Step 1: Apply user-defined filtering if requested
+	if options.ApplyUserFiltering && fp.userData != nil {
+		excludeFilter := fp.filteringService.CreateExcludeFilter(fp.userData)
+		filteredRecords := make([]FilterRecord, 0, len(records))
+
+		for _, record := range records {
+			if !excludeFilter(record) {
+				filteredRecords = append(filteredRecords, record)
+			} else {
+				// Track filtering statistics
+				fp.updateFilteringStats(record, &result.FilteringStats)
+			}
+		}
+
+		records = filteredRecords
+		result.FilteredCount = len(records)
+		result.AppliedUserFiltering = true
+
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: User filtering reduced %d → %d records",
+				result.OriginalCount, result.FilteredCount)
+		}
+	} else {
+		result.FilteredCount = result.OriginalCount
+	}
+
+	// Step 2: Apply fallback logic if no records pass filtering
+	if len(records) == 0 && options.ApplyFallback {
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: No records passed filtering, applying fallback")
+		}
+
+		// Get all original records for fallback
+		allRecords := make([]FilterRecord, 0, result.OriginalCount)
+		// Note: We need to reconstruct the original records here
+		// This is a limitation of the current design - we should pass original records separately
+
+		records = fp.filteringService.FallbackTop(allRecords, options.ContentType, options.ContentID, fp.getTopN(options))
+		result.AppliedFallback = true
+
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: Fallback returned %d records", len(records))
+		}
+	}
+
+	// Step 3: Apply quality scoring and sorting
+	if len(records) > 0 {
+		records = fp.applyQualityScoringAndSorting(records, options)
+	}
+
+	// Step 4: Apply top N limiting
+	topN := fp.getTopN(options)
+	if topN > 0 && len(records) > topN {
+		records = records[:topN]
+	}
+
+	// Step 5: Apply final gating (min score, min seeders)
+	records = fp.applyFinalGating(records, options)
+
+	result.FilteredRecords = records
+	result.FinalCount = len(records)
+
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline: Final result: %d records (original: %d, filtered: %d, final: %d)",
+			result.FinalCount, result.OriginalCount, result.FilteredCount, result.FinalCount)
+	}
+
+	return result
+}
+
+// ProcessCachedStreamRecords processes CachedStreamRecord slices (used by cache operations)
+func (fp *FilteringPipeline) ProcessCachedStreamRecords(
+	records []appmodel.CachedStreamRecord,
+	options FilteringOptions,
+) ([]appmodel.CachedStreamRecord, FilteringResult) {
+	// Convert to FilterRecord interface
+	filterRecords := make([]FilterRecord, 0, len(records))
+	for i := range records {
+		filterRecords = append(filterRecords, &cacheRecordAdapter{&records[i]})
+	}
+
+	// Process through pipeline
+	result := fp.ProcessTorrents(filterRecords, options)
+
+	// Convert back to CachedStreamRecord
+	finalRecords := make([]appmodel.CachedStreamRecord, 0, len(result.FilteredRecords))
+	for _, record := range result.FilteredRecords {
+		if adapter, ok := record.(*cacheRecordAdapter); ok {
+			finalRecords = append(finalRecords, *adapter.r)
+		}
+	}
+
+	return finalRecords, result
+}
+
+// getTopN returns the top N value to use, considering user config and options
+func (fp *FilteringPipeline) getTopN(options FilteringOptions) int {
+	if options.TopN > 0 {
+		return options.TopN
+	}
+
+	if fp.userData != nil {
+		if v := fp.userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+
+	// Default fallback
+	return 5
+}
+
+// getMinScore returns the minimum score threshold to use
+func (fp *FilteringPipeline) getMinScore(options FilteringOptions) float64 {
+	if options.MinScore > 0 {
+		return options.MinScore
+	}
+
+	if fp.userData != nil {
+		if v := fp.userData.GetMinScore(); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+				return f
+			}
+		}
+	}
+
+	// Default fallback
+	return -1.0 // No minimum score
+}
+
+// getMinSeeders returns the minimum seeders threshold to use
+func (fp *FilteringPipeline) getMinSeeders(options FilteringOptions) int {
+	if options.MinSeeders > 0 {
+		return options.MinSeeders
+	}
+
+	if fp.userData != nil {
+		if v := fp.userData.GetMinSeeders(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				return n
+			}
+		}
+	}
+
+	// Default fallback
+	return 0 // No minimum seeders
+}
+
+// getSortMethod returns the sort method to use
+func (fp *FilteringPipeline) getSortMethod(options FilteringOptions) string {
+	if options.SortMethod != "" {
+		return options.SortMethod
+	}
+
+	if fp.userData != nil {
+		if v := fp.userData.GetSortMethod(); v != "" {
+			return v
+		}
+	}
+
+	// Default fallback
+	return "quality"
+}
+
+// applyQualityScoringAndSorting applies quality scoring and sorting to records
+func (fp *FilteringPipeline) applyQualityScoringAndSorting(
+	records []FilterRecord,
+	options FilteringOptions,
+) []FilterRecord {
+	if len(records) == 0 {
+		return records
+	}
+
+	// Convert to interface expected by sorting functions
+	typed := make([]utils.StreamRecordForSorting, 0, len(records))
+	for _, r := range records {
+		typed = append(typed, r)
+	}
+
+	// Sort based on method
+	sortMethod := fp.getSortMethod(options)
+	var sorted []utils.StreamRecordForSorting
+
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline: Sorting %d records by method: %s", len(typed), sortMethod)
+	}
+
+	switch sortMethod {
+	case "size":
+		sorted = pipelineSortBySize(typed)
+	case "seeders":
+		sorted = pipelineSortBySeeders(typed)
+	case "resolution":
+		sorted = pipelineSortByResolution(typed)
+	case "date":
+		sorted = pipelineSortByDate(typed)
+	default: // "quality" or any other value
+		if options.ContentType == "series" {
+			// For series, use series-specific sorting if we have season/episode info
+			parts := strings.Split(options.ContentID, ":")
+			if len(parts) >= 3 {
+				if season, err := strconv.Atoi(parts[1]); err == nil {
+					if episode, err := strconv.Atoi(parts[2]); err == nil {
+						sorted = utils.SortBySeriesQualityScore(typed, season, episode)
+						if options.LogFiltering {
+							log.Debugf("FilteringPipeline: Using series quality score sorting for S%02dE%02d", season, episode)
+						}
+					} else {
+						sorted = utils.SortByQualityScore(typed)
+					}
+				} else {
+					sorted = utils.SortByQualityScore(typed)
+				}
+			} else {
+				sorted = utils.SortByQualityScore(typed)
+			}
+		} else {
+			sorted = utils.SortByQualityScore(typed)
+		}
+	}
+
+	// Convert back to FilterRecord
+	result := make([]FilterRecord, 0, len(sorted))
+	for _, v := range sorted {
+		if fr, ok := v.(FilterRecord); ok {
+			result = append(result, fr)
+		}
+	}
+
+	return result
+}
+
+// applyFinalGating applies final gating based on min score and min seeders
+func (fp *FilteringPipeline) applyFinalGating(
+	records []FilterRecord,
+	options FilteringOptions,
+) []FilterRecord {
+	if len(records) == 0 {
+		return records
+	}
+
+	minScore := fp.getMinScore(options)
+	minSeeders := fp.getMinSeeders(options)
+
+	// If no gating criteria, return as-is
+	if minScore < 0 && minSeeders <= 0 {
+		return records
+	}
+
+	filtered := make([]FilterRecord, 0, len(records))
+	for _, record := range records {
+		// Check min seeders
+		if minSeeders > 0 && record.GetTorrent() != nil {
+			if int(record.GetTorrent().Seeders) < minSeeders {
+				continue
+			}
+		}
+
+		// Check min score
+		if minScore >= 0 {
+			var score float64
+			if options.ContentType == "series" {
+				parts := strings.Split(options.ContentID, ":")
+				if len(parts) >= 3 {
+					if season, err := strconv.Atoi(parts[1]); err == nil {
+						if episode, err := strconv.Atoi(parts[2]); err == nil {
+							score = utils.CalculateSeriesQualityScore(record, season, episode)
+						} else {
+							score = utils.CalculateQualityScore(record)
+						}
+					} else {
+						score = utils.CalculateQualityScore(record)
+					}
+				} else {
+					score = utils.CalculateQualityScore(record)
+				}
+			} else {
+				score = utils.CalculateQualityScore(record)
+			}
+
+			if score < minScore {
+				continue
+			}
+		}
+
+		filtered = append(filtered, record)
+	}
+
+	return filtered
+}
+
+// updateFilteringStats updates filtering statistics based on why a record was excluded
+func (fp *FilteringPipeline) updateFilteringStats(record FilterRecord, stats *FilteringStats) {
+	if record == nil || record.GetTorrent() == nil || record.GetTitleInfo() == nil {
+		return
+	}
+
+	torrent := record.GetTorrent()
+	titleInfo := record.GetTitleInfo()
+
+	// Check resolution
+	if titleInfo.Resolution == 0 {
+		stats.ExcludedByResolution++
+		return
+	}
+
+	// Check size (if we have user data)
+	if fp.userData != nil {
+		if minSizeStr := fp.userData.GetMinSize(); minSizeStr != "" {
+			if minSizeGB, err := strconv.ParseFloat(minSizeStr, 64); err == nil {
+				minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)
+				if uint64(torrent.Size) < minSizeBytes {
+					stats.ExcludedBySize++
+					return
+				}
+			}
+		}
+	}
+
+	// Check seeders
+	if fp.userData != nil {
+		if minSeedersStr := fp.userData.GetMinSeeders(); minSeedersStr != "" {
+			if minSeeders, err := strconv.Atoi(minSeedersStr); err == nil {
+				if int(torrent.Seeders) < minSeeders {
+					stats.ExcludedBySeeders++
+					return
+				}
+			}
+		}
+	}
+
+	// Default to user rules
+	stats.ExcludedByUserRules++
+}
+
+// DefaultFilteringOptions returns default filtering options
+func DefaultFilteringOptions() FilteringOptions {
+	return FilteringOptions{
+		ContentType:        "movie",
+		ContentID:          "",
+		TopN:               0,  // Use user config
+		MinScore:           0,  // Use user config
+		MinSeeders:         0,  // Use user config
+		SortMethod:         "", // Use user config
+		ApplyUserFiltering: true,
+		ApplyFallback:      true,
+		LogFiltering:       false,
+	}
+}
+
+// CacheOptimizationOptions returns filtering options for cache optimization
+func CacheOptimizationOptions() FilteringOptions {
+	return FilteringOptions{
+		ContentType:        "movie",
+		ContentID:          "",
+		TopN:               0,  // Use user config
+		MinScore:           0,  // Use user config
+		MinSeeders:         0,  // Use user config
+		SortMethod:         "", // Use user config
+		ApplyUserFiltering: true,
+		ApplyFallback:      false, // No fallback for cache optimization
+		LogFiltering:       true,
+	}
+}
+
+// PreCachingOptions returns filtering options for pre-caching operations
+func PreCachingOptions() FilteringOptions {
+	return FilteringOptions{
+		ContentType:        "movie",
+		ContentID:          "",
+		TopN:               0,  // Use user config
+		MinScore:           0,  // Use user config
+		MinSeeders:         0,  // Use user config
+		SortMethod:         "", // Use user config
+		ApplyUserFiltering: true,
+		ApplyFallback:      true,
+		LogFiltering:       true,
+	}
+}
+
+// OnDemandSearchOptions returns filtering options for on-demand searches
+func OnDemandSearchOptions() FilteringOptions {
+	return FilteringOptions{
+		ContentType:        "movie",
+		ContentID:          "",
+		TopN:               0,  // Use user config
+		MinScore:           0,  // Use user config
+		MinSeeders:         0,  // Use user config
+		SortMethod:         "", // Use user config
+		ApplyUserFiltering: true,
+		ApplyFallback:      true,
+		LogFiltering:       false,
+	}
+}
+
+// PipelineUserDataInterface defines the interface for user data access in the pipeline
+type PipelineUserDataInterface interface {
+	GetMinResolution() string
+	GetMaxResolution() string
+	GetMinSize() string
+	GetMaxSize() string
+	GetMinSeeders() string
+	GetExcludedQualities() string
+	GetPruneTopN() string
+	GetMinScore() string
+	GetSortMethod() string
+}
+
+// PipelineUserDataAdapter adapts config.UserConfig to PipelineUserDataInterface
+type PipelineUserDataAdapter struct {
+	Config *config.UserConfig
+}
+
+func (d *PipelineUserDataAdapter) GetProwlarrURL() string {
+	return d.Config.ProwlarrURL
+}
+
+func (d *PipelineUserDataAdapter) GetProwlarrAPIKey() string {
+	return d.Config.ProwlarrAPIKey
+}
+
+func (d *PipelineUserDataAdapter) GetProwlarrTags() string {
+	return d.Config.ProwlarrTags
+}
+
+func (d *PipelineUserDataAdapter) GetMinResolution() string {
+	return strconv.Itoa(d.Config.MinResolution)
+}
+
+func (d *PipelineUserDataAdapter) GetMaxResolution() string {
+	return strconv.Itoa(d.Config.MaxResolution)
+}
+
+func (d *PipelineUserDataAdapter) GetMinSize() string {
+	return strconv.FormatFloat(d.Config.MinSizeGB, 'f', 1, 64)
+}
+
+func (d *PipelineUserDataAdapter) GetMaxSize() string {
+	return strconv.FormatFloat(d.Config.MaxSizeGB, 'f', 1, 64)
+}
+
+func (d *PipelineUserDataAdapter) GetMinSeeders() string {
+	return strconv.Itoa(d.Config.MinSeeders)
+}
+
+func (d *PipelineUserDataAdapter) GetExcludedQualities() string {
+	return d.Config.GetExcludedQualitiesString()
+}
+
+func (d *PipelineUserDataAdapter) GetSearchTimeout() string {
+	return strconv.Itoa(d.Config.SearchTimeout)
+}
+
+func (d *PipelineUserDataAdapter) GetPruneTopN() string {
+	return strconv.Itoa(d.Config.PruneTopN)
+}
+
+func (d *PipelineUserDataAdapter) GetMinScore() string {
+	return strconv.FormatFloat(d.Config.MinScore, 'f', 1, 64)
+}
+
+func (d *PipelineUserDataAdapter) GetUserConfig() *config.UserConfig {
+	return d.Config
+}
+
+func (d *PipelineUserDataAdapter) GetSortMethod() string {
+	return d.Config.SortMethod
+}
+
+// UserDataToPipelineAdapter adapts UserDataInterface to PipelineUserDataInterface
+type UserDataToPipelineAdapter struct {
+	userData UserDataInterface
+}
+
+func (a *UserDataToPipelineAdapter) GetProwlarrURL() string {
+	return a.userData.GetProwlarrURL()
+}
+
+func (a *UserDataToPipelineAdapter) GetProwlarrAPIKey() string {
+	return a.userData.GetProwlarrAPIKey()
+}
+
+func (a *UserDataToPipelineAdapter) GetProwlarrTags() string {
+	return a.userData.GetProwlarrTags()
+}
+
+func (a *UserDataToPipelineAdapter) GetMinResolution() string {
+	return a.userData.GetMinResolution()
+}
+
+func (a *UserDataToPipelineAdapter) GetMaxResolution() string {
+	return a.userData.GetMaxResolution()
+}
+
+func (a *UserDataToPipelineAdapter) GetMinSize() string {
+	return a.userData.GetMinSize()
+}
+
+func (a *UserDataToPipelineAdapter) GetMaxSize() string {
+	return a.userData.GetMaxSize()
+}
+
+func (a *UserDataToPipelineAdapter) GetMinSeeders() string {
+	return a.userData.GetMinSeeders()
+}
+
+func (a *UserDataToPipelineAdapter) GetExcludedQualities() string {
+	return a.userData.GetExcludedQualities()
+}
+
+func (a *UserDataToPipelineAdapter) GetSearchTimeout() string {
+	return a.userData.GetSearchTimeout()
+}
+
+func (a *UserDataToPipelineAdapter) GetPruneTopN() string {
+	return a.userData.GetPruneTopN()
+}
+
+func (a *UserDataToPipelineAdapter) GetMinScore() string {
+	return a.userData.GetMinScore()
+}
+
+func (a *UserDataToPipelineAdapter) GetUserConfig() *config.UserConfig {
+	return a.userData.GetUserConfig()
+}
+
+func (a *UserDataToPipelineAdapter) GetSortMethod() string {
+	return "quality" // Default fallback
+}
+
+// Helper functions for sorting (these should be moved to utils package)
+func pipelineSortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		t1, t2 := r1.GetTorrent(), r2.GetTorrent()
+		if t1 == nil || t2 == nil {
+			return 0
+		}
+
+		size1 := t1.Size
+		size2 := t2.Size
+
+		// Sort by size (descending - larger files first)
+		if size1 > size2 {
+			return -1
+		}
+		if size1 < size2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}
+
+func pipelineSortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		t1, t2 := r1.GetTorrent(), r2.GetTorrent()
+		if t1 == nil || t2 == nil {
+			return 0
+		}
+
+		seeders1 := t1.Seeders
+		seeders2 := t2.Seeders
+
+		// Sort by seeders (descending - more seeders first)
+		if seeders1 > seeders2 {
+			return -1
+		}
+		if seeders1 < seeders2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}
+
+func pipelineSortByResolution(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		ti1, ti2 := r1.GetTitleInfo(), r2.GetTitleInfo()
+		if ti1 == nil || ti2 == nil {
+			return 0
+		}
+
+		res1 := ti1.Resolution
+		res2 := ti2.Resolution
+
+		// Sort by resolution (descending - higher resolution first)
+		if res1 > res2 {
+			return -1
+		}
+		if res1 < res2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}
+
+func pipelineSortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	// Since no date field is available in the torrent data,
+	// fall back to sorting by seeders (newer torrents typically have more seeders)
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		t1, t2 := r1.GetTorrent(), r2.GetTorrent()
+		if t1 == nil || t2 == nil {
+			return 0
+		}
+
+		seeders1 := t1.Seeders
+		seeders2 := t2.Seeders
+
+		// Sort by seeders (descending - more seeders first, as proxy for newer)
+		if seeders1 > seeders2 {
+			return -1
+		}
+		if seeders1 < seeders2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}

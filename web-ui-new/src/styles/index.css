@@ -367,6 +367,118 @@ button:disabled {
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.1);
 }
 
+/* Genre Suggestions */
+.genre-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.genre-label {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  margin-right: 4px;
+}
+
+.genre-tag {
+  padding: 4px 8px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  text-transform: capitalize;
+}
+
+.genre-tag:hover {
+  background: #334155;
+  border-color: #475569;
+  color: #e2e8f0;
+}
+
+.genre-tag.active {
+  background: #3b82f6;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.genre-tag:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.genre-tag:disabled:hover {
+  background: #1e293b;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+/* Pagination Styles */
+.pagination-section {
+  margin-top: 32px;
+  padding: 24px;
+  background: #1f2937;
+  border-radius: 8px;
+  border: 1px solid #374151;
+}
+
+.pagination-info {
+  text-align: center;
+  margin-bottom: 16px;
+  color: #9ca3af;
+  font-size: 14px;
+}
+
+.pagination-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+}
+
+.pagination-btn {
+  padding: 10px 20px;
+  background: #374151;
+  border: 1px solid #4b5563;
+  border-radius: 6px;
+  color: #e2e8f0;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  min-width: 100px;
+}
+
+.pagination-btn:hover:not(:disabled) {
+  background: #4b5563;
+  border-color: #6b7280;
+  color: #ffffff;
+}
+
+.pagination-btn:disabled {
+  background: #1f2937;
+  border-color: #374151;
+  color: #6b7280;
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.pagination-page {
+  padding: 10px 16px;
+  background: #111827;
+  border: 1px solid #374151;
+  border-radius: 6px;
+  color: #e2e8f0;
+  font-weight: 600;
+  min-width: 60px;
+  text-align: center;
+}
+
 /* Stats Grid */
 .stats-grid {
   display: grid;

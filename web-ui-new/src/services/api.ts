@@ -44,63 +44,32 @@ class ApiClient {
       return this.get('/trakt/search', params)
     } else {
       params = {}
-      const scope = opts.scope || 'search'
-      
-      if (scope === 'search' || scope === 'discovery') {
-        // Text search or discovery mode
-        params.scope = scope // Add scope parameter
-        if (opts.query && opts.query.trim()) {
-          params.q = opts.query.trim()
-        }
-        // Apply type mapping for search/discovery modes too
-        if (opts.type && opts.type !== 'all') {
-          if (opts.type === 'series') {
-            params.type = 'shows'
-          } else if (opts.type === 'movie') {
-            params.type = 'movies'
-          } else {
-            params.type = opts.type
-          }
-        }
-        if (opts.page) params.page = opts.page
-        if (opts.limit) params.limit = opts.limit
-        if (opts.mode) params.mode = opts.mode
-        // Default to non-strict filtering for better search results
-        params.strict = opts.strict !== undefined ? opts.strict : false
-        // Add new filtering parameters
-        if (opts.years) params.years = opts.years
-        if (opts.genres) params.genres = opts.genres
-        if (opts.languages) params.languages = opts.languages
-        if (opts.ratings) params.ratings = opts.ratings
-        return this.get('/trakt/search', params)
-      } else {
-        // Scope-based endpoints (trending, popular, anticipated)
-        if (opts.type) {
-          if (opts.type === 'series') {
-            params.type = 'shows'
-          } else if (opts.type === 'movie') {
-            params.type = 'movies'
-          } else {
-            params.type = opts.type
-          }
-        }
-        if (opts.limit) params.limit = opts.limit
-        
-        switch (scope) {
-          case 'trending':
-            return this.get('/trakt/trending', params)
-          case 'popular':
-            return this.get('/trakt/popular', params)
-          case 'anticipated':
-            return this.get('/trakt/anticipated', params)
-          default:
-            // Fallback to search if unknown scope
-            if (opts.query && opts.query.trim()) {
-              params.q = opts.query.trim()
-            }
-            return this.get('/trakt/search', params)
+      // Unified search mode (no scope parameter needed)
+      // Both text search and filtered discovery use the same endpoint
+      if (opts.query && opts.query.trim()) {
+        params.q = opts.query.trim()
+      }
+      // Apply type mapping for search/discovery modes too
+      if (opts.type && opts.type !== 'all') {
+        if (opts.type === 'series') {
+          params.type = 'shows'
+        } else if (opts.type === 'movie') {
+          params.type = 'movies'
+        } else {
+          params.type = opts.type
         }
       }
+      if (opts.page) params.page = opts.page
+      if (opts.limit) params.limit = opts.limit
+      if (opts.mode) params.mode = opts.mode
+      // Default to non-strict filtering for better search results
+      params.strict = opts.strict !== undefined ? opts.strict : false
+      // Add new filtering parameters
+      if (opts.years) params.years = opts.years
+      if (opts.genres) params.genres = opts.genres
+      if (opts.languages) params.languages = opts.languages
+      if (opts.ratings) params.ratings = opts.ratings
+      return this.get('/trakt/search', params)
     }
   }
 

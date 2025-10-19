@@ -32,6 +32,7 @@ type CacheService struct {
 	tmdbService             *TMDBService
 	episodeDiscoveryService *EpisodeDiscoveryService
 	episodeCoverageService  *EpisodeCoverageService
+	filteringPipeline       *FilteringPipeline
 
 	// defaultPruneTopN used when no per-entry override exists
 	defaultPruneTopN int
@@ -102,8 +103,9 @@ type CacheStats struct {
 // NewCacheService creates a new cache service
 func NewCacheService(primaryCache *cache.PersistentCache, database *database.Database) *CacheService {
 	return &CacheService{
-		primaryCache: primaryCache,
-		database:     database,
+		primaryCache:      primaryCache,
+		database:          database,
+		filteringPipeline: nil, // Will be set when user data is available
 	}
 }
 
@@ -139,6 +141,12 @@ func (cs *CacheService) SetUserCacheMinSeeders(cacheMinSeeders int) {
 	}
 	cs.defaultMinSeeders = cacheMinSeeders
 	log.Debugf("Cache Service: Set user CacheMinSeeders to %d", cacheMinSeeders)
+}
+
+// SetFilteringPipeline sets the filtering pipeline for consistent filtering behavior
+func (cs *CacheService) SetFilteringPipeline(pipeline *FilteringPipeline) {
+	cs.filteringPipeline = pipeline
+	log.Debugf("Cache Service: Set filtering pipeline")
 }
 
 // GetDefaultMinSeeders returns the configured global default minimum seeders
@@ -802,42 +810,84 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 		}
 		entries = filteredEntries
 
-		// Determine per-entry pruneTopN and per-entry minScore.
-		// NOTE: minSeeders is intentionally ignored here; the system uses a single
-		// global minSeeders configured via YAML/UI and available at runtime via
-		// CacheService.GetDefaultMinSeeders().
-		entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
-		if entryTopN <= 0 {
-			entryTopN = topN
-		}
-
-		// Adapt to SortByQualityScore expectations
-		typed := make([]utils.StreamRecordForSorting, 0, len(entries))
-		for i := range entries {
-			// Create lightweight adapter implementing GetTorrent/GetTitleInfo
-			typed = append(typed, &cacheRecordAdapter{&entries[i]})
-		}
-
-		sorted := utils.SortByQualityScore(typed)
-
-		// Convert back to canonical slice while applying entryMinScore and minSeeders gating
-		pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
-		for i := 0; i < len(sorted) && len(pruned) < entryTopN; i++ {
-			if ada, ok := sorted[i].(*cacheRecordAdapter); ok {
-				// Apply global minSeeders gating enforced by CacheService
-				if cs.defaultMinSeedersOrDefault() > 0 {
-					if int(ada.r.Torrent.Seeders) < cs.defaultMinSeedersOrDefault() {
-						continue
-					}
+		// Use unified filtering pipeline for consistent behavior
+		var pruned []appmodel.CachedStreamRecord
+		var result FilteringResult
+		if cs.filteringPipeline != nil {
+			// Determine content type and ID from cache key
+			contentType := "movie"
+			contentID := ""
+			if strings.HasPrefix(cacheKey, "series:") {
+				contentType = "series"
+				// Extract IMDB ID from series cache key
+				parts := strings.Split(cacheKey, ":")
+				if len(parts) >= 2 {
+					contentID = parts[1]
 				}
-				// If entryMinScore is set, compute score and skip if below
-				if entryMinScore >= 0 {
-					score := utils.CalculateQualityScore(ada)
-					if score < entryMinScore {
-						continue
-					}
+			} else if strings.HasPrefix(cacheKey, "movie:") {
+				// Extract IMDB ID from movie cache key
+				parts := strings.Split(cacheKey, ":")
+				if len(parts) >= 2 {
+					contentID = parts[1]
 				}
-				pruned = append(pruned, *ada.r)
+			}
+
+			// Get per-entry configuration
+			entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
+			if entryTopN <= 0 {
+				entryTopN = topN
+			}
+
+			// Configure pipeline options for cache optimization
+			// Use lenient filtering during cache optimization to avoid deleting all entries
+			options := CacheOptimizationOptions()
+			options.ContentType = contentType
+			options.ContentID = contentID
+			options.TopN = entryTopN
+			options.MinScore = entryMinScore
+			options.MinSeeders = cs.defaultMinSeedersOrDefault()
+			options.LogFiltering = false // Reduce log noise during optimization
+
+			// Process through unified pipeline
+			pruned, result = cs.filteringPipeline.ProcessCachedStreamRecords(entries, options)
+
+			log.Debugf("Cache optimization: Pipeline processed %d → %d entries for %s (filtered: %d, final: %d)",
+				len(entries), len(pruned), cacheKey, result.FilteredCount, result.FinalCount)
+		} else {
+			// Fallback to old logic if no pipeline available
+			entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
+			if entryTopN <= 0 {
+				entryTopN = topN
+			}
+
+			// Adapt to SortByQualityScore expectations
+			typed := make([]utils.StreamRecordForSorting, 0, len(entries))
+			for i := range entries {
+				// Create lightweight adapter implementing GetTorrent/GetTitleInfo
+				typed = append(typed, &cacheRecordAdapter{&entries[i]})
+			}
+
+			sorted := utils.SortByQualityScore(typed)
+
+			// Convert back to canonical slice while applying entryMinScore and minSeeders gating
+			pruned = make([]appmodel.CachedStreamRecord, 0, entryTopN)
+			for i := 0; i < len(sorted) && len(pruned) < entryTopN; i++ {
+				if ada, ok := sorted[i].(*cacheRecordAdapter); ok {
+					// Apply global minSeeders gating enforced by CacheService
+					if cs.defaultMinSeedersOrDefault() > 0 {
+						if int(ada.r.Torrent.Seeders) < cs.defaultMinSeedersOrDefault() {
+							continue
+						}
+					}
+					// If entryMinScore is set, compute score and skip if below
+					if entryMinScore >= 0 {
+						score := utils.CalculateQualityScore(ada)
+						if score < entryMinScore {
+							continue
+						}
+					}
+					pruned = append(pruned, *ada.r)
+				}
 			}
 		}
 

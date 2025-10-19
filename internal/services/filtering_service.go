@@ -74,8 +74,8 @@ type FilterRecord interface {
 // User config is the single source of truth - no global fallbacks
 func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r FilterRecord) bool {
 	return func(r FilterRecord) bool {
-		// Minimal defensive checks
-		if r == nil || r.GetTorrent() == nil || r.GetTitleInfo() == nil {
+		// Minimal defensive checks - only reject if torrent is missing
+		if r == nil || r.GetTorrent() == nil {
 			return true
 		}
 
@@ -147,7 +147,10 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 		}
 
 		// Resolution - reject torrents with unknown resolution
-		res := titleInfo.Resolution
+		var res int
+		if titleInfo != nil {
+			res = titleInfo.Resolution
+		}
 		if res == 0 {
 			log.Debugf("FilteringService: Excluded torrent '%s' - unknown resolution (no resolution detected in title)",
 				torrent.Title)

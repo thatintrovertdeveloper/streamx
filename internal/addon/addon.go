@@ -484,6 +484,13 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 				log.Infof("Addon: Updated CacheService with user CacheMinSeeders setting: %d", n)
 			}
 		}
+
+		// Set filtering pipeline on CacheService for unified filtering
+		if add.defaultUserData != nil {
+			pipeline := services.NewFilteringPipeline(&services.PipelineUserDataAdapter{Config: add.defaultUserData.GetUserConfig()})
+			add.cacheService.SetFilteringPipeline(pipeline)
+			log.Infof("Addon: Set filtering pipeline on CacheService for unified filtering")
+		}
 	}
 }
 
@@ -1203,6 +1210,11 @@ func New(opts ...Option) *Addon {
 				log.Infof("CacheService: Set user CacheMinSeeders=%d from YAML", n)
 			}
 		}
+
+		// Set filtering pipeline on CacheService for unified filtering
+		pipeline := services.NewFilteringPipeline(&services.PipelineUserDataAdapter{Config: addon.defaultUserData.GetUserConfig()})
+		addon.cacheService.SetFilteringPipeline(pipeline)
+		log.Infof("Addon: Set filtering pipeline on CacheService for unified filtering")
 	}
 
 	// Initialize episode discovery/coverage services and series service
@@ -1794,10 +1806,22 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 	// If no results found with specific cache key, try multiple fallback strategies
 	if len(unfilteredRecords) == 0 {
-		// Try global cache key as fallback
-		globalCacheKey := add.cacheService.GetGlobalCacheKey(contentType, contentID)
-		log.Debugf("Pipeline: Trying global cache fallback with key: %s", globalCacheKey)
-		unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, globalCacheKey)
+		// For movies, try the exact cache key format used by pre-caching first
+		if contentType == "movie" {
+			movieCacheKey := fmt.Sprintf("movie:%s", contentID)
+			log.Debugf("Pipeline: Trying movie-specific cache key: %s", movieCacheKey)
+			unfilteredRecords = add.getCachedStreamRecords(movieCacheKey)
+			if len(unfilteredRecords) > 0 {
+				log.Infof("Pipeline: Found %d cached movie results using pre-cache key: %s", len(unfilteredRecords), movieCacheKey)
+			}
+		}
+
+		// If still no results, try global cache key as fallback
+		if len(unfilteredRecords) == 0 {
+			globalCacheKey := add.cacheService.GetGlobalCacheKey(contentType, contentID)
+			log.Debugf("Pipeline: Trying global cache fallback with key: %s", globalCacheKey)
+			unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, globalCacheKey)
+		}
 
 		// If still no results, try simple cache key format (used by PersistResults)
 		if len(unfilteredRecords) == 0 {
@@ -2120,6 +2144,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Build results for Stremio response
 	results := make([]StreamItem, 0, maxStreamsResult)
 	for i, r := range records {
+		// Skip records with missing essential data
+		if r == nil || r.Torrent == nil || r.TitleInfo == nil {
+			log.Debugf("Pipeline: Skipping torrent %d - missing essential data", i+1)
+			continue
+		}
+
 		// Skip torrents without InfoHash
 		if r.Torrent.InfoHash == "" {
 			log.Debugf("Pipeline: Skipping torrent %d - no InfoHash available", i+1)

@@ -16,17 +16,20 @@ import (
 
 // CacheOptimizationService handles cache optimization and cleanup
 type CacheOptimizationService struct {
-	database         *database.Database
-	userConfig       *config.UserConfig
-	filteringService *FilteringService
+	database          *database.Database
+	userConfig        *config.UserConfig
+	filteringService  *FilteringService
+	filteringPipeline *FilteringPipeline
 }
 
 // NewCacheOptimizationService creates a new cache optimization service
 func NewCacheOptimizationService(db *database.Database) *CacheOptimizationService {
+	userConfig := config.DefaultUserConfig()
 	return &CacheOptimizationService{
-		database:         db,
-		userConfig:       config.DefaultUserConfig(),
-		filteringService: NewFilteringService(),
+		database:          db,
+		userConfig:        userConfig,
+		filteringService:  NewFilteringService(),
+		filteringPipeline: NewFilteringPipeline(&PipelineUserDataAdapter{Config: userConfig}),
 	}
 }
 
@@ -34,6 +37,7 @@ func NewCacheOptimizationService(db *database.Database) *CacheOptimizationServic
 func (cos *CacheOptimizationService) SetUserConfig(userConfig *config.UserConfig) {
 	if userConfig != nil {
 		cos.userConfig = userConfig
+		cos.filteringPipeline.SetUserData(&PipelineUserDataAdapter{Config: userConfig})
 	}
 }
 
@@ -209,43 +213,10 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 		return beforeCount, beforeCount, nil
 	}
 
-	// Apply user-defined filtering first (same as on-demand searches and pre-caching)
-	defaultUserConfig := config.DefaultUserConfig()
-	defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
-	excludeFilter := cos.filteringService.CreateExcludeFilter(defaultUserData)
-
-	filteredEntries := make([]appmodel.CachedStreamRecord, 0, len(entries))
-	for _, e := range entries {
-		// Adapt to FilterRecord interface
-		adapter := &cacheRecordAdapter{&e}
-		if !excludeFilter(adapter) {
-			// Also drop explicit zero-seeder torrents
-			if e.Torrent != nil && int(e.Torrent.Seeders) > 0 {
-				filteredEntries = append(filteredEntries, e)
-			}
-		}
-	}
-
-	// If no entries pass filtering, delete the cache entry
-	if len(filteredEntries) == 0 {
-		if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
-			log.Errorf("Cache Optimization: failed to delete empty cache row %s: %v", entry.CacheKey, err)
-		} else {
-			log.Infof("Cache Optimization: deleted empty cache row %s (all records excluded by user filtering)", entry.CacheKey)
-		}
-		return beforeCount, 0, nil
-	}
-
-	entries = filteredEntries
-	log.Debugf("Cache Optimization: User filtering reduced %d → %d entries for %s", beforeCount, len(entries), entry.CacheKey)
-
-	// Use user's PruneTopN setting (default 5) for consistent behavior
-	entryTopN := cos.userConfig.PruneTopN
-	if entryTopN <= 0 {
-		entryTopN = 5 // Fallback to default
-	}
-	entryMinScore := cos.userConfig.MinScore
-	entryMinSeeders := cos.userConfig.CacheMinSeeders
+	// Use unified filtering pipeline for consistent behavior
+	options := CacheOptimizationOptions()
+	options.ContentType = entry.ContentType
+	options.ContentID = entry.IMDBID
 
 	// Check for per-entry overrides in metadata
 	pruneKey := fmt.Sprintf("prune_cfg_%s", entry.CacheKey)
@@ -256,88 +227,53 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 				switch t := v.(type) {
 				case float64:
 					if int(t) > 0 {
-						entryTopN = int(t)
+						options.TopN = int(t)
 					}
 				case string:
 					if n, err := strconv.Atoi(t); err == nil && n > 0 {
-						entryTopN = n
+						options.TopN = n
 					}
 				}
 			}
 			if v, ok := m["minScore"]; ok {
 				switch t := v.(type) {
 				case float64:
-					entryMinScore = t
+					options.MinScore = t
 				case string:
 					if f, err := strconv.ParseFloat(t, 64); err == nil {
-						entryMinScore = f
+						options.MinScore = f
 					}
 				}
 			}
 			if v, ok := m["minSeeders"]; ok {
 				switch t := v.(type) {
 				case float64:
-					entryMinSeeders = int(t)
+					options.MinSeeders = int(t)
 				case string:
 					if n, err := strconv.Atoi(t); err == nil {
-						entryMinSeeders = n
+						options.MinSeeders = n
 					}
 				}
 			}
 		}
 	}
 
-	if entryTopN <= 0 {
-		entryTopN = cos.userConfig.PruneTopN
-	}
+	// Process through unified pipeline
+	pruned, result := cos.filteringPipeline.ProcessCachedStreamRecords(entries, options)
 
-	// Adapt and sort using user's preferred method
-	typed := make([]utils.StreamRecordForSorting, 0, len(entries))
-	for i := range entries {
-		typed = append(typed, &cacheRecordAdapter{&entries[i]})
-	}
-
-	// Sort based on user's preferred method
-	var sorted []utils.StreamRecordForSorting
-	switch cos.userConfig.SortMethod {
-	case "size":
-		sorted = sortBySize(typed)
-	case "seeders":
-		sorted = sortBySeeders(typed)
-	case "resolution":
-		sorted = sortByResolution(typed)
-	case "date":
-		sorted = sortByDate(typed)
-	default: // "quality" or any other value
-		sorted = utils.SortByQualityScore(typed)
-	}
-
-	// Build pruned list applying gating
-	pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
-	for i := 0; i < len(sorted) && len(pruned) < entryTopN; i++ {
-		if ada, ok := sorted[i].(*cacheRecordAdapter); ok {
-			if entryMinSeeders > 0 && int(ada.r.Torrent.Seeders) < entryMinSeeders {
-				continue
-			}
-			if entryMinScore >= 0 {
-				score := utils.CalculateQualityScore(ada)
-				if score < entryMinScore {
-					continue
-				}
-			}
-			pruned = append(pruned, *ada.r)
-		}
-	}
-
-	// If pruned empty, delete row
+	// If no entries pass filtering, delete the cache entry
 	if len(pruned) == 0 {
 		if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
 			log.Errorf("Cache Optimization: failed to delete empty cache row %s: %v", entry.CacheKey, err)
 		} else {
-			log.Debugf("Cache Optimization: deleted empty cache row %s", entry.CacheKey)
+			log.Infof("Cache Optimization: deleted empty cache row %s (all records excluded by user filtering)", entry.CacheKey)
 		}
 		return beforeCount, 0, nil
 	}
+
+	// Log filtering results
+	log.Debugf("Cache Optimization: Pipeline processed %d → %d entries for %s (filtered: %d, final: %d)",
+		beforeCount, len(pruned), entry.CacheKey, result.FilteredCount, result.FinalCount)
 
 	out, err := json.Marshal(pruned)
 	if err != nil {
@@ -899,82 +835,6 @@ func (cos *CacheOptimizationService) isSeriesTitleInTorrent(torrentTitle, series
 	}
 
 	return false
-}
-
-// Sorting functions for different user preferences
-
-// sortBySize sorts records by file size (largest first)
-func sortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
-	sorted := make([]utils.StreamRecordForSorting, len(records))
-	copy(sorted, records)
-
-	// Simple bubble sort by size (largest first)
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			size1 := int64(sorted[i].GetTorrent().Size)
-			size2 := int64(sorted[j].GetTorrent().Size)
-			if size1 < size2 {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-	return sorted
-}
-
-// sortBySeeders sorts records by seeder count (highest first)
-func sortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
-	sorted := make([]utils.StreamRecordForSorting, len(records))
-	copy(sorted, records)
-
-	// Simple bubble sort by seeders (highest first)
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			seeders1 := sorted[i].GetTorrent().Seeders
-			seeders2 := sorted[j].GetTorrent().Seeders
-			if seeders1 < seeders2 {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-	return sorted
-}
-
-// sortByResolution sorts records by resolution (highest first)
-func sortByResolution(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
-	sorted := make([]utils.StreamRecordForSorting, len(records))
-	copy(sorted, records)
-
-	// Simple bubble sort by resolution (highest first)
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			res1 := sorted[i].GetTitleInfo().Resolution
-			res2 := sorted[j].GetTitleInfo().Resolution
-			if res1 < res2 {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-	return sorted
-}
-
-// sortByDate sorts records by date (newest first)
-func sortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
-	sorted := make([]utils.StreamRecordForSorting, len(records))
-	copy(sorted, records)
-
-	// Simple bubble sort by date (newest first)
-	// Note: Using IndexerId as a proxy for date since PublishDate is not available
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			// Use IndexerId as a simple ordering mechanism
-			id1 := sorted[i].GetTorrent().IndexerId
-			id2 := sorted[j].GetTorrent().IndexerId
-			if id1 < id2 {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
-	return sorted
 }
 
 // cacheRecordAdapter adapts appmodel.CachedStreamRecord to StreamRecordForSorting

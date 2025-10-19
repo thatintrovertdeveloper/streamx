@@ -27,12 +27,6 @@ type EpisodeDiscoveryService struct {
 	cinemetaClient *cinemeta.CineMeta
 	// Number of seasons to try when forced discovery is used as a fallback
 	forcedDiscoverySeasons int
-	// Local indexer cache to avoid repeated GetAllIndexers calls
-	indexersCached       []*prowlarr.Indexer
-	indexersCachedAt     time.Time
-	indexersCachedExpiry time.Time
-	indexersCacheTTL     time.Duration
-	indexersCacheLock    sync.RWMutex
 	// Series name cache to reduce CineMeta lookups/log noise
 	seriesNameCache     map[string]*cachedSeriesName
 	seriesNameCacheLock sync.RWMutex
@@ -96,7 +90,6 @@ func NewEpisodeDiscoveryService(db *database.Database, prowlarrClient *prowlarr.
 		cacheService:           cacheService,
 		cinemetaClient:         cinemetaClient,
 		forcedDiscoverySeasons: 3,
-		indexersCacheTTL:       5 * time.Minute,
 		seriesNameCache:        make(map[string]*cachedSeriesName),
 		seriesNameCacheTTL:     10 * time.Minute,
 		seriesSearchCache:      make(map[string]*cachedSeriesSearch),
@@ -221,26 +214,14 @@ func (s *EpisodeDiscoveryService) GetSeriesSearchResults(seriesID string) ([]*pr
 	}
 	s.seriesSearchCacheLock.RUnlock()
 
-	// Fetch fresh results
+	// Fetch fresh results using single query across all indexers (more efficient)
 	log.Debugf("EpisodeDiscovery: Fetching fresh series search results for %s", seriesName)
-	indexers, err := s.getCachedIndexers()
+
+	// Use SearchSeriesByTags for efficient single-query search across all indexers
+	allResults, err := s.prowlarrClient.SearchSeriesByTags(seriesName, []int{})
 	if err != nil {
+		log.Errorf("EpisodeDiscovery: Failed to search series torrents for %s: %v", seriesName, err)
 		return nil, err
-	}
-
-	var allResults []*prowlarr.Torrent
-	for _, indexer := range indexers {
-		if !indexer.Enable {
-			continue
-		}
-
-		results, err := s.prowlarrClient.SearchSeriesTorrents(indexer, seriesName)
-		if err != nil {
-			log.Debugf("EpisodeDiscovery: Failed to search indexer %s: %v", indexer.Name, err)
-			continue
-		}
-
-		allResults = append(allResults, results...)
 	}
 
 	// Cache the results
@@ -1395,46 +1376,6 @@ func (s *EpisodeDiscoveryService) forceRefreshEpisodeCache(seriesID string, seas
 // min is now an alias to the common utility function
 func min(a, b int) int {
 	return utils.Min(a, b)
-}
-
-func (s *EpisodeDiscoveryService) getCachedIndexers() ([]*prowlarr.Indexer, error) {
-	if s.prowlarrClient == nil {
-		return nil, fmt.Errorf("prowlarr client not configured")
-	}
-
-	if s.indexersCacheTTL <= 0 {
-		s.indexersCacheTTL = 5 * time.Minute
-	}
-
-	now := time.Now()
-
-	// Read lock first for fast-path
-	s.indexersCacheLock.RLock()
-	cached := s.indexersCached
-	expires := s.indexersCachedExpiry
-	s.indexersCacheLock.RUnlock()
-
-	if cached != nil && now.Before(expires) {
-		return cached, nil
-	}
-
-	s.indexersCacheLock.Lock()
-	defer s.indexersCacheLock.Unlock()
-
-	// Double-check after acquiring write lock
-	if s.indexersCached != nil && time.Now().Before(s.indexersCachedExpiry) {
-		return s.indexersCached, nil
-	}
-
-	indexers, err := s.prowlarrClient.GetAllIndexers()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get indexers: %w", err)
-	}
-
-	s.indexersCached = indexers
-	s.indexersCachedAt = now
-	s.indexersCachedExpiry = now.Add(s.indexersCacheTTL)
-	return indexers, nil
 }
 
 // InvalidateSeriesSearchCache invalidates cached search results for a specific series

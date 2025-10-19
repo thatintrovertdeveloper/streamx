@@ -54,3 +54,7 @@ internal/static/downloads.html
 internal/model/movie.go
 
 *POST.md
+
+*.js
+*.map
+*.json

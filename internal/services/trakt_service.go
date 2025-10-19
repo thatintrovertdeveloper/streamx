@@ -39,6 +39,7 @@ type TraktService struct {
 	workerPool               *utils.WorkerPool
 	userData                 UserDataInterface
 	filteringService         *FilteringService
+	filteringPipeline        *FilteringPipeline
 }
 
 type TraktSearchItem struct {
@@ -79,8 +80,7 @@ type TraktSearchResponse struct {
 	Items     []TraktSearchItem `json:"items"`
 }
 
-// HandleTraktSearch executes a lightweight Trakt search without caching torrents and
-// simply returns metadata so the UI can choose what to pre-cache.
+// HandleTraktSearch executes a unified search that handles both text search and filtered discovery
 func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 	if !ts.IsConfigured() || ts.traktClient == nil {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
@@ -89,34 +89,30 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 	}
 
 	query := strings.TrimSpace(c.Query("q"))
-	scope := strings.TrimSpace(c.Query("scope"))
+	years := strings.TrimSpace(c.Query("years"))
+	genres := strings.TrimSpace(c.Query("genres"))
+	languages := strings.TrimSpace(c.Query("languages"))
+	ratings := strings.TrimSpace(c.Query("ratings"))
 
-	// For discovery mode, allow empty query if filters are provided
-	if query == "" && scope == "discovery" {
-		years := strings.TrimSpace(c.Query("years"))
-		genres := strings.TrimSpace(c.Query("genres"))
-		languages := strings.TrimSpace(c.Query("languages"))
-		ratings := strings.TrimSpace(c.Query("ratings"))
-
-		if years == "" && genres == "" && languages == "" && ratings == "" {
-			// For discovery mode without filters, use popular content as base
-			// Redirect to popular endpoint for better results
-			limit := c.QueryInt("limit", 25)
-			if limit > 100 {
-				limit = 100
-			}
-
-			// Use popular endpoint for discovery without filters
-			return ts.HandleTraktPopular(c)
+	// If no query and no filters, use popular content
+	if query == "" && years == "" && genres == "" && languages == "" && ratings == "" {
+		limit := c.QueryInt("limit", 50)
+		if limit > 312 {
+			limit = 312
 		}
-		// For discovery mode WITH filters, use a simple broad search term
-		// The Trakt API search with filters should work fine
-		query = "the" // Use a common word that will match many results
-	} else if query == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "query parameter 'q' is required",
-		})
+		return ts.HandleTraktPopular(c)
 	}
+
+	// If no query but has filters, use filtered popular content
+	if query == "" {
+		limit := c.QueryInt("limit", 50)
+		if limit > 312 {
+			limit = 312
+		}
+		return ts.HandleTraktPopular(c)
+	}
+
+	// If query is provided, use search API (with optional filters)
 	normalizedQuery := strings.ToLower(query)
 	rawTokens := strings.Fields(normalizedQuery)
 	var filteredTokens []string
@@ -201,9 +197,9 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 		})
 	}
 
-	limit := c.QueryInt("limit", c.QueryInt("pageSize", 25))
+	limit := c.QueryInt("limit", c.QueryInt("pageSize", 50))
 	if limit <= 0 {
-		limit = 15
+		limit = 50
 	}
 	page := c.QueryInt("page", 1)
 	if page <= 0 {
@@ -220,11 +216,8 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 	// Option to disable client-side filtering for better results
 	strictFiltering := c.QueryBool("strict", false)
 
-	// Parse additional filtering parameters
-	years := strings.TrimSpace(c.Query("years"))
-	genres := strings.TrimSpace(c.Query("genres"))
-	languages := strings.TrimSpace(c.Query("languages"))
-	ratings := strings.TrimSpace(c.Query("ratings"))
+	// Parse additional filtering parameters (already declared at function start)
+	// years, genres, languages, ratings are already available from function start
 
 	// Validate filter parameters to prevent API errors
 	if years != "" && !isValidYearRange(years) {
@@ -432,6 +425,7 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		defaultProwlarrTags:      []int{},
 		workerPool:               workerPool,
 		filteringService:         NewFilteringService(),
+		filteringPipeline:        nil, // Will be set when user data is available
 	}
 }
 
@@ -445,6 +439,16 @@ func (ts *TraktService) SetEpisodeDiscoveryService(eds *EpisodeDiscoveryService)
 func (ts *TraktService) SetUserData(ud UserDataInterface) {
 	if ts != nil {
 		ts.userData = ud
+		// Create pipeline adapter for the user data
+		if ud != nil {
+			// Convert UserDataInterface to PipelineUserDataInterface
+			if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
+				ts.filteringPipeline = NewFilteringPipeline(adapter)
+			} else {
+				// Create a wrapper adapter
+				ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
+			}
+		}
 	}
 }
 
@@ -507,10 +511,15 @@ func (ts *TraktService) SetSeriesService(seriesService *SeriesService) {
 // HandleTraktPopular handles the /trakt/popular endpoint
 func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 	contentType := c.Query("type", "movies")
-	limit := c.QueryInt("limit", 20)
+	limit := c.QueryInt("limit", 50)
+	page := c.QueryInt("page", 1)
+	genres := strings.TrimSpace(c.Query("genres"))
+	years := strings.TrimSpace(c.Query("years"))
+	languages := strings.TrimSpace(c.Query("languages"))
+	ratings := strings.TrimSpace(c.Query("ratings"))
 
-	if limit > 100 {
-		limit = 100 // Cap at 100 for performance
+	if limit > 312 {
+		limit = 312 // Cap at 312 for performance
 	}
 
 	if !ts.IsConfigured() {
@@ -530,12 +539,47 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 
 	switch contentType {
 	case "movies":
-		movies, err := ts.traktCache.GetPopularMovies(limit)
-		if err != nil {
-			return c.Status(500).JSON(fiber.Map{
-				"error": fmt.Sprintf("Failed to fetch popular movies: %v", err),
-			})
+		var movies []*trakt.TraktMovie
+		var err error
+
+		// If any filters are present, use direct Trakt API with filtering
+		if genres != "" || years != "" || languages != "" || ratings != "" {
+			// Use filtered popular endpoint for better results
+			// For filtered results, fetch a reasonable amount and paginate
+			fetchLimit := 500 // Fetch up to 500 items to have enough for pagination
+			movies, err = ts.traktClient.GetPopularMoviesWithFilters(fetchLimit, genres, years, languages, ratings)
+			if err != nil {
+				return c.Status(500).JSON(fiber.Map{
+					"error": fmt.Sprintf("Failed to fetch filtered popular movies: %v", err),
+				})
+			}
+		} else {
+			// No filters, use cached popular movies
+			// For cached results, we need to fetch more and paginate manually
+			fetchLimit := limit * page // Fetch enough to cover all pages up to current page
+			movies, err = ts.traktCache.GetPopularMovies(fetchLimit)
+			if err != nil {
+				return c.Status(500).JSON(fiber.Map{
+					"error": fmt.Sprintf("Failed to fetch popular movies: %v", err),
+				})
+			}
 		}
+
+		// Apply pagination only for non-filtered results
+		// For filtered results, return all items for client-side pagination
+		if genres == "" && years == "" && languages == "" && ratings == "" {
+			// No filters - apply server-side pagination
+			startIndex := (page - 1) * limit
+			endIndex := startIndex + limit
+			if startIndex >= len(movies) {
+				movies = []*trakt.TraktMovie{} // No more results
+			} else if endIndex > len(movies) {
+				movies = movies[startIndex:] // Last page
+			} else {
+				movies = movies[startIndex:endIndex] // Middle pages
+			}
+		}
+		// For filtered results, keep all movies for client-side pagination
 
 		// Add cache status to each movie
 		var moviesWithCache []map[string]interface{}
@@ -569,19 +613,69 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 			moviesWithCache = append(moviesWithCache, movieData)
 		}
 
+		// Calculate total items for pagination
+		totalItems := 0
+		if genres != "" || years != "" || languages != "" || ratings != "" {
+			// For filtered results, use the actual number of items we fetched
+			// We fetched 500 items, so use that as the total available
+			totalItems = len(movies)
+		} else {
+			// For cached results, we can get a better estimate
+			allMovies, _ := ts.traktCache.GetPopularMovies(1000) // Get a large sample
+			totalItems = len(allMovies)
+		}
+
 		return c.JSON(fiber.Map{
-			"type":    "popular_movies",
-			"count":   len(moviesWithCache),
-			"movies":  moviesWithCache,
-			"updated": time.Now().Unix(),
+			"query":      "",
+			"type":       "movies",
+			"page":       page,
+			"limit":      limit,
+			"item_count": totalItems,
+			"page_count": (totalItems + limit - 1) / limit, // Ceiling division
+			"items":      moviesWithCache,
 		})
 	case "shows":
-		shows, err := ts.traktCache.GetPopularShows(limit)
-		if err != nil {
-			return c.Status(500).JSON(fiber.Map{
-				"error": fmt.Sprintf("Failed to fetch popular shows: %v", err),
-			})
+		var shows []*trakt.TraktShow
+		var err error
+
+		// If any filters are present, use direct Trakt API with filtering
+		if genres != "" || years != "" || languages != "" || ratings != "" {
+			// Use filtered popular endpoint for better results
+			// For filtered results, fetch a reasonable amount and paginate
+			fetchLimit := 500 // Fetch up to 500 items to have enough for pagination
+			shows, err = ts.traktClient.GetPopularShowsWithFilters(fetchLimit, genres, years, languages, ratings)
+			if err != nil {
+				return c.Status(500).JSON(fiber.Map{
+					"error": fmt.Sprintf("Failed to fetch filtered popular shows: %v", err),
+				})
+			}
+		} else {
+			// No filters, use cached popular shows
+			// For cached results, we need to fetch more and paginate manually
+			fetchLimit := limit * page // Fetch enough to cover all pages up to current page
+			shows, err = ts.traktCache.GetPopularShows(fetchLimit)
+			if err != nil {
+				return c.Status(500).JSON(fiber.Map{
+					"error": fmt.Sprintf("Failed to fetch popular shows: %v", err),
+				})
+			}
 		}
+
+		// Apply pagination only for non-filtered results
+		// For filtered results, return all items for client-side pagination
+		if genres == "" && years == "" && languages == "" && ratings == "" {
+			// No filters - apply server-side pagination
+			startIndex := (page - 1) * limit
+			endIndex := startIndex + limit
+			if startIndex >= len(shows) {
+				shows = []*trakt.TraktShow{} // No more results
+			} else if endIndex > len(shows) {
+				shows = shows[startIndex:] // Last page
+			} else {
+				shows = shows[startIndex:endIndex] // Middle pages
+			}
+		}
+		// For filtered results, keep all shows for client-side pagination
 
 		// Add cache status to each show
 		var showsWithCache []map[string]interface{}
@@ -632,11 +726,26 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 			showsWithCache = append(showsWithCache, showData)
 		}
 
+		// Calculate total items for pagination
+		totalItems := 0
+		if genres != "" || years != "" || languages != "" || ratings != "" {
+			// For filtered results, use the actual number of items we fetched
+			// We fetched 500 items, so use that as the total available
+			totalItems = len(shows)
+		} else {
+			// For cached results, we can get a better estimate
+			allShows, _ := ts.traktCache.GetPopularShows(1000) // Get a large sample
+			totalItems = len(allShows)
+		}
+
 		return c.JSON(fiber.Map{
-			"type":    "popular_shows",
-			"count":   len(showsWithCache),
-			"shows":   showsWithCache,
-			"updated": time.Now().Unix(),
+			"query":      "",
+			"type":       "shows",
+			"page":       page,
+			"limit":      limit,
+			"item_count": totalItems,
+			"page_count": (totalItems + limit - 1) / limit, // Ceiling division
+			"items":      showsWithCache,
 		})
 	default:
 		return c.Status(400).JSON(fiber.Map{
@@ -648,10 +757,10 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 // HandleTraktAnticipated handles the /trakt/anticipated endpoint
 func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 	contentType := c.Query("type", "movies")
-	limit := c.QueryInt("limit", 20)
+	limit := c.QueryInt("limit", 50)
 
-	if limit > 100 {
-		limit = 100 // Cap at 100 for performance
+	if limit > 312 {
+		limit = 312 // Cap at 312 for performance
 	}
 
 	if !ts.IsConfigured() {
@@ -787,10 +896,10 @@ func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 // HandleTraktTrending handles the /trakt/trending endpoint
 func (ts *TraktService) HandleTraktTrending(c *fiber.Ctx) error {
 	contentType := c.Query("type", "movies")
-	limit := c.QueryInt("limit", 20)
+	limit := c.QueryInt("limit", 50)
 
-	if limit > 100 {
-		limit = 100 // Cap at 100 for performance
+	if limit > 312 {
+		limit = 312 // Cap at 312 for performance
 	}
 
 	if !ts.IsConfigured() {
@@ -2838,7 +2947,7 @@ func (ts *TraktService) buildImprovedSearchQuery(title string, year int) string 
 	return query
 }
 
-// filterTorrentsWithUserSettings applies user-defined filtering using FilteringService
+// filterTorrentsWithUserSettings applies user-defined filtering using unified pipeline
 func (ts *TraktService) filterTorrentsWithUserSettings(records []appmodel.CachedStreamRecord, contentType, expectedTitle, expectedIMDBID string) []appmodel.CachedStreamRecord {
 	if len(records) == 0 {
 		return records
@@ -2850,70 +2959,26 @@ func (ts *TraktService) filterTorrentsWithUserSettings(records []appmodel.Cached
 		return validRecords
 	}
 
-	// If no user data is available, fall back to top 5 records (conservative default)
-	if ts.userData == nil || ts.filteringService == nil {
-		log.Debugf("Trakt Service: No user data available, using fallback filtering (top 5)")
+	// If no filtering pipeline is available, fall back to simple top 5
+	if ts.filteringPipeline == nil {
+		log.Debugf("Trakt Service: No filtering pipeline available, using fallback filtering (top 5)")
 		return ts.fallbackTopRecords(validRecords, 5)
 	}
 
-	// Get user's PruneTopN setting for consistent behavior
-	pruneTopN := 5 // Default fallback
-	if v := ts.userData.GetPruneTopN(); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			pruneTopN = n
-		}
-	}
+	// Use unified filtering pipeline
+	options := PreCachingOptions()
+	options.ContentType = contentType
+	options.ContentID = expectedIMDBID
+	options.LogFiltering = true
 
-	// Log user filtering settings being applied
-	log.Debugf("Trakt Service: Applying user filtering - MinResolution: %s, MinSize: %s, MinSeeders: %s",
-		ts.userData.GetMinResolution(), ts.userData.GetMinSize(), ts.userData.GetMinSeeders())
+	// Process through unified pipeline
+	filteredRecords, result := ts.filteringPipeline.ProcessCachedStreamRecords(validRecords, options)
 
-	// Convert records to FilterRecord interface for FilteringService
-	filterRecords := make([]FilterRecord, 0, len(validRecords))
-	for _, record := range validRecords {
-		filterRecords = append(filterRecords, &traktFilterRecord{
-			record:      record,
-			contentType: contentType,
-		})
-	}
+	// Log results
+	log.Debugf("Trakt Service: Pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
+		len(validRecords), len(filteredRecords), expectedTitle, result.FilteredCount, result.FinalCount)
 
-	// Apply user-defined filtering
-	excludeFilter := ts.filteringService.CreateExcludeFilter(ts.userData)
-	filteredRecords := make([]FilterRecord, 0, len(filterRecords))
-	for _, record := range filterRecords {
-		if !excludeFilter(record) {
-			filteredRecords = append(filteredRecords, record)
-		} else {
-			// Log why this record was excluded
-			if tr, ok := record.(*traktFilterRecord); ok && tr.record.Torrent != nil {
-				sizeGB := float64(tr.record.Torrent.Size) / (1024 * 1024 * 1024) // Convert bytes to GB
-				log.Debugf("Trakt Service: Excluded torrent '%s' (size: %.2fGB, seeders: %d) - failed user filtering",
-					tr.record.Torrent.Title, sizeGB, tr.record.Torrent.Seeders)
-			}
-		}
-	}
-
-	// If filtering removed all records, use fallback with user's PruneTopN setting
-	if len(filteredRecords) == 0 {
-		log.Debugf("Trakt Service: User filtering removed all records, using fallback (top %d)", pruneTopN)
-		return ts.fallbackTopRecords(validRecords, pruneTopN)
-	}
-
-	// Convert back to CachedStreamRecord
-	result := make([]appmodel.CachedStreamRecord, 0, len(filteredRecords))
-	for _, record := range filteredRecords {
-		if tr, ok := record.(*traktFilterRecord); ok {
-			result = append(result, tr.record)
-		}
-	}
-
-	// Apply final fallback to ensure we have at least some results
-	if len(result) == 0 {
-		log.Debugf("Trakt Service: No records after filtering, using fallback (top %d)", pruneTopN)
-		return ts.fallbackTopRecords(validRecords, pruneTopN)
-	}
-
-	return result
+	return filteredRecords
 }
 
 // fallbackTopRecords provides a fallback when user filtering removes all records
@@ -2931,45 +2996,6 @@ func (ts *TraktService) fallbackTopRecords(records []appmodel.CachedStreamRecord
 	})
 
 	return records[:max]
-}
-
-// traktFilterRecord implements FilterRecord interface for TraktService
-type traktFilterRecord struct {
-	record      appmodel.CachedStreamRecord
-	contentType string
-}
-
-func (tfr *traktFilterRecord) GetTorrent() *prowlarr.Torrent {
-	return tfr.record.Torrent
-}
-
-func (tfr *traktFilterRecord) GetTitleInfo() *titleparser.MetaInfo {
-	return tfr.record.TitleInfo
-}
-
-func (tfr *traktFilterRecord) GetContentType() string {
-	return tfr.contentType
-}
-
-func (tfr *traktFilterRecord) GetMetaInfoIMDB() uint {
-	if tfr.record.MetaInfo != nil {
-		return tfr.record.MetaInfo.IMDBID
-	}
-	return 0
-}
-
-func (tfr *traktFilterRecord) GetRequestedSeason() int {
-	if tfr.record.TitleInfo != nil {
-		return tfr.record.TitleInfo.FromSeason
-	}
-	return 0
-}
-
-func (tfr *traktFilterRecord) GetRequestedEpisode() int {
-	if tfr.record.TitleInfo != nil {
-		return tfr.record.TitleInfo.Episode
-	}
-	return 0
 }
 
 // validateAndFilterRecords validates torrent records against expected movie/show metadata
