@@ -492,6 +492,12 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 			log.Infof("Addon: Set filtering pipeline on CacheService for unified filtering")
 		}
 	}
+
+	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering
+	if add.defaultUserData != nil && add.cacheUISetUserData != nil {
+		add.cacheUISetUserData(add.defaultUserData)
+		log.Infof("Addon: Propagated default user data to CacheRequestService for UI pre-caching filtering")
+	}
 }
 
 // No global providers needed - user config is the single source of truth
@@ -1215,6 +1221,12 @@ func New(opts ...Option) *Addon {
 		pipeline := services.NewFilteringPipeline(&services.PipelineUserDataAdapter{Config: addon.defaultUserData.GetUserConfig()})
 		addon.cacheService.SetFilteringPipeline(pipeline)
 		log.Infof("Addon: Set filtering pipeline on CacheService for unified filtering")
+	}
+
+	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering
+	if addon.defaultUserData != nil && addon.cacheUISetUserData != nil {
+		addon.cacheUISetUserData(addon.defaultUserData)
+		log.Infof("Addon: Propagated default user data to CacheRequestService for UI pre-caching filtering")
 	}
 
 	// Initialize episode discovery/coverage services and series service

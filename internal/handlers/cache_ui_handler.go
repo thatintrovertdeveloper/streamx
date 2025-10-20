@@ -2001,6 +2001,11 @@ func (h *CacheUIHandler) HandleDeleteCachedContent(c *fiber.Ctx) error {
 		})
 	}
 
+	// Decode URL-encoded cache key
+	if decoded, err := url.QueryUnescape(cacheKey); err == nil {
+		cacheKey = decoded
+	}
+
 	log.Infof("Cache UI: Deleting cached content: %s", cacheKey)
 
 	// Delete from database (use service method to also clear memory cache)

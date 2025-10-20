@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -10,9 +11,24 @@ import (
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/model"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/utils"
 )
+
+// cacheRequestStreamRecordAdapter adapts StreamRecord to implement StreamRecordForSorting interface
+type cacheRequestStreamRecordAdapter struct {
+	*StreamRecord
+}
+
+func (sra *cacheRequestStreamRecordAdapter) GetTorrent() *prowlarr.Torrent {
+	return sra.Torrent
+}
+
+func (sra *cacheRequestStreamRecordAdapter) GetTitleInfo() *titleparser.MetaInfo {
+	return sra.TitleInfo
+}
 
 // CacheRequestService handles requests to cache new content
 type CacheRequestService struct {
@@ -352,6 +368,53 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
 	}
 
+	// Apply top N limiting using unified filtering pipeline for consistency with other caching strategies
+	pruneTopN := 5 // Default fallback
+	if s.userData != nil {
+		if v := s.userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				pruneTopN = n
+			} else {
+				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
+			}
+		}
+	}
+
+	// Convert to CachedStreamRecord format for pipeline processing
+	cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(filtered))
+	for _, r := range filtered {
+		cachedRecord := appmodel.CachedStreamRecord{
+			ContentType: r.ContentType,
+			ID:          r.ID,
+			Season:      r.Season,
+			Episode:     r.Episode,
+			MetaInfo:    r.MetaInfo,
+			Torrent:     r.Torrent,
+			TitleInfo:   r.TitleInfo,
+		}
+		cachedRecords = append(cachedRecords, cachedRecord)
+	}
+
+	// Apply top N limiting using quality-based sorting (consistent with other caching strategies)
+	if len(filtered) > pruneTopN {
+		// Convert to interface expected by sorting functions
+		typed := make([]utils.StreamRecordForSorting, 0, len(filtered))
+		for _, r := range filtered {
+			adapter := &cacheRequestStreamRecordAdapter{r}
+			typed = append(typed, adapter)
+		}
+		sorted := utils.SortByQualityScore(typed)
+
+		// Take top N
+		filtered = make([]*StreamRecord, 0, pruneTopN)
+		for i := 0; i < pruneTopN && i < len(sorted); i++ {
+			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok {
+				filtered = append(filtered, adapter.StreamRecord)
+			}
+		}
+		log.Infof("CacheRequest: Applied top %d limiting to %s (reduced from %d)", pruneTopN, title, len(cachedRecords))
+	}
+
 	// Persist per-entry prune config if provided in userData (validate and store in metadata)
 	if s.userData != nil {
 		pruneKey := fmt.Sprintf("prune_cfg_%s", cacheKey)
@@ -556,6 +619,53 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
 	}
 
+	// Apply top N limiting using unified filtering pipeline for consistency with other caching strategies
+	pruneTopN := 5 // Default fallback
+	if s.userData != nil {
+		if v := s.userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				pruneTopN = n
+			} else {
+				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
+			}
+		}
+	}
+
+	// Convert to CachedStreamRecord format for pipeline processing
+	cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(filtered))
+	for _, r := range filtered {
+		cachedRecord := appmodel.CachedStreamRecord{
+			ContentType: r.ContentType,
+			ID:          r.ID,
+			Season:      r.Season,
+			Episode:     r.Episode,
+			MetaInfo:    r.MetaInfo,
+			Torrent:     r.Torrent,
+			TitleInfo:   r.TitleInfo,
+		}
+		cachedRecords = append(cachedRecords, cachedRecord)
+	}
+
+	// Apply top N limiting using quality-based sorting (consistent with other caching strategies)
+	if len(filtered) > pruneTopN {
+		// Convert to interface expected by sorting functions
+		typed := make([]utils.StreamRecordForSorting, 0, len(filtered))
+		for _, r := range filtered {
+			adapter := &cacheRequestStreamRecordAdapter{r}
+			typed = append(typed, adapter)
+		}
+		sorted := utils.SortByQualityScore(typed)
+
+		// Take top N
+		filtered = make([]*StreamRecord, 0, pruneTopN)
+		for i := 0; i < pruneTopN && i < len(sorted); i++ {
+			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok {
+				filtered = append(filtered, adapter.StreamRecord)
+			}
+		}
+		log.Infof("CacheRequest: Applied top %d limiting to %s (reduced from %d)", pruneTopN, title, len(cachedRecords))
+	}
+
 	// Persist per-entry prune config if provided in userData (validate and store in metadata)
 	if s.userData != nil {
 		pruneKey := fmt.Sprintf("prune_cfg_%s", cacheKey)
@@ -603,14 +713,96 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	return len(filtered), nil
 }
 
-// titleMatches performs basic title matching
+// titleMatches performs stricter title matching using token-based logic
 func (s *CacheRequestService) titleMatches(torrentTitle, requestTitle string) bool {
-	// Convert to lowercase for comparison
-	torrentLower := strings.ToLower(torrentTitle)
-	requestLower := strings.ToLower(requestTitle)
+	// Extract year from both titles for additional validation
+	torrentYear := s.extractYear(torrentTitle)
+	requestYear := s.extractYear(requestTitle)
 
-	// Check if request title is contained in torrent title
-	return strings.Contains(torrentLower, requestLower) || strings.Contains(requestLower, torrentLower)
+	// If both have years, they must match (within 1 year tolerance for different releases)
+	if torrentYear > 0 && requestYear > 0 {
+		yearDiff := torrentYear - requestYear
+		if yearDiff < 0 {
+			yearDiff = -yearDiff
+		}
+		if yearDiff > 1 {
+			return false
+		}
+	}
+
+	// Use token-based matching for better accuracy
+	return s.tokenMatch(requestTitle, torrentTitle)
+}
+
+// extractYear extracts year from title string
+func (s *CacheRequestService) extractYear(title string) int {
+	// Look for 4-digit year patterns
+	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	matches := yearPattern.FindStringSubmatch(title)
+	if len(matches) > 1 {
+		if year, err := strconv.Atoi(matches[1]); err == nil {
+			return year
+		}
+	}
+	return 0
+}
+
+// tokenMatch returns true if significant tokens from request appear in torrent title
+func (s *CacheRequestService) tokenMatch(requestTitle, torrentTitle string) bool {
+	requestTokens := s.normalizeTokens(requestTitle)
+	torrentTokens := s.normalizeTokens(torrentTitle)
+
+	if len(requestTokens) == 0 || len(torrentTokens) == 0 {
+		return false
+	}
+
+	// Create set of torrent tokens for fast lookup
+	torrentSet := make(map[string]struct{}, len(torrentTokens))
+	for _, t := range torrentTokens {
+		torrentSet[t] = struct{}{}
+	}
+
+	// Count how many request tokens match torrent tokens
+	matchedTokens := 0
+	totalRelevantTokens := 0
+
+	for _, token := range requestTokens {
+		// Skip very short tokens (<3 chars) as they're usually not meaningful
+		if len(token) < 3 {
+			continue
+		}
+		totalRelevantTokens++
+
+		if _, ok := torrentSet[token]; ok {
+			matchedTokens++
+		}
+	}
+
+	// Require at least 50% of relevant tokens to match, or at least 2 tokens
+	if totalRelevantTokens == 0 {
+		return false
+	}
+
+	matchRatio := float64(matchedTokens) / float64(totalRelevantTokens)
+	return matchRatio >= 0.5 || matchedTokens >= 2
+}
+
+// normalizeTokens splits title into normalized tokens
+func (s *CacheRequestService) normalizeTokens(title string) []string {
+	// Remove common punctuation and split into words
+	normalized := strings.ToLower(title)
+	normalized = regexp.MustCompile(`[^\w\s]`).ReplaceAllString(normalized, " ")
+	normalized = regexp.MustCompile(`\s+`).ReplaceAllString(normalized, " ")
+
+	tokens := strings.Fields(normalized)
+	var result []string
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if len(token) > 0 {
+			result = append(result, token)
+		}
+	}
+	return result
 }
 
 // parseIMDBID converts IMDB ID string to uint
