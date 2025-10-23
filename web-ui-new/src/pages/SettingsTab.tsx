@@ -87,7 +87,6 @@ export default function SettingsTab() {
       flat.minSeeders = d.search.minSeeders ?? ''
       flat.excludedQualities = d.search.excludedQualities ?? ''
       flat.searchTimeout = d.search.searchTimeout ?? ''
-      flat.pruneTopN = d.search.pruneTopN ?? ''
       flat.minScore = d.search.minScore ?? ''
       flat.forcedDiscoverySeasons = d.search.forcedDiscoverySeasons ?? ''
     }
@@ -95,6 +94,7 @@ export default function SettingsTab() {
     // Cache configuration
     if (d.cache && typeof d.cache === 'object') {
       flat.sortMethod = d.cache.sortMethod ?? ''
+      flat.stremioResultsLimit = d.cache.stremioResultsLimit ?? ''
     }
     
     // Log level
@@ -170,15 +170,15 @@ export default function SettingsTab() {
         excludedQualities: flat.excludedQualities || '',
         searchTimeout: flat.searchTimeout || ''
       }
-      if (flat.pruneTopN) nested.search.pruneTopN = flat.pruneTopN
       if (flat.minScore) nested.search.minScore = flat.minScore
       if (flat.forcedDiscoverySeasons) nested.search.forcedDiscoverySeasons = flat.forcedDiscoverySeasons
     }
     
     // Cache configuration
-    if (flat.sortMethod) {
+    if (flat.sortMethod || flat.stremioResultsLimit) {
       nested.cache = {
-        sortMethod: flat.sortMethod
+        sortMethod: flat.sortMethod || 'quality',
+        stremioResultsLimit: flat.stremioResultsLimit || 5,
       }
     }
     
@@ -306,8 +306,8 @@ export default function SettingsTab() {
       ['maxSize','Max Size (GB)',0,10000],
       ['minSeeders','Min Seeders',0,100000],
       ['searchTimeout','Search Timeout (s)',1,600],
-      ['pruneTopN','Prune Top N',1,100],
       ['minScore','Min Score',0,1000],
+      ['stremioResultsLimit','Stremio Results Limit',1,100],
       ['SEED_RATIO_LIMIT','Seed Ratio Limit',0,100],
       ['SEED_IDLE_LIMIT_MINUTES','Seed Idle Limit (minutes)',0,525600],
       ['CLEANUP_INTERVAL_MINUTES','Cleanup Interval (minutes)',0,525600],
@@ -430,9 +430,6 @@ export default function SettingsTab() {
               <SettingsRow label="Search Timeout (s)">
                 <Input value={form.searchTimeout||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('searchTimeout', e.target.value)} placeholder="60"/>
               </SettingsRow>
-              <SettingsRow label="Prune Top N">
-                <Input value={form.pruneTopN||'5'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pruneTopN', e.target.value)} placeholder="5"/>
-              </SettingsRow>
               <SettingsRow label="Min Score">
                 <Input value={form.minScore||'30'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minScore', e.target.value)} placeholder="30"/>
               </SettingsRow>
@@ -453,6 +450,10 @@ export default function SettingsTab() {
                 <div className="field-help">
                   How torrents are sorted when multiple options are available. Quality Score uses a sophisticated algorithm balancing quality, size, and availability.
                 </div>
+              </SettingsRow>
+              <SettingsRow label="Stremio Results Limit">
+                <Input value={form.stremioResultsLimit||'5'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('stremioResultsLimit', e.target.value)} placeholder="5" />
+                <div className="field-help">How many torrents are returned to Stremio per request.</div>
               </SettingsRow>
             </SettingsSection>
 

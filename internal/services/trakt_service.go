@@ -2014,15 +2014,34 @@ func (ts *TraktService) RunNightlyPreCaching() {
 	if ts.cacheOptimizationService != nil {
 		log.Info("Trakt Service: Triggering cache optimization after nightly precache")
 
-		// Use worker pool instead of unbounded goroutine
-		job := utils.NewSimpleJob("cache_optimization", func() error {
-			ts.cacheOptimizationService.ManualOptimizeCache()
-			log.Info("Trakt Service: Cache optimization completed after nightly precache")
-			return nil
-		}, nil)
+		// Check if worker pool is still running before submitting job
+		if ts.IsWorkerPoolRunning() {
+			// Use worker pool instead of unbounded goroutine
+			job := utils.NewSimpleJob("cache_optimization", func() error {
+				ts.cacheOptimizationService.ManualOptimizeCache()
+				log.Info("Trakt Service: Cache optimization completed after nightly precache")
+				return nil
+			}, nil)
 
-		if err := ts.workerPool.SubmitJob(job); err != nil {
-			log.Errorf("Trakt Service: Failed to submit cache optimization job: %v", err)
+			if err := ts.workerPool.SubmitJob(job); err != nil {
+				// If worker pool is stopped, run optimization directly in current goroutine
+				if err == utils.ErrWorkerPoolStopped {
+					log.Warn("Trakt Service: Worker pool stopped, running cache optimization directly")
+					go func() {
+						ts.cacheOptimizationService.ManualOptimizeCache()
+						log.Info("Trakt Service: Cache optimization completed after nightly precache (direct execution)")
+					}()
+				} else {
+					log.Errorf("Trakt Service: Failed to submit cache optimization job: %v", err)
+				}
+			}
+		} else {
+			// Worker pool not available or stopped, run optimization directly
+			log.Warn("Trakt Service: Worker pool not available, running cache optimization directly")
+			go func() {
+				ts.cacheOptimizationService.ManualOptimizeCache()
+				log.Info("Trakt Service: Cache optimization completed after nightly precache (direct execution)")
+			}()
 		}
 	} else {
 		log.Warn("Trakt Service: Cache optimization service not available")
@@ -2094,13 +2113,19 @@ func (ts *TraktService) runNightlyScheduler(stopCh <-chan struct{}) {
 
 func (ts *TraktService) StopNightlyPreCaching() {
 	if ts.backgroundStopFn != nil {
+		log.Debug("Trakt Service: Stopping nightly pre-caching scheduler")
 		ts.backgroundStopFn()
 		ts.backgroundStopFn = nil
 		ts.backgroundOnce = sync.Once{}
 	}
 
+	// Give a brief moment for any ongoing operations to complete
+	// before stopping the worker pool
+	time.Sleep(2 * time.Second)
+
 	// Stop worker pool
 	if ts.workerPool != nil {
+		log.Debug("Trakt Service: Stopping worker pool")
 		ts.workerPool.Stop()
 	}
 }
@@ -2113,6 +2138,35 @@ func (ts *TraktService) GetWorkerPoolStats() map[string]interface{} {
 		}
 	}
 	return ts.workerPool.GetStats()
+}
+
+// IsWorkerPoolRunning checks if the worker pool is running and available for job submission
+func (ts *TraktService) IsWorkerPoolRunning() bool {
+	if ts.workerPool == nil {
+		return false
+	}
+	stats := ts.workerPool.GetStats()
+	if isRunning, ok := stats["is_running"].(bool); ok {
+		return isRunning
+	}
+	return false
+}
+
+// ForceRestartNightlyPreCaching forcefully restarts the nightly pre-caching scheduler
+// This is useful when the scheduler gets stuck or doesn't restart properly after configuration changes
+func (ts *TraktService) ForceRestartNightlyPreCaching() {
+	log.Info("Trakt Service: Force restarting nightly pre-caching scheduler")
+
+	// Stop the current scheduler
+	ts.StopNightlyPreCaching()
+
+	// Wait a bit longer to ensure everything is stopped
+	time.Sleep(3 * time.Second)
+
+	// Start the scheduler again
+	ts.StartNightlyPreCaching()
+
+	log.Info("Trakt Service: Nightly pre-caching scheduler force restart completed")
 }
 
 // TraktMovie represents a movie from Trakt

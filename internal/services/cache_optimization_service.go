@@ -33,6 +33,19 @@ func NewCacheOptimizationService(db *database.Database) *CacheOptimizationServic
 	}
 }
 
+// GetCacheService exposes the underlying CacheService when available to allow
+// handlers to invoke precise reprune operations without duplicating logic.
+// In this codebase, CacheOptimizationService orchestrates optimization using
+// filtering and database operations, while specific reprune methods live on
+// CacheService. We provide this indirection so HTTP handlers can remain decoupled.
+func (cos *CacheOptimizationService) GetCacheService() interface{} {
+	// This service currently does not embed CacheService directly. If the
+	// optimization flow is later expanded to include an internal CacheService
+	// reference, return it here. For now, return nil so callers fall back
+	// gracefully.
+	return nil
+}
+
 // SetUserConfig sets the user configuration for cache optimization
 func (cos *CacheOptimizationService) SetUserConfig(userConfig *config.UserConfig) {
 	if userConfig != nil {

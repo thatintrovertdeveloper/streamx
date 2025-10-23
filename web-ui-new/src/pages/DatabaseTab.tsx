@@ -20,7 +20,7 @@ export default function DatabaseTab() {
   const [contentType, setContentType] = useState<string>('')
   const [selected, setSelected] = useState<Record<string, SelectedItem>>({})
   const [working, setWorking] = useState(false)
-  const [sortKey, setSortKey] = useState<'title' | 'type'>('title')
+  const [sortKey, setSortKey] = useState<'title' | 'type' | 'year' | 'torrents' | 'created_at'>('title')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   
   const [confirmationDialog, setConfirmationDialog] = useState<{
@@ -181,6 +181,15 @@ export default function DatabaseTab() {
         case 'type':
           primaryResult = a.content_type.localeCompare(b.content_type)
           break
+        case 'year':
+          primaryResult = ((a.year || 0) - (b.year || 0))
+          break
+        case 'torrents':
+          primaryResult = ((a.torrents || 0) - (b.torrents || 0))
+          break
+        case 'created_at':
+          primaryResult = new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+          break
         case 'title':
         default:
           primaryResult = a.title.localeCompare(b.title)
@@ -199,7 +208,7 @@ export default function DatabaseTab() {
     })
   }, [filteredRows, sortKey, sortDir])
 
-  const handleHeaderSort = (column: 'title' | 'type') => {
+  const handleHeaderSort = (column: 'title' | 'type' | 'year' | 'torrents' | 'created_at') => {
     if (sortKey === column) {
       setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))
     } else {
@@ -290,6 +299,66 @@ export default function DatabaseTab() {
         }
       }
     })
+  }
+
+  const handlePruneSelected = async () => {
+    if (Object.keys(selected).length === 0) {
+      showNotification('error', 'Please select entries to prune.')
+      return
+    }
+    try {
+      setWorking(true)
+      let success = 0
+      let failed = 0
+      for (const item of Object.values(selected)) {
+        if (!item.cache_key) continue
+        try {
+          const res = await api.post(`/api/cache/item/${encodeURIComponent(item.cache_key)}/prune`)
+          if (res.data?.status === 'success') success++
+          else failed++
+        } catch {
+          failed++
+        }
+      }
+      showNotification('success', `Pruned ${success} entr${success===1?'y':'ies'}${failed?`, ${failed} failed`:''}.`)
+      setSelected({})
+      await Promise.all([statsQuery.refetch(), listQuery.refetch()])
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const handleFetchInfohashSelected = async () => {
+    if (Object.keys(selected).length === 0) {
+      showNotification('error', 'Please select entries to fetch infohashes for.')
+      return
+    }
+    try {
+      setWorking(true)
+      const cacheKeys = Object.values(selected).map(s => s.cache_key).filter(Boolean)
+      const res = await api.post('/api/cache/infohash/fetch', { scope: 'selected', cacheKeys })
+      const data = res.data?.data || {}
+      showNotification('success', `Fetched infohashes: processed ${data.processed || 0}, new ${data.fetched || 0}.`)
+      await listQuery.refetch()
+    } catch (e) {
+      showNotification('error', 'Failed to fetch infohashes. Please try again.')
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const handleFetchInfohashAll = async () => {
+    try {
+      setWorking(true)
+      const res = await api.post('/api/cache/infohash/fetch', { scope: 'all' })
+      const data = res.data?.data || {}
+      showNotification('success', `Fetched infohashes for entire DB: processed ${data.processed || 0}, new ${data.fetched || 0}.`)
+      await listQuery.refetch()
+    } catch (e) {
+      showNotification('error', 'Failed to fetch infohashes for entire DB.')
+    } finally {
+      setWorking(false)
+    }
   }
 
 
@@ -516,6 +585,24 @@ export default function DatabaseTab() {
                 Renew Torrents
               </button>
 
+              <button
+                disabled={Object.keys(selected).length === 0 || working}
+                onClick={handlePruneSelected}
+                title="Prune selected entries to Top N based on current filters"
+                style={{ 
+                  padding: '6px 12px', 
+                  backgroundColor: '#0ea5e9', 
+                  color: 'white', 
+                  border: 'none', 
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
+                }}
+              >
+                Prune to Top N
+              </button>
+
             <button
               disabled={Object.keys(selected).length === 0 || working}
               onClick={handleForceRefresh}
@@ -552,6 +639,24 @@ export default function DatabaseTab() {
               </button>
 
               <button
+                disabled={Object.keys(selected).length === 0 || working}
+                onClick={handleFetchInfohashSelected}
+                title="Fetch infohashes for selected entries"
+                style={{ 
+                  padding: '6px 12px', 
+                  backgroundColor: '#059669', 
+                  color: 'white', 
+                  border: 'none', 
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
+                }}
+              >
+                Fetch Infohashes (Selected)
+              </button>
+
+              <button
               disabled={Object.values(selected).filter(item => item.source === 'cache').length === 0 || working}
               onClick={handleDeleteSelected}
               style={{ 
@@ -583,6 +688,24 @@ export default function DatabaseTab() {
               }}
             >
               Full DB Prune
+              </button>
+
+              <button
+                disabled={working}
+                onClick={handleFetchInfohashAll}
+                title="Fetch infohashes for all cache entries"
+                style={{ 
+                  padding: '6px 12px', 
+                  backgroundColor: '#10b981', 
+                  color: 'white', 
+                  border: 'none', 
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  opacity: working ? 0.5 : 1
+                }}
+              >
+                Fetch Infohashes (All)
               </button>
           </div>
 

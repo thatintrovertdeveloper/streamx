@@ -376,20 +376,24 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 
 func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 	if torrent.InfoHash != "" {
+		log.Infof("Prowlarr.FetchInfoHash: Torrent '%s' already has infohash %s, skipping", torrent.Title, torrent.InfoHash)
 		return torrent, nil
 	}
 
 	if torrent.MagnetUri == "" {
+		log.Infof("Prowlarr.FetchInfoHash: Fetching torrent file from %s for '%s'", torrent.Link, torrent.Title)
 		resp, err := j.client.R().Get(torrent.Link)
 		if err != nil {
-			log.Errorf("Failed to fetch magnet link for %s due to: %v", torrent.Link, err)
+			log.Errorf("Prowlarr.FetchInfoHash: Failed to fetch torrent file from %s for '%s': %v", torrent.Link, torrent.Title, err)
 			return torrent, err
 		}
+		log.Infof("Prowlarr.FetchInfoHash: Got response from %s - Status: %d, Content-Type: %s, Size: %d bytes", torrent.Link, resp.StatusCode(), resp.Header().Get("Content-Type"), len(resp.Body()))
 
 		if resp.Header().Get("Content-Type") == "application/x-bittorrent" {
+			log.Infof("Prowlarr.FetchInfoHash: Parsing torrent file for '%s'", torrent.Title)
 			torFile, err := parseTorrentFile(bytes.NewReader(resp.Body()))
 			if err != nil {
-				log.Errorf("Invalid torrent file for %s with: %v", torrent.Link, err)
+				log.Errorf("Prowlarr.FetchInfoHash: Invalid torrent file for %s: %v", torrent.Link, err)
 				return torrent, err
 			}
 
@@ -400,21 +404,27 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 			}
 			torrent.MagnetUri = magnet.String()
 			torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
+			log.Infof("Prowlarr.FetchInfoHash: Extracted infohash %s from torrent file for '%s'", torrent.InfoHash, torrent.Title)
 		} else {
-			torrent.MagnetUri = resp.Header().Get("location")
+			location := resp.Header().Get("location")
+			log.Infof("Prowlarr.FetchInfoHash: Got redirect to magnet link: %s for '%s'", location, torrent.Title)
+			torrent.MagnetUri = location
 		}
 
 		if torrent.MagnetUri == "" {
-			log.Errorf("Unexpected magnet uri for %s, %s", torrent.Guid, torrent.Title)
+			log.Errorf("Prowlarr.FetchInfoHash: No magnet URI found for %s, %s", torrent.Guid, torrent.Title)
 			return torrent, errors.New("magnet uri is expected but not found")
 		}
 	}
 
+	log.Infof("Prowlarr.FetchInfoHash: Parsing magnet URI for '%s': %s", torrent.Title, torrent.MagnetUri)
 	magnet, err := ParseMagnetUri(torrent.MagnetUri)
 	if err != nil {
+		log.Errorf("Prowlarr.FetchInfoHash: Failed to parse magnet URI for '%s': %v", torrent.Title, err)
 		return torrent, err
 	}
 	torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
+	log.Infof("Prowlarr.FetchInfoHash: Successfully extracted infohash %s from magnet for '%s'", torrent.InfoHash, torrent.Title)
 
 	return torrent, nil
 }

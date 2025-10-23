@@ -198,17 +198,8 @@ func (fp *FilteringPipeline) getTopN(options FilteringOptions) int {
 	if options.TopN > 0 {
 		return options.TopN
 	}
-
-	if fp.userData != nil {
-		if v := fp.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				return n
-			}
-		}
-	}
-
-	// Default fallback
-	return 5
+	// No default pruning in the pipeline; callers must set TopN explicitly when desired
+	return 0
 }
 
 // getMinScore returns the minimum score threshold to use

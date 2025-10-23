@@ -1,10 +1,14 @@
+cache:
+    pruneTopN: 10
+    sortMethod: quality
+    stremioResultsLimit: 5
 downloads:
     autoDeleteCompleted: false
     cleanupIntervalMinutes: "60"
     enabled: false
     mode: whitelist
     tags: private
-logLevel: debug
+logLevel: info
 prowlarr:
     apiKey: 65da93ff12bc41ae9572f9a77c5f0492
     tags: ""

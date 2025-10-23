@@ -772,19 +772,55 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 	// Apply Search configuration
 	if search, ok := yamlCfg["search"].(map[string]interface{}); ok {
 		add.SetDefaultSearchSettings(search)
+	}
+
+	// Apply Cache configuration
+	if cache, ok := yamlCfg["cache"].(map[string]interface{}); ok {
 		// If pruneTopN provided in YAML, set cache service default
-		if v, ok := search["pruneTopN"].(string); ok && v != "" {
+		if v, ok := cache["pruneTopN"].(int); ok && v > 0 {
+			if add.GetCacheService() != nil {
+				add.GetCacheService().SetDefaultPruneTopN(v)
+				log.Infof("Applied pruneTopN=%d from YAML to CacheService", v)
+			}
+		}
+		// If pruneTopN provided as string, convert and set cache service default
+		if v, ok := cache["pruneTopN"].(string); ok && v != "" {
 			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
 				add.GetCacheService().SetDefaultPruneTopN(n)
 				log.Infof("Applied pruneTopN=%d from YAML to CacheService", n)
 			}
 		}
 		// If minScore provided in YAML, export to env as fallback for filtering
-		if v, ok := search["minScore"].(string); ok && v != "" {
+		if v, ok := cache["minScore"].(float64); ok && v > 0 {
+			os.Setenv("FILTER_MIN_SCORE", fmt.Sprintf("%.1f", v))
+			log.Infof("Applied minScore=%.1f from YAML (env FILTER_MIN_SCORE)", v)
+		}
+		// If minScore provided as string, convert and export to env
+		if v, ok := cache["minScore"].(string); ok && v != "" {
 			os.Setenv("FILTER_MIN_SCORE", v)
 			log.Infof("Applied minScore=%s from YAML (env FILTER_MIN_SCORE)", v)
 		}
 
+		// If cacheMinSeeders provided in YAML, set cache service default min seeders
+		if v, ok := cache["cacheMinSeeders"].(int); ok && v > 0 {
+			if add.GetCacheService() != nil {
+				add.GetCacheService().SetDefaultMinSeeders(v)
+				log.Infof("Applied cacheMinSeeders=%d from YAML to CacheService", v)
+			}
+		}
+		// If cacheMinSeeders provided as string, convert and set cache service default
+		if v, ok := cache["cacheMinSeeders"].(string); ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
+				add.GetCacheService().SetDefaultMinSeeders(n)
+				log.Infof("Applied cacheMinSeeders=%d from YAML to CacheService", n)
+			}
+		}
+
+		log.Infof("Applied Cache configuration from YAML")
+	}
+
+	// Apply Search configuration for remaining settings
+	if search, ok := yamlCfg["search"].(map[string]interface{}); ok {
 		// If minSeeders provided in YAML, set cache service default min seeders
 		if v, ok := search["minSeeders"].(string); ok && v != "" {
 			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
@@ -1538,6 +1574,9 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/cache/episode/:cacheKey/torrents", cacheUIHandler.HandleGetEpisodeTorrents)
 	app.Get("/api/cache/item/:cacheKey/torrents", cacheUIHandler.HandleGetCacheItemTorrents)
 	app.Delete("/api/cache/item/:cacheKey/torrent", cacheUIHandler.HandleDeleteCacheItemTorrent)
+	app.Post("/api/cache/item/:cacheKey/prune", cacheUIHandler.HandlePruneCacheItemToTopN)
+	app.Post("/api/cache/infohash/fetch", cacheUIHandler.HandleFetchInfohash)
+	app.Post("/api/cache/item/:cacheKey/infohash/fetch", cacheUIHandler.HandleFetchInfohashForTorrents)
 	app.Post("/api/cache/item/:cacheKey/send", cacheUIHandler.HandleSendTorrentToDownloader)
 	app.Get("/api/cache/debug/series", cacheUIHandler.HandleDebugSeriesData)
 	app.Get("/api/cache/debug/torrents", cacheUIHandler.HandleDebugTorrentData)

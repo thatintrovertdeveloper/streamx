@@ -29,9 +29,6 @@ import (
 const (
 	// Cache sizes
 	primaryCacheSize = 500 * 1024 * 1024 // 500MB for torrent results (still using file cache)
-
-	// Stream processing constants
-	maxStreamsResult = 5
 )
 
 // Addon implements a Stremio addon
@@ -470,14 +467,8 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 		log.Infof("Addon: Updated TraktService with YAML user data for background filtering")
 	}
 
-	// Update CacheService with the user's PruneTopN and CacheMinSeeders settings for consistent behavior
+	// Update CacheService with user CacheMinSeeders; PruneTopN no longer propagated (fixed keep-top-30 policy)
 	if add.cacheService != nil {
-		if v := defaults.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				add.cacheService.SetUserPruneTopN(n)
-				log.Infof("Addon: Updated CacheService with user PruneTopN setting: %d", n)
-			}
-		}
 		if v := defaults.GetMinSeeders(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 				add.cacheService.SetUserCacheMinSeeders(n)
@@ -1202,14 +1193,8 @@ func New(opts ...Option) *Addon {
 		addon.cacheRequestService.SetProwlarrClient(addon.prowlarrClient)
 	}
 
-	// Apply pruneTopN and cacheMinSeeders from YAML defaultUserData into CacheService
+	// Apply only cacheMinSeeders from YAML defaultUserData into CacheService (PruneTopN deprecated)
 	if addon.defaultUserData != nil && addon.cacheService != nil {
-		if v := addon.defaultUserData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				addon.cacheService.SetUserPruneTopN(n)
-				log.Infof("CacheService: Set user PruneTopN=%d from YAML", n)
-			}
-		}
 		if v := addon.defaultUserData.GetMinSeeders(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 				addon.cacheService.SetUserCacheMinSeeders(n)
@@ -1624,12 +1609,21 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 		return c.Status(503).JSON(fiber.Map{"error": "cache service unavailable"})
 	}
 
+	// Optional body: { topN?: number }
+	var body struct {
+		TopN int `json:"topN"`
+	}
+	_ = c.BodyParser(&body)
+
 	// Run in background to avoid blocking the HTTP response
 	go func() {
 		defer func() { _ = recover() }()
-		topN := add.cacheService.GetDefaultPruneTopN()
-		log.Infof("Admin: Starting full prune with topN=%d (background)", topN)
-		add.cacheService.OptimizeTorrentCache(topN)
+		reqTop := body.TopN
+		if reqTop <= 0 {
+			reqTop = 30
+		}
+		log.Infof("Admin: Starting full prune with topN=%d (background)", reqTop)
+		add.cacheService.OptimizeTorrentCache(reqTop)
 		log.Infof("Admin: Full prune completed (background)")
 	}()
 
@@ -1991,12 +1985,10 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 	// If no records passed filters, fall back to best unfiltered results using the centralized service
 	if len(filteredRecords) == 0 && len(records) > 0 {
-		// Get user's PruneTopN setting for consistent behavior
-		pruneTopN := 5 // Default fallback
-		if v := userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			}
+		// Use StremioResultsLimit for fallback size (what the user sees)
+		pruneTopN := userData.GetUserConfig().StremioResultsLimit
+		if pruneTopN < 1 {
+			pruneTopN = 10
 		}
 
 		// Build adapters slice
@@ -2092,6 +2084,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
 	}
 	log.Infof("Pipeline: Generating stream items from %d filtered records", len(records))
+
+	// Determine how many results to send to Stremio (user configurable)
+	maxStreamsResult := userData.GetUserConfig().StremioResultsLimit
+	if maxStreamsResult < 1 {
+		maxStreamsResult = 5
+	}
 
 	// OPTIMIZATION: Fetch InfoHash ONLY for filtered records that will be cached
 	// Phase 1: Top 10 for Stremio response (blocking)

@@ -30,6 +30,9 @@ func (ud *UserData) GetExcludedQualities() string {
 }
 func (ud *UserData) GetSearchTimeout() string { return strconv.Itoa(ud.getUserConfig().SearchTimeout) }
 func (ud *UserData) GetPruneTopN() string     { return strconv.Itoa(ud.getUserConfig().PruneTopN) }
+
+// Helper for configurable Stremio results limit
+func (ud *UserData) GetStremioResultsLimit() int { return ud.getUserConfig().StremioResultsLimit }
 func (ud *UserData) GetMinScore() string {
 	return strconv.FormatFloat(ud.getUserConfig().MinScore, 'f', 1, 64)
 }

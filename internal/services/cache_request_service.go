@@ -10,7 +10,6 @@ import (
 
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -262,7 +261,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		rec, err := s.torrentService.ParseTorrentTitle(&StreamRecord{
 			ContentType: contentType,
 			ID:          imdbID,
-			MetaInfo:    &model.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
+			MetaInfo:    &appmodel.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
 			Torrent:     t,
 		})
 		if err != nil {
@@ -368,84 +367,37 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
 	}
 
-	// Apply top N limiting using unified filtering pipeline for consistency with other caching strategies
-	pruneTopN := 5 // Default fallback
-	if s.userData != nil {
-		if v := s.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			} else {
-				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
-			}
-		}
-	}
+	// Keep a bounded set in cache so users can manage them via UI
 
 	// Convert to CachedStreamRecord format for pipeline processing
-	cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(filtered))
-	for _, r := range filtered {
-		cachedRecord := appmodel.CachedStreamRecord{
-			ContentType: r.ContentType,
-			ID:          r.ID,
-			Season:      r.Season,
-			Episode:     r.Episode,
-			MetaInfo:    r.MetaInfo,
-			Torrent:     r.Torrent,
-			TitleInfo:   r.TitleInfo,
-		}
-		cachedRecords = append(cachedRecords, cachedRecord)
-	}
+	// Note: we no longer build a separate cachedRecords slice here to avoid unused-append warnings
 
-	// Apply top N limiting using quality-based sorting (consistent with other caching strategies)
-	if len(filtered) > pruneTopN {
-		// Convert to interface expected by sorting functions
+	// Keep ordering by quality for better UX when viewing entries
+	if len(filtered) > 1 {
 		typed := make([]utils.StreamRecordForSorting, 0, len(filtered))
-		for _, r := range filtered {
-			adapter := &cacheRequestStreamRecordAdapter{r}
-			typed = append(typed, adapter)
+		for i := range filtered {
+			typed = append(typed, &cacheRequestStreamRecordAdapter{filtered[i]})
 		}
 		sorted := utils.SortByQualityScore(typed)
-
-		// Take top N
-		filtered = make([]*StreamRecord, 0, pruneTopN)
-		for i := 0; i < pruneTopN && i < len(sorted); i++ {
-			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok {
-				filtered = append(filtered, adapter.StreamRecord)
-			}
-		}
-		log.Infof("CacheRequest: Applied top %d limiting to %s (reduced from %d)", pruneTopN, title, len(cachedRecords))
-	}
-
-	// Persist per-entry prune config if provided in userData (validate and store in metadata)
-	if s.userData != nil {
-		pruneKey := fmt.Sprintf("prune_cfg_%s", cacheKey)
-		cfg := make(map[string]interface{})
-
-		if v := s.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				cfg["pruneTopN"] = n
-			} else {
-				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
-			}
-		}
-
-		if v := s.userData.GetMinSeeders(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-				cfg["minSeeders"] = n
-			} else {
-				log.Warnf("CacheRequest: invalid minSeeders provided: %s", v)
-			}
-		}
-
-		if len(cfg) > 0 && s.database != nil {
-			if data, err := json.Marshal(cfg); err == nil {
-				if err := s.database.SetMetadata(pruneKey, "prune_cfg", data); err == nil {
-					log.Infof("CacheRequest: Stored per-entry prune config for %s: %v", cacheKey, cfg)
-				} else {
-					log.Warnf("CacheRequest: failed to persist prune config for %s: %v", cacheKey, err)
-				}
+		for i := range sorted {
+			if a, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok && i < len(filtered) {
+				filtered[i] = a.StreamRecord
 			}
 		}
 	}
+
+	// Policy: keep only top N in cache so users can manage them via UI
+	// Use the configured default TopN value instead of hardcoded 30
+	keepTopN := 10 // Default to 10, but this should be configurable
+	if s.cacheService != nil {
+		keepTopN = s.cacheService.GetDefaultPruneTopN()
+	}
+	if len(filtered) > keepTopN {
+		filtered = filtered[:keepTopN]
+		log.Infof("CacheRequest: Kept top %d torrents for %s (reduced from %d)", keepTopN, title, len(valid))
+	}
+
+	// Do not persist per-entry prune config on write; pruning is user-controlled
 
 	// Persist grouped results (episodes aggregated for series)
 	if contentType == "series" {
@@ -513,7 +465,7 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		rec, err := s.torrentService.ParseTorrentTitle(&StreamRecord{
 			ContentType: contentType,
 			ID:          imdbID,
-			MetaInfo:    &model.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
+			MetaInfo:    &appmodel.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
 			Torrent:     t,
 		})
 		if err != nil {
@@ -619,84 +571,23 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
 	}
 
-	// Apply top N limiting using unified filtering pipeline for consistency with other caching strategies
-	pruneTopN := 5 // Default fallback
-	if s.userData != nil {
-		if v := s.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			} else {
-				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
-			}
-		}
-	}
+	// No need to construct cached records here; we persist StreamRecords via TorrentService
 
-	// Convert to CachedStreamRecord format for pipeline processing
-	cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(filtered))
-	for _, r := range filtered {
-		cachedRecord := appmodel.CachedStreamRecord{
-			ContentType: r.ContentType,
-			ID:          r.ID,
-			Season:      r.Season,
-			Episode:     r.Episode,
-			MetaInfo:    r.MetaInfo,
-			Torrent:     r.Torrent,
-			TitleInfo:   r.TitleInfo,
-		}
-		cachedRecords = append(cachedRecords, cachedRecord)
-	}
-
-	// Apply top N limiting using quality-based sorting (consistent with other caching strategies)
-	if len(filtered) > pruneTopN {
-		// Convert to interface expected by sorting functions
+	// Keep ordering by quality for better UX when viewing entries (no truncation here)
+	if len(filtered) > 1 {
 		typed := make([]utils.StreamRecordForSorting, 0, len(filtered))
-		for _, r := range filtered {
-			adapter := &cacheRequestStreamRecordAdapter{r}
-			typed = append(typed, adapter)
+		for i := range filtered {
+			typed = append(typed, &cacheRequestStreamRecordAdapter{filtered[i]})
 		}
 		sorted := utils.SortByQualityScore(typed)
-
-		// Take top N
-		filtered = make([]*StreamRecord, 0, pruneTopN)
-		for i := 0; i < pruneTopN && i < len(sorted); i++ {
-			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok {
-				filtered = append(filtered, adapter.StreamRecord)
-			}
-		}
-		log.Infof("CacheRequest: Applied top %d limiting to %s (reduced from %d)", pruneTopN, title, len(cachedRecords))
-	}
-
-	// Persist per-entry prune config if provided in userData (validate and store in metadata)
-	if s.userData != nil {
-		pruneKey := fmt.Sprintf("prune_cfg_%s", cacheKey)
-		cfg := make(map[string]interface{})
-
-		if v := s.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				cfg["pruneTopN"] = n
-			} else {
-				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
-			}
-		}
-
-		if v := s.userData.GetMinSeeders(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-				cfg["minSeeders"] = n
-			} else {
-				log.Warnf("CacheRequest: invalid minSeeders provided: %s", v)
-			}
-		}
-
-		if len(cfg) > 0 && s.database != nil {
-			if data, err := json.Marshal(cfg); err == nil {
-				if err := s.database.SetMetadata(pruneKey, "prune_cfg", data); err == nil {
-					log.Infof("CacheRequest: Stored per-entry prune config for %s: %v", cacheKey, cfg)
-				} else {
-					log.Warnf("CacheRequest: failed to persist prune config for %s: %v", cacheKey, err)
-				}
+		for i := range sorted {
+			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok && i < len(filtered) {
+				filtered[i] = adapter.StreamRecord
 			}
 		}
 	}
+
+	// Do not store per-entry prune config; pruning is user-managed via UI
 
 	// Persist grouped results (episodes aggregated for series)
 	if contentType == "series" {

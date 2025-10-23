@@ -118,6 +118,7 @@ export type TorrentDetail = {
   magnetUrl?: string
   infoHash?: string
   downloadUrl?: string
+  guid?: string
   publishedAt: string
 }
 

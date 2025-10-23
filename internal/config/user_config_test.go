@@ -26,8 +26,8 @@ func TestDefaultUserConfig(t *testing.T) {
 	if config.SortMethod != "quality" {
 		t.Errorf("Expected SortMethod to be 'quality', got %s", config.SortMethod)
 	}
-	if config.PruneTopN != 5 {
-		t.Errorf("Expected PruneTopN to be 5, got %d", config.PruneTopN)
+	if config.PruneTopN != 10 {
+		t.Errorf("Expected PruneTopN to be 10, got %d", config.PruneTopN)
 	}
 	if config.MinScore != 30.0 {
 		t.Errorf("Expected MinScore to be 30.0, got %f", config.MinScore)

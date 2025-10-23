@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 type CacheUIHandler struct {
 	database                 *database.Database
 	prowlarr                 *prowlarr.Prowlarr
+	cacheService             *services.CacheService
 	cacheRequestService      *services.CacheRequestService
 	episodeDiscoveryService  *services.EpisodeDiscoveryService
 	cacheOptimizationService *services.CacheOptimizationService
@@ -118,6 +120,7 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 	return &CacheUIHandler{
 		database:                 db,
 		prowlarr:                 prowlarr,
+		cacheService:             cacheService,
 		cacheRequestService:      cacheRequestService,
 		episodeDiscoveryService:  episodeDiscovery,
 		cacheOptimizationService: cacheOptimizationService,
@@ -1389,6 +1392,11 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		}
 	}
 
+	// Add cache-busting headers to ensure fresh data
+	c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	c.Set("Pragma", "no-cache")
+	c.Set("Expires", "0")
+
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"data": fiber.Map{
@@ -1402,6 +1410,7 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		},
 		"meta": fiber.Map{
 			"retrieved_at": time.Now(),
+			"timestamp":    time.Now().Unix(), // Add timestamp for cache busting
 		},
 	})
 }
@@ -1493,7 +1502,8 @@ PARSE_TORRENTS:
 
 	// Transform torrents to a compact format
 	var formattedTorrents []fiber.Map
-	for _, raw := range rawTorrents {
+	log.Infof("Cache UI: Processing %d raw torrents for cache item %s", len(rawTorrents), cacheKey)
+	for i, raw := range rawTorrents {
 		if streamRecord, ok := raw.(map[string]interface{}); ok {
 			t := fiber.Map{
 				"title":       "Unknown",
@@ -1517,6 +1527,10 @@ PARSE_TORRENTS:
 				t["canDownload"] = true
 			}
 			if torrentInfo, ok := streamRecord["Torrent"].(map[string]interface{}); ok {
+				// Debug: log the torrent info structure for first few torrents
+				if i < 2 {
+					log.Infof("Cache UI: Torrent %d Torrent field contents: %+v", i, torrentInfo)
+				}
 				if guid, ok := torrentInfo["guid"].(string); ok {
 					t["guid"] = guid
 				}
@@ -1537,6 +1551,9 @@ PARSE_TORRENTS:
 				}
 				if infoHash, ok := torrentInfo["infoHash"].(string); ok {
 					t["infoHash"] = infoHash
+					log.Debugf("Cache UI: Found InfoHash for torrent '%s': '%s'", t["title"], infoHash)
+				} else {
+					log.Debugf("Cache UI: No InfoHash found for torrent '%s'", t["title"])
 				}
 			}
 			// If magnet is missing but infohash exists, synthesize a magnet from DB infohash
@@ -1582,6 +1599,18 @@ PARSE_TORRENTS:
 		}
 	}
 
+	// Debug: log the final formatted torrents to see if InfoHash is preserved
+	log.Infof("Cache UI: Final formatted torrents count: %d", len(formattedTorrents))
+	for i, torrent := range formattedTorrents {
+		if i < 3 { // Log first 3 torrents
+			if infoHash, ok := torrent["infoHash"].(string); ok && infoHash != "" {
+				log.Infof("Cache UI: Formatted torrent %d has InfoHash: '%s'", i, infoHash)
+			} else {
+				log.Infof("Cache UI: Formatted torrent %d has no InfoHash", i)
+			}
+		}
+	}
+
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"data": fiber.Map{
@@ -1616,16 +1645,40 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 	guid := strings.TrimSpace(c.Query("guid"))
 	infoHash := strings.TrimSpace(c.Query("infoHash"))
 	magnetUrl := strings.TrimSpace(c.Query("magnetUrl"))
-	if guid == "" && infoHash == "" && magnetUrl == "" {
-		return c.Status(400).JSON(fiber.Map{"error": "one of guid, infoHash, magnetUrl is required"})
+	downloadUrl := strings.TrimSpace(c.Query("downloadUrl"))
+	if guid == "" && infoHash == "" && magnetUrl == "" && downloadUrl == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "one of guid, infoHash, magnetUrl, downloadUrl is required"})
 	}
 
 	// Load current row meta
 	var imdbID, title, contentType string
 	err := h.database.QueryRow(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&imdbID, &title, &contentType)
 	if err != nil {
-		log.Errorf("Cache UI: Delete torrent - cache item not found: %v", err)
-		return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
+		// Fallback: support dashboard groupKey like movie_tt1234567
+		parts := strings.Split(cacheKey, "_")
+		if len(parts) >= 2 {
+			ct := parts[0]
+			iid := h.normalizeIMDBID(parts[1])
+			if (ct == "movie" || ct == "series") && iid != "" {
+				if err2 := h.database.QueryRow(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE imdb_id = ? AND content_type = ? AND scope = 'global' ORDER BY created_at DESC LIMIT 1`, iid, ct).Scan(&imdbID, &title, &contentType); err2 == nil {
+					// resolve real cacheKey for persistence later
+					var realKey string
+					_ = h.database.QueryRow(`SELECT cache_key FROM torrent_cache WHERE imdb_id = ? AND content_type = ? AND scope = 'global' ORDER BY created_at DESC LIMIT 1`, iid, ct).Scan(&realKey)
+					if realKey != "" {
+						cacheKey = realKey
+					}
+				} else {
+					log.Errorf("Cache UI: Delete torrent - cache item not found via fallback: %v", err2)
+					return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
+				}
+			} else {
+				log.Errorf("Cache UI: Delete torrent - cache item not found: %v", err)
+				return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
+			}
+		} else {
+			log.Errorf("Cache UI: Delete torrent - cache item not found: %v", err)
+			return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
+		}
 	}
 
 	// Load payload
@@ -1643,25 +1696,49 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 	// Filter out matches
 	kept := make([]interface{}, 0, len(arr))
 	removed := 0
-	for _, raw := range arr {
+	log.Infof("Cache UI: Delete torrent - processing %d torrents, looking for guid='%s', infoHash='%s', magnetUrl='%s', downloadUrl='%s'",
+		len(arr), guid, infoHash, magnetUrl, downloadUrl)
+
+	for i, raw := range arr {
 		rec, _ := raw.(map[string]interface{})
 		tor, _ := rec["Torrent"].(map[string]interface{})
 		match := false
 		if tor != nil {
+			// Log current torrent details for debugging
+			currentGuid, _ := tor["guid"].(string)
+			currentInfoHash, _ := tor["infoHash"].(string)
+			currentMagnet, _ := tor["magnetUrl"].(string)
+			currentDownload, _ := tor["downloadUrl"].(string)
+
 			if guid != "" {
 				if g, ok := tor["guid"].(string); ok && g == guid {
 					match = true
+					log.Infof("Cache UI: Delete torrent - matched by guid at index %d: '%s'", i, g)
 				}
 			}
 			if !match && infoHash != "" {
 				if ih, ok := tor["infoHash"].(string); ok && ih == infoHash {
 					match = true
+					log.Infof("Cache UI: Delete torrent - matched by infoHash at index %d: '%s'", i, ih)
 				}
 			}
 			if !match && magnetUrl != "" {
 				if mu, ok := tor["magnetUrl"].(string); ok && mu == magnetUrl {
 					match = true
+					log.Infof("Cache UI: Delete torrent - matched by magnetUrl at index %d: '%s'", i, mu)
 				}
+			}
+			if !match && downloadUrl != "" {
+				if du, ok := tor["downloadUrl"].(string); ok && du == downloadUrl {
+					match = true
+					log.Infof("Cache UI: Delete torrent - matched by downloadUrl at index %d: '%s'", i, du)
+				}
+			}
+
+			// Log torrent details for debugging (only for first few)
+			if i < 3 {
+				log.Debugf("Cache UI: Delete torrent - torrent %d: guid='%s', infoHash='%s', magnet='%s', download='%s', match=%v",
+					i, currentGuid, currentInfoHash, currentMagnet, currentDownload, match)
 			}
 		}
 		if match {
@@ -1671,24 +1748,510 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 		}
 	}
 
-	// Re-store
+	// Validate that we actually found and removed something
+	if removed == 0 {
+		log.Warnf("Cache UI: Delete torrent - no torrents matched deletion criteria for guid='%s', infoHash='%s', magnetUrl='%s', downloadUrl='%s'", guid, infoHash, magnetUrl, downloadUrl)
+		return c.Status(404).JSON(fiber.Map{"error": "no matching torrents found"})
+	}
+
+	// Re-store with validation
+	log.Infof("Cache UI: Delete torrent - removing %d torrents, keeping %d torrents", removed, len(kept))
+
+	// Validate remaining torrents have preserved InfoHash data
+	infoHashCount := 0
+	for i, torrent := range kept {
+		if rec, ok := torrent.(map[string]interface{}); ok {
+			if tor, ok := rec["Torrent"].(map[string]interface{}); ok {
+				if infoHash, ok := tor["infoHash"].(string); ok && infoHash != "" {
+					infoHashCount++
+					log.Infof("Cache UI: Delete torrent - kept torrent %d has infoHash: '%s'", i, infoHash)
+				} else {
+					log.Infof("Cache UI: Delete torrent - kept torrent %d has no infoHash", i)
+				}
+			} else {
+				log.Warnf("Cache UI: Delete torrent - kept torrent %d has no Torrent field", i)
+			}
+		} else {
+			log.Warnf("Cache UI: Delete torrent - kept torrent %d is not a map", i)
+		}
+	}
+
+	log.Infof("Cache UI: Delete torrent - InfoHash preservation: %d/%d remaining torrents have InfoHash", infoHashCount, len(kept))
+
+	// Serialize with proper error handling
 	newBytes, err := json.Marshal(kept)
 	if err != nil {
+		log.Errorf("Cache UI: Delete torrent - serialization failed: %v", err)
 		return c.Status(500).JSON(fiber.Map{"error": "failed to serialize updated torrents"})
 	}
-	if err := h.database.SetTorrentResults(cacheKey, imdbID, title, contentType, newBytes); err != nil {
-		log.Errorf("Cache UI: Delete torrent - failed to persist: %v", err)
-		return c.Status(500).JSON(fiber.Map{"error": "failed to persist updated torrents"})
+
+	// Persist with retry mechanism
+	maxRetries := 3
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if err := h.database.SetTorrentResults(cacheKey, imdbID, title, contentType, newBytes); err != nil {
+			log.Errorf("Cache UI: Delete torrent - persistence attempt %d failed: %v", attempt, err)
+			if attempt == maxRetries {
+				return c.Status(500).JSON(fiber.Map{"error": "failed to persist updated torrents after retries"})
+			}
+			// Brief delay before retry
+			time.Sleep(time.Duration(attempt*100) * time.Millisecond)
+		} else {
+			break
+		}
+	}
+
+	log.Infof("Cache UI: Delete torrent - successfully updated cache for %s, removed %d torrents, InfoHash preservation: %d/%d", cacheKey, removed, infoHashCount, len(kept))
+
+	// Add cache-busting headers to ensure frontend refreshes
+	c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	c.Set("Pragma", "no-cache")
+	c.Set("Expires", "0")
+
+	// Return updated torrent data to help frontend maintain consistency
+	updatedTorrents := make([]fiber.Map, 0, len(kept))
+	for i, raw := range kept {
+		if rec, ok := raw.(map[string]interface{}); ok {
+			formattedTorrent := fiber.Map{
+				"id":          fmt.Sprintf("%s-%d", cacheKey, i),
+				"title":       "Unknown",
+				"seeders":     0,
+				"size":        0,
+				"indexer":     "Unknown",
+				"quality":     "Unknown",
+				"magnetUrl":   "",
+				"downloadUrl": "",
+				"infoHash":    "",
+				"guid":        "",
+			}
+
+			// Extract torrent details
+			if metaInfo, ok := rec["MetaInfo"].(map[string]interface{}); ok {
+				if name, ok := metaInfo["Name"].(string); ok && name != "" {
+					formattedTorrent["title"] = name
+				}
+			}
+
+			if torrentInfo, ok := rec["Torrent"].(map[string]interface{}); ok {
+				if seeders, ok := torrentInfo["seeders"].(float64); ok {
+					formattedTorrent["seeders"] = int(seeders)
+				}
+				if size, ok := torrentInfo["size"].(float64); ok {
+					formattedTorrent["size"] = int64(size)
+				}
+				if indexer, ok := torrentInfo["indexer"].(string); ok && indexer != "" {
+					formattedTorrent["indexer"] = indexer
+				}
+				if magnetUrl, ok := torrentInfo["magnetUrl"].(string); ok {
+					formattedTorrent["magnetUrl"] = magnetUrl
+				}
+				if downloadUrl, ok := torrentInfo["downloadUrl"].(string); ok {
+					formattedTorrent["downloadUrl"] = downloadUrl
+				}
+				if infoHash, ok := torrentInfo["infoHash"].(string); ok {
+					formattedTorrent["infoHash"] = infoHash
+				}
+				if guid, ok := torrentInfo["guid"].(string); ok {
+					formattedTorrent["guid"] = guid
+				}
+			}
+
+			if titleInfo, ok := rec["TitleInfo"].(map[string]interface{}); ok {
+				if resolution, ok := titleInfo["Resolution"].(float64); ok && resolution > 0 {
+					formattedTorrent["quality"] = fmt.Sprintf("%.0fp", resolution)
+				} else if quality, ok := titleInfo["Quality"].(string); ok && quality != "" {
+					formattedTorrent["quality"] = strings.ToUpper(quality)
+				}
+			}
+
+			if indexerInfo, ok := rec["Indexer"].(map[string]interface{}); ok {
+				if name, ok := indexerInfo["Name"].(string); ok && name != "" {
+					formattedTorrent["indexer"] = name
+				}
+			}
+
+			updatedTorrents = append(updatedTorrents, formattedTorrent)
+		}
 	}
 
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"data": fiber.Map{
-			"cache_key": cacheKey,
-			"removed":   removed,
-			"remaining": len(kept),
+			"cache_key":        cacheKey,
+			"removed":          removed,
+			"remaining":        len(kept),
+			"updated_torrents": updatedTorrents,
+			"info_hash_count":  infoHashCount,
+			"timestamp":        time.Now().Unix(),
 		},
 	})
+}
+
+// HandlePruneCacheItemToTopN applies pruning to a single cache entry (configurable TopN)
+func (h *CacheUIHandler) HandlePruneCacheItemToTopN(c *fiber.Ctx) error {
+	if h == nil || h.database == nil || h.cacheOptimizationService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	cacheKey := c.Params("cacheKey")
+	if cacheKey == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "cache_key is required"})
+	}
+	if decoded, err := url.QueryUnescape(cacheKey); err == nil {
+		cacheKey = decoded
+	}
+
+	// Resolve groupKey like movie_tt123... to real cache_key if needed
+	if !strings.Contains(cacheKey, ":") && strings.Contains(cacheKey, "_") {
+		parts := strings.Split(cacheKey, "_")
+		if len(parts) >= 2 {
+			ct := parts[0]
+			iid := h.normalizeIMDBID(parts[1])
+			if (ct == "movie" || ct == "series") && iid != "" {
+				var realKey string
+				if err := h.database.QueryRow(`SELECT cache_key FROM torrent_cache WHERE imdb_id = ? AND content_type = ? AND scope = 'global' ORDER BY created_at DESC LIMIT 1`, iid, ct).Scan(&realKey); err == nil && realKey != "" {
+					cacheKey = realKey
+				}
+			}
+		}
+	}
+
+	// Delegate to CacheService's reprune method through optimization service
+	// Access underlying CacheService via optimization service
+	if h.cacheOptimizationService == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "optimization service unavailable"})
+	}
+
+	// Parse optional overrides
+	var body struct {
+		TopN       int      `json:"topN"`
+		MinScore   *float64 `json:"minScore"`
+		MinSeeders *int     `json:"minSeeders"`
+	}
+	_ = c.BodyParser(&body)
+
+	// Prefer direct CacheService reprune when wired
+	if h.cacheService != nil {
+		topN := body.TopN
+		minScore := -1.0
+		if body.MinScore != nil {
+			minScore = *body.MinScore
+		}
+		minSeeders := -1
+		if body.MinSeeders != nil {
+			minSeeders = *body.MinSeeders
+		}
+		var pruned, orig int
+		var err error
+		if topN > 0 || minScore >= 0 || minSeeders >= 0 {
+			pruned, orig, err = h.cacheService.RepruneCacheKeyWith(cacheKey, topN, minScore, minSeeders)
+		} else {
+			pruned, orig, err = h.cacheService.RepruneCacheKey(cacheKey)
+		}
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+		return c.JSON(fiber.Map{"status": "success", "data": fiber.Map{"cache_key": cacheKey, "original": orig, "kept": pruned}})
+	}
+
+	// Fallback: attempt via optimization service if it exposes CacheService
+	type repruner interface {
+		RepruneCacheKeyWith(string, int, float64, int) (int, int, error)
+		RepruneCacheKey(string) (int, int, error)
+	}
+	if cs, ok := any(h.cacheOptimizationService).(interface{ GetCacheService() interface{} }); ok {
+		if raw := cs.GetCacheService(); raw != nil {
+			if r, ok := raw.(repruner); ok {
+				topN := body.TopN
+				minScore := -1.0
+				if body.MinScore != nil {
+					minScore = *body.MinScore
+				}
+				minSeeders := -1
+				if body.MinSeeders != nil {
+					minSeeders = *body.MinSeeders
+				}
+				var pruned, orig int
+				var err error
+				if topN > 0 || minScore >= 0 || minSeeders >= 0 {
+					pruned, orig, err = r.RepruneCacheKeyWith(cacheKey, topN, minScore, minSeeders)
+				} else {
+					pruned, orig, err = r.RepruneCacheKey(cacheKey)
+				}
+				if err != nil {
+					return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+				}
+				return c.JSON(fiber.Map{"status": "success", "data": fiber.Map{"cache_key": cacheKey, "original": orig, "kept": pruned}})
+			}
+		}
+	}
+
+	return c.Status(503).JSON(fiber.Map{"error": "reprune not available"})
+}
+
+// HandleFetchInfohash triggers infohash fetching for entry/selected/all scopes
+func (h *CacheUIHandler) HandleFetchInfohash(c *fiber.Ctx) error {
+	if h == nil || h.database == nil || h.prowlarr == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+
+	var body struct {
+		Scope     string   `json:"scope"`     // entry|selected|all
+		CacheKeys []string `json:"cacheKeys"` // for selected
+		CacheKey  string   `json:"cacheKey"`  // for entry
+	}
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
+	}
+	if body.Scope == "" {
+		body.Scope = "entry"
+	}
+
+	// Helper: process a single cache key
+	processKey := func(key string) (int, int, error) {
+		if key == "" {
+			return 0, 0, errors.New("empty cache key")
+		}
+		data, err := h.database.GetTorrentResults(key)
+		if err != nil {
+			return 0, 0, err
+		}
+		arr, err := h.unmarshalTorrentArray(data)
+		if err != nil {
+			return 0, 0, err
+		}
+		fetched := 0
+		total := 0
+		for i := range arr {
+			rec, _ := arr[i].(map[string]interface{})
+			tor, _ := rec["Torrent"].(map[string]interface{})
+			if tor == nil {
+				continue
+			}
+			total++
+			// Already has infoHash
+			if ih, _ := tor["infoHash"].(string); ih != "" {
+				continue
+			}
+			// Need link or magnet to fetch
+			var link, magnet, title string
+			if v, _ := tor["downloadUrl"].(string); v != "" {
+				link = v
+			}
+			if v, _ := tor["magnetUrl"].(string); v != "" {
+				magnet = v
+			}
+			if mi, _ := rec["MetaInfo"].(map[string]interface{}); mi != nil {
+				if n, _ := mi["Name"].(string); n != "" {
+					title = n
+				}
+			}
+			t := &prowlarr.Torrent{Title: title, Link: link, MagnetUri: magnet}
+			if nt, err := h.prowlarr.FetchInfoHash(t); err == nil && nt.InfoHash != "" {
+				tor["infoHash"] = nt.InfoHash
+				// synthesize magnet if missing
+				if magnet == "" {
+					dn := url.QueryEscape(title)
+					tor["magnetUrl"] = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", nt.InfoHash, dn)
+				}
+				fetched++
+			}
+		}
+		// Persist updated array
+		buf, _ := json.Marshal(arr)
+		// We need imdbId, title, contentType to store; read them
+		var imdbID, title, contentType string
+		_ = h.database.QueryRow(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, key).Scan(&imdbID, &title, &contentType)
+		if err := h.database.SetTorrentResults(key, imdbID, title, contentType, buf); err != nil {
+			return fetched, total, err
+		}
+		return fetched, total, nil
+	}
+
+	summary := fiber.Map{"processed": 0, "torrents": 0, "fetched": 0}
+
+	switch body.Scope {
+	case "entry":
+		fetched, total, err := processKey(body.CacheKey)
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
+		summary["processed"] = 1
+		summary["torrents"] = total
+		summary["fetched"] = fetched
+	case "selected":
+		for _, k := range body.CacheKeys {
+			f, t, _ := processKey(k)
+			summary["processed"] = summary["processed"].(int) + 1
+			summary["torrents"] = summary["torrents"].(int) + t
+			summary["fetched"] = summary["fetched"].(int) + f
+		}
+	case "all":
+		rows, err := h.database.Query(`SELECT cache_key FROM torrent_cache WHERE scope = 'global'`)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err == nil {
+				f, t, _ := processKey(key)
+				summary["processed"] = summary["processed"].(int) + 1
+				summary["torrents"] = summary["torrents"].(int) + t
+				summary["fetched"] = summary["fetched"].(int) + f
+			}
+		}
+	default:
+		return c.Status(400).JSON(fiber.Map{"error": "invalid scope"})
+	}
+
+	return c.JSON(fiber.Map{"status": "success", "data": summary})
+}
+
+// HandleFetchInfohashForTorrents fetches infohash only for specified torrents within a cache entry
+func (h *CacheUIHandler) HandleFetchInfohashForTorrents(c *fiber.Ctx) error {
+	if h == nil || h.database == nil || h.prowlarr == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
+	}
+
+	cacheKey := c.Params("cacheKey")
+	if cacheKey == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "cache_key is required"})
+	}
+	if decoded, err := url.QueryUnescape(cacheKey); err == nil {
+		cacheKey = decoded
+	}
+
+	log.Infof("FetchInfohash request for cache key: %s", cacheKey)
+
+	// Resolve groupKey like movie_tt123... to real cache_key if needed
+	if !strings.Contains(cacheKey, ":") && strings.Contains(cacheKey, "_") {
+		parts := strings.Split(cacheKey, "_")
+		if len(parts) >= 2 {
+			ct := parts[0]
+			iid := h.normalizeIMDBID(parts[1])
+			if (ct == "movie" || ct == "series") && iid != "" {
+				var realKey string
+				if err := h.database.QueryRow(`SELECT cache_key FROM torrent_cache WHERE imdb_id = ? AND content_type = ? AND scope = 'global' ORDER BY created_at DESC LIMIT 1`, iid, ct).Scan(&realKey); err == nil && realKey != "" {
+					cacheKey = realKey
+				}
+			}
+		}
+	}
+
+	var body struct {
+		Torrents []struct {
+			Guid        string `json:"guid"`
+			DownloadUrl string `json:"downloadUrl"`
+			MagnetUrl   string `json:"magnetUrl"`
+			Title       string `json:"title"`
+		} `json:"torrents"`
+	}
+	if err := c.BodyParser(&body); err != nil || len(body.Torrents) == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid body or no torrents provided"})
+	}
+
+	log.Infof("FetchInfohash: Processing %d requested torrents for cache key %s", len(body.Torrents), cacheKey)
+
+	data, err := h.database.GetTorrentResults(cacheKey)
+	if err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
+	}
+	arr, err := h.unmarshalTorrentArray(data)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "failed to parse torrents"})
+	}
+
+	// Build lookup of requested selectors
+	type sel struct{ guid, link, magnet, title string }
+	wants := make([]sel, 0, len(body.Torrents))
+	for _, t := range body.Torrents {
+		wants = append(wants, sel{guid: strings.TrimSpace(t.Guid), link: strings.TrimSpace(t.DownloadUrl), magnet: strings.TrimSpace(t.MagnetUrl), title: t.Title})
+	}
+
+	log.Infof("FetchInfohash: Built %d selectors to match against", len(wants))
+	for i, w := range wants {
+		log.Infof("FetchInfohash: Selector %d - guid: '%s', link: '%s', magnet: '%s', title: '%s'", i, w.guid, w.link, w.magnet, w.title)
+	}
+
+	fetched := 0
+	total := 0
+	// Iterate cache torrents and match against requested list
+	log.Infof("FetchInfohash: Iterating through %d cached torrents", len(arr))
+	for i := range arr {
+		rec, _ := arr[i].(map[string]interface{})
+		tor, _ := rec["Torrent"].(map[string]interface{})
+		if tor == nil {
+			log.Warnf("FetchInfohash: Torrent %d has no Torrent data", i)
+			continue
+		}
+		tg, _ := tor["guid"].(string)
+		dl, _ := tor["downloadUrl"].(string)
+		mg, _ := tor["magnetUrl"].(string)
+		// Skip if already has infohash
+		if ih, _ := tor["infoHash"].(string); ih != "" {
+			log.Infof("FetchInfohash: Skipping torrent %d (guid: %s) - already has infohash %s", i, tg, ih)
+			continue
+		}
+		// Check if this torrent is requested
+		matched := false
+		var title string
+		if mi, _ := rec["MetaInfo"].(map[string]interface{}); mi != nil {
+			if n, _ := mi["Name"].(string); n != "" {
+				title = n
+			}
+		}
+		log.Infof("FetchInfohash: Checking torrent %d - guid: '%s', downloadUrl: '%s', magnetUrl: '%s', title: '%s'", i, tg, dl, mg, title)
+		for j, w := range wants {
+			if (w.guid != "" && w.guid == tg) || (w.link != "" && w.link == dl) || (w.magnet != "" && w.magnet == mg) {
+				log.Infof("FetchInfohash: Matched torrent %d with selector %d", i, j)
+				matched = true
+				if title == "" {
+					title = w.title
+				}
+				break
+			}
+		}
+		if !matched {
+			log.Infof("FetchInfohash: Torrent %d not matched with any selector", i)
+			continue
+		}
+		total++
+
+		log.Infof("FetchInfohash: Attempting to fetch infohash for torrent '%s' (guid: %s, downloadUrl: %s, magnetUrl: %s)", title, tg, dl, mg)
+
+		t := &prowlarr.Torrent{Title: title, Link: dl, MagnetUri: mg}
+		if nt, err := h.prowlarr.FetchInfoHash(t); err == nil && nt.InfoHash != "" {
+			log.Infof("FetchInfohash: Successfully fetched infohash %s for torrent '%s'", nt.InfoHash, title)
+			tor["infoHash"] = nt.InfoHash
+			if mg == "" {
+				dn := url.QueryEscape(title)
+				tor["magnetUrl"] = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", nt.InfoHash, dn)
+			}
+			fetched++
+		} else {
+			if err != nil {
+				log.Errorf("FetchInfohash: Failed to fetch infohash for torrent '%s': %v", title, err)
+			} else {
+				log.Warnf("FetchInfohash: No infohash returned for torrent '%s'", title)
+			}
+		}
+	}
+
+	// Persist
+	buf, _ := json.Marshal(arr)
+	var imdbID, title, contentType string
+	_ = h.database.QueryRow(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&imdbID, &title, &contentType)
+
+	log.Infof("FetchInfohash: Saving to database - cacheKey: %s, imdbID: %s, title: %s, contentType: %s, dataSize: %d bytes", cacheKey, imdbID, title, contentType, len(buf))
+
+	if err := h.database.SetTorrentResults(cacheKey, imdbID, title, contentType, buf); err != nil {
+		log.Errorf("FetchInfohash: Failed to persist updated entry for cache key %s: %v", cacheKey, err)
+		return c.Status(500).JSON(fiber.Map{"error": "failed to persist updated entry"})
+	}
+
+	log.Infof("FetchInfohash: Successfully saved to database for cache key %s", cacheKey)
+
+	log.Infof("FetchInfohash: Completed for cache key %s - processed: %d, fetched: %d", cacheKey, total, fetched)
+	return c.JSON(fiber.Map{"status": "success", "data": fiber.Map{"processed": total, "fetched": fetched}})
 }
 
 // HandleSendTorrentToDownloader sends a torrent (by magnet or infohash) to Transmission

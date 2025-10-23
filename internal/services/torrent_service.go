@@ -291,6 +291,13 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 							Prowlarr:       r.Prowlarr,
 							UserData:       r.UserData,
 						}
+						// Enrich cached torrents with InfoHash if missing
+						if record.Torrent != nil && record.Torrent.InfoHash == "" {
+							enrichedRecords, err := ts.EnrichInfoHash(record)
+							if err == nil && len(enrichedRecords) > 0 {
+								record = enrichedRecords[0]
+							}
+						}
 						records = append(records, record)
 					}
 					return records, nil
@@ -320,6 +327,13 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 								SearchBySeason: r.SearchBySeason,
 								Prowlarr:       r.Prowlarr,
 								UserData:       r.UserData,
+							}
+							// Enrich cached torrents with InfoHash if missing
+							if record.Torrent != nil && record.Torrent.InfoHash == "" {
+								enrichedRecords, err := ts.EnrichInfoHash(record)
+								if err == nil && len(enrichedRecords) > 0 {
+									record = enrichedRecords[0]
+								}
 							}
 							records = append(records, record)
 						}
@@ -396,7 +410,7 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 		return nil
 	}
 
-	// Convert torrents to stream records
+	// Convert torrents to stream records and enrich with InfoHash
 	var records []*StreamRecord
 	for _, torrent := range torrents {
 		newRecord := &StreamRecord{
@@ -441,7 +455,20 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 				continue
 			}
 		}
-		records = append(records, newRecord)
+
+		// Enrich with InfoHash data
+		enrichedRecords, err := ts.EnrichInfoHash(newRecord)
+		if err != nil {
+			log.Warnf("Pipeline: Failed to enrich InfoHash for torrent %s: %v", torrent.Title, err)
+			// Continue without InfoHash - let the downstream filtering handle it
+			records = append(records, newRecord)
+		} else if len(enrichedRecords) > 0 {
+			// Use the enriched record (with InfoHash)
+			records = append(records, enrichedRecords[0])
+		} else {
+			log.Debugf("Pipeline: No InfoHash available for torrent %s, skipping", torrent.Title)
+			// Skip torrents without InfoHash - they won't work for streaming
+		}
 	}
 
 	return records, nil

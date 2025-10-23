@@ -120,7 +120,7 @@ func (cs *CacheService) SetDefaultPruneTopN(n int) {
 // SetUserPruneTopN sets the user's PruneTopN setting for consistent behavior
 func (cs *CacheService) SetUserPruneTopN(pruneTopN int) {
 	if pruneTopN <= 0 {
-		pruneTopN = 5 // Default fallback
+		pruneTopN = 10 // Default fallback
 	}
 	cs.defaultPruneTopN = pruneTopN
 	log.Debugf("Cache Service: Set user PruneTopN to %d", pruneTopN)
@@ -232,13 +232,13 @@ func (cs *CacheService) defaultPruneTopNOrDefault() int {
 	if cs.defaultPruneTopN > 0 {
 		return cs.defaultPruneTopN
 	}
-	return 5
+	return 10
 }
 
 // GetDefaultPruneTopN returns the configured global default prune top N
 func (cs *CacheService) GetDefaultPruneTopN() int {
 	if cs == nil {
-		return 5
+		return 10
 	}
 	return cs.defaultPruneTopNOrDefault()
 }
@@ -947,6 +947,12 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 // RepruneCacheKey applies pruning to a single cache entry identified by cacheKey.
 // It returns prunedCount, originalCount, error
 func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
+	return cs.RepruneCacheKeyWith(cacheKey, 0, -1, -1)
+}
+
+// RepruneCacheKeyWith applies pruning to a single cache entry with explicit parameters.
+// If topN <= 0, uses fixed policy (30). If minScore < 0, no score gating. If minSeeders < 0, no seeder gating.
+func (cs *CacheService) RepruneCacheKeyWith(cacheKey string, topN int, minScore float64, minSeeders int) (int, int, error) {
 	if cs.database == nil {
 		return 0, 0, fmt.Errorf("database unavailable")
 	}
@@ -964,7 +970,79 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 		entries = wrapper.Records
 	} else {
 		if err := json.Unmarshal(data, &entries); err != nil {
-			return 0, 0, fmt.Errorf("malformed torrents payload: %v", err)
+			// Fallback: tolerate legacy array of generic objects and convert minimally
+			var generic []map[string]interface{}
+			if err2 := json.Unmarshal(data, &generic); err2 != nil {
+				return 0, 0, fmt.Errorf("malformed torrents payload: %v", err)
+			}
+			converted := make([]appmodel.CachedStreamRecord, 0, len(generic))
+			for _, rec := range generic {
+				var out appmodel.CachedStreamRecord
+				// MetaInfo -> Name and IMDBID
+				if mi, _ := rec["MetaInfo"].(map[string]interface{}); mi != nil {
+					if out.MetaInfo == nil {
+						out.MetaInfo = &appmodel.MetaInfo{}
+					}
+					if name, _ := mi["Name"].(string); name != "" {
+						out.MetaInfo.Name = name
+					}
+					if iid, _ := mi["IMDBID"].(float64); iid > 0 {
+						out.MetaInfo.IMDBID = uint(iid)
+					}
+				}
+				// TitleInfo -> Resolution/Quality
+				if ti, _ := rec["TitleInfo"].(map[string]interface{}); ti != nil {
+					if out.TitleInfo == nil {
+						out.TitleInfo = &titleparser.MetaInfo{}
+					}
+					if q, _ := ti["Quality"].(string); q != "" {
+						out.TitleInfo.Quality = q
+					}
+					if r, _ := ti["Resolution"].(float64); r > 0 {
+						out.TitleInfo.Resolution = int(r)
+					}
+					if t, _ := ti["Title"].(string); t != "" {
+						out.TitleInfo.Title = t
+					}
+				}
+				// Torrent -> seeders, size, indexer, infoHash
+				if tor, _ := rec["Torrent"].(map[string]interface{}); tor != nil {
+					if out.Torrent == nil {
+						out.Torrent = &prowlarr.Torrent{}
+					}
+					if s, _ := tor["seeders"].(float64); s >= 0 {
+						out.Torrent.Seeders = uint(s)
+					}
+					if sz, _ := tor["size"].(float64); sz >= 0 {
+						out.Torrent.Size = uint(sz)
+					}
+					if ih, _ := tor["infoHash"].(string); ih != "" {
+						out.Torrent.InfoHash = ih
+					}
+					if idx, _ := tor["indexer"].(string); idx != "" {
+						out.Torrent.IndexerName = idx
+					}
+					if title, _ := tor["title"].(string); title != "" {
+						out.Torrent.Title = title
+					}
+				}
+				// ContentType and ID (if present)
+				if ct, _ := rec["ContentType"].(string); ct != "" {
+					out.ContentType = ct
+				}
+				if id, _ := rec["ID"].(string); id != "" {
+					out.ID = id
+				}
+				// Season/Episode if present
+				if s, _ := rec["Season"].(float64); s > 0 {
+					out.Season = int(s)
+				}
+				if e, _ := rec["Episode"].(float64); e > 0 {
+					out.Episode = int(e)
+				}
+				converted = append(converted, out)
+			}
+			entries = converted
 		}
 	}
 	orig := len(entries)
@@ -972,10 +1050,24 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 		return 0, 0, nil
 	}
 
-	// Get per-entry config
-	entryTopN, entryMinScore, entryMinSeeders := cs.getPruneConfigForCacheKey(cacheKey)
+	// Determine pruning parameters (explicit overrides > per-entry config > defaults)
+	entryTopN := topN
+	entryMinScore := minScore
+	entryMinSeeders := minSeeders
+	if entryTopN <= 0 || entryMinScore < 0 || entryMinSeeders < 0 {
+		cfgTop, cfgScore, cfgSeed := cs.getPruneConfigForCacheKey(cacheKey)
+		if entryTopN <= 0 {
+			entryTopN = cfgTop
+		}
+		if entryMinScore < 0 {
+			entryMinScore = cfgScore
+		}
+		if entryMinSeeders < 0 {
+			entryMinSeeders = cfgSeed
+		}
+	}
 	if entryTopN <= 0 {
-		entryTopN = cs.defaultPruneTopNOrDefault()
+		entryTopN = cs.defaultPruneTopNOrDefault() // use configured default instead of hardcoded 30
 	}
 
 	// Adapt and sort
@@ -1054,12 +1146,12 @@ func (c *cacheRecordAdapter) GetRequestedSeason() int  { return c.r.Season }
 func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
 
 // Cache Maintenance Methods
-// Note: ALL cache entries are now kept forever (refresh-only strategy)
-// No automatic deletion of any cache types (torrent, metadata, trakt, episode_discovery)
+// Note: Cache entries are now automatically pruned to keep top N torrents per entry
+// Automatic pruning runs daily to maintain optimal cache size and quality
 
 // StartCacheCleanup starts periodic cache maintenance service
 func (cs *CacheService) StartCacheCleanup() {
-	log.Info("Cache maintenance: Starting cache maintenance service (keeping all cache forever, refresh-only strategy)")
+	log.Info("Cache maintenance: Starting cache maintenance service with automatic pruning enabled")
 
 	// Perform maintenance immediately on startup
 	go func() {
@@ -1102,11 +1194,115 @@ func (cs *CacheService) CleanupCaches() {
 		log.Warn("Cache cleanup: database unavailable, skipping maintenance")
 	}
 
-	// Run cache optimization to prune torrent lists to top N per entry
-	// Use configured defaultPruneTopN when available (keeps "up to N" best torrents)
-	cs.OptimizeTorrentCache(cs.defaultPruneTopNOrDefault())
+	// Re-enable automatic pruning: apply top N pruning to all cache entries
+	// Only prune entries that have more torrents than the TopN limit
+	log.Info("Cache cleanup: Starting automatic pruning with top N strategy (only prune if over TopN limit)")
 
-	log.Info("Cache cleanup: Daily maintenance completed (keeping all cache forever, refresh-only strategy)")
+	// Get total count of all entries for logging
+	var totalCacheEntries int
+	if err := cs.database.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'`).Scan(&totalCacheEntries); err != nil {
+		log.Warnf("Cache cleanup: Failed to get total cache entries count: %v", err)
+	}
+
+	// Get all torrent cache entries for pruning
+	query := `SELECT cache_key, imdb_id, title, content_type, torrents FROM torrent_cache WHERE scope = 'global'`
+	rows, err := cs.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache cleanup: Failed to query torrent cache for pruning: %v", err)
+	} else {
+		defer rows.Close()
+
+		prunedCount := 0
+		totalEntries := 0
+		totalTorrentsBefore := 0
+		totalTorrentsAfter := 0
+
+		for rows.Next() {
+			var cacheKey, imdbID, title, contentType string
+			var torrentsData []byte
+			if err := rows.Scan(&cacheKey, &imdbID, &title, &contentType, &torrentsData); err != nil {
+				log.Warnf("Cache cleanup: Failed to scan cache entry: %v", err)
+				continue
+			}
+
+			totalEntries++
+
+			// Parse torrent data
+			var wrapper struct {
+				Records []appmodel.CachedStreamRecord `json:"records"`
+			}
+			var entries []appmodel.CachedStreamRecord
+			if err := json.Unmarshal(torrentsData, &wrapper); err == nil && len(wrapper.Records) > 0 {
+				entries = wrapper.Records
+			} else {
+				if err := json.Unmarshal(torrentsData, &entries); err != nil {
+					log.Debugf("Cache cleanup: Skipping malformed entry %s: %v", cacheKey, err)
+					continue
+				}
+			}
+
+			totalTorrentsBefore += len(entries)
+
+			// Get pruning configuration for this entry
+			entryTopN, _, _ := cs.getPruneConfigForCacheKey(cacheKey)
+
+			// Simple logic: only prune if we have more torrents than TopN limit
+			if len(entries) <= entryTopN {
+				// Skip entries that are already within the TopN limit
+				totalTorrentsAfter += len(entries)
+				log.Debugf("Cache cleanup: Skipped %s (only %d torrents, within TopN limit of %d)", title, len(entries), entryTopN)
+				continue
+			}
+
+			// Configure pipeline options for pruning
+			// IMPORTANT: Do NOT apply user filtering rules during pruning - only keep top N by quality
+			options := CacheOptimizationOptions()
+			options.ContentType = contentType
+			options.ContentID = imdbID
+			options.TopN = entryTopN
+			options.MinScore = -1.0 // Disable min score gating during pruning
+			options.MinSeeders = -1 // Disable min seeders gating during pruning
+			options.ApplyUserFiltering = false // Disable user filtering during pruning
+			options.ApplyFallback = false // Disable fallback during pruning
+			options.LogFiltering = false // Reduce log noise during cleanup
+
+			// Process through unified pipeline
+			pruned, _ := cs.filteringPipeline.ProcessCachedStreamRecords(entries, options)
+
+			// Update the cache with pruned results
+			prunedData, err := json.Marshal(pruned)
+			if err != nil {
+				log.Warnf("Cache cleanup: Failed to marshal pruned data for %s: %v", cacheKey, err)
+				totalTorrentsAfter += len(entries)
+				continue
+			}
+
+			if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, prunedData); err != nil {
+				log.Warnf("Cache cleanup: Failed to update pruned cache for %s: %v", cacheKey, err)
+				totalTorrentsAfter += len(entries)
+				continue
+			}
+
+			prunedCount++
+			totalTorrentsAfter += len(pruned)
+			log.Infof("Cache cleanup: Pruned %s from %d to %d torrents (TopN limit: %d)", title, len(entries), len(pruned), entryTopN)
+		}
+
+		skippedEntries := totalCacheEntries - totalEntries
+		if prunedCount > 0 {
+			reduction := 0.0
+			if totalTorrentsBefore > 0 {
+				reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
+			}
+			log.Infof("Cache cleanup: Automatic pruning completed - processed %d entries (skipped %d within TopN limit), pruned %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
+				totalEntries, skippedEntries, prunedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+		} else {
+			log.Infof("Cache cleanup: Automatic pruning completed - processed %d entries (skipped %d within TopN limit), no entries needed pruning",
+				totalEntries, skippedEntries)
+		}
+	}
+
+	log.Info("Cache cleanup: Daily maintenance completed with automatic pruning enabled")
 }
 
 // Cache Statistics Methods

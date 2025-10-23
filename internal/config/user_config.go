@@ -30,25 +30,30 @@ type UserConfig struct {
 	PruneTopN       int     `json:"prune_top_n"`       // Number of top torrents to keep per cache entry
 	MinScore        float64 `json:"min_score"`         // Minimum quality score threshold
 	CacheMinSeeders int     `json:"cache_min_seeders"` // Minimum seeders for cache optimization (can differ from filter)
+
+	// Stremio Response Configuration
+	// How many torrents are sent back to Stremio in the streams list
+	StremioResultsLimit int `json:"stremio_results_limit"`
 }
 
 // DefaultUserConfig returns a UserConfig with sensible defaults
 func DefaultUserConfig() *UserConfig {
 	return &UserConfig{
-		ProwlarrURL:       "",
-		ProwlarrAPIKey:    "",
-		ProwlarrTags:      "",   // Empty = use all indexers
-		MinResolution:     720,  // 720p minimum for good quality
-		MaxResolution:     2160, // 4K maximum
-		MinSizeGB:         0.5,  // 0.5GB minimum to avoid low quality
-		MaxSizeGB:         25.0, // 25GB maximum to avoid oversized files
-		MinSeeders:        10,   // 10 seeders minimum for reliability
-		ExcludedQualities: []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr"},
-		SearchTimeout:     60,        // 60 seconds for good balance
-		SortMethod:        "quality", // Quality score method
-		PruneTopN:         5,         // Keep top 5 torrents per cache entry
-		MinScore:          30.0,      // Minimum quality score
-		CacheMinSeeders:   10,        // Minimum seeders for cache optimization
+		ProwlarrURL:         "",
+		ProwlarrAPIKey:      "",
+		ProwlarrTags:        "",   // Empty = use all indexers
+		MinResolution:       720,  // 720p minimum for good quality
+		MaxResolution:       2160, // 4K maximum
+		MinSizeGB:           0.5,  // 0.5GB minimum to avoid low quality
+		MaxSizeGB:           25.0, // 25GB maximum to avoid oversized files
+		MinSeeders:          10,   // 10 seeders minimum for reliability
+		ExcludedQualities:   []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr"},
+		SearchTimeout:       60,        // 60 seconds for good balance
+		SortMethod:          "quality", // Quality score method
+		PruneTopN:           10,        // Keep top 10 torrents per cache entry
+		MinScore:            30.0,      // Minimum quality score
+		CacheMinSeeders:     10,        // Minimum seeders for cache optimization
+		StremioResultsLimit: 5,         // Send top 5 torrents to Stremio
 	}
 }
 
@@ -97,6 +102,9 @@ func (uc *UserConfig) ApplyDefaults() {
 	}
 	if uc.CacheMinSeeders == 0 {
 		uc.CacheMinSeeders = defaults.CacheMinSeeders
+	}
+	if uc.StremioResultsLimit == 0 {
+		uc.StremioResultsLimit = defaults.StremioResultsLimit
 	}
 }
 
@@ -177,6 +185,14 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		if cacheMinSeeders, ok := cache["cacheMinSeeders"].(int); ok {
 			config.CacheMinSeeders = cacheMinSeeders
 		}
+		// Allow stremioResultsLimit to be provided as int or string
+		if srl, ok := cache["stremioResultsLimit"].(int); ok {
+			config.StremioResultsLimit = srl
+		} else if srlStr, ok := cache["stremioResultsLimit"].(string); ok {
+			if val, err := strconv.Atoi(srlStr); err == nil {
+				config.StremioResultsLimit = val
+			}
+		}
 	}
 
 	// Apply defaults for any missing values
@@ -203,10 +219,11 @@ func (uc *UserConfig) ToYAMLConfig() Config {
 			"searchTimeout":     strconv.Itoa(uc.SearchTimeout),
 		},
 		"cache": map[string]interface{}{
-			"sortMethod":      uc.SortMethod,
-			"pruneTopN":       uc.PruneTopN,
-			"minScore":        uc.MinScore,
-			"cacheMinSeeders": uc.CacheMinSeeders,
+			"sortMethod":          uc.SortMethod,
+			"pruneTopN":           uc.PruneTopN,
+			"minScore":            uc.MinScore,
+			"cacheMinSeeders":     uc.CacheMinSeeders,
+			"stremioResultsLimit": uc.StremioResultsLimit,
 		},
 	}
 	return yamlConfig
@@ -243,6 +260,9 @@ func (uc *UserConfig) Validate() error {
 	}
 	if uc.MinScore < 0 {
 		return fmt.Errorf("min_score cannot be negative")
+	}
+	if uc.StremioResultsLimit < 1 {
+		return fmt.Errorf("stremio_results_limit must be at least 1")
 	}
 
 	validSortMethods := []string{"quality", "size", "seeders", "resolution", "date"}
