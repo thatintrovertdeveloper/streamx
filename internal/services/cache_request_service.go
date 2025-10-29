@@ -219,14 +219,14 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	// Normalize cache key
 	var cacheKey string
 	if contentType == "movie" {
-		cacheKey = fmt.Sprintf("movie:%s", imdbID)
+		cacheKey = fmt.Sprintf("movie_%s", imdbID)
 		// For movies, skip if already cached at movie-level key
 		if _, err := s.database.GetTorrentResults(cacheKey); err == nil {
 			log.Infof("Cache Request: Content already cached for %s (movie)", imdbID)
 			return 0, fmt.Errorf("content already cached")
 		}
 	} else {
-		cacheKey = fmt.Sprintf("series:%s", imdbID)
+		cacheKey = fmt.Sprintf("series_%s", imdbID)
 		// For series, do NOT short-circuit; allow refreshing and persisting additional episodes
 		if _, err := s.database.GetTorrentResults(cacheKey); err == nil {
 			log.Debugf("Cache Request: Series base cache exists for %s - proceeding to refresh episodes", imdbID)
@@ -475,11 +475,11 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	// Normalize cache key
 	var cacheKey string
 	if contentType == "movie" {
-		cacheKey = fmt.Sprintf("movie:%s", imdbID)
+		cacheKey = fmt.Sprintf("movie_%s", imdbID)
 		// For movies, force refresh even if already cached
 		log.Infof("Cache Request: Force refreshing movie %s (%s) - bypassing existing cache check", title, imdbID)
 	} else {
-		cacheKey = fmt.Sprintf("series:%s", imdbID)
+		cacheKey = fmt.Sprintf("series_%s", imdbID)
 		// For series, force refresh even if already cached
 		log.Infof("Cache Request: Force refreshing series %s (%s) - bypassing existing cache check", title, imdbID)
 	}
@@ -909,9 +909,9 @@ func (s *CacheRequestService) updateRequestStatus(result CacheRequestResult) Cac
 	// Check if content is cached
 	var cacheKey string
 	if result.ContentType == "movie" {
-		cacheKey = fmt.Sprintf("movie:%s", result.IMDBID)
+		cacheKey = fmt.Sprintf("movie_%s", result.IMDBID)
 	} else {
-		cacheKey = fmt.Sprintf("series:%s", result.IMDBID)
+		cacheKey = fmt.Sprintf("series_%s", result.IMDBID)
 	}
 
 	// Check if torrents are cached

@@ -305,10 +305,10 @@ export default function TraktSearchTab() {
 
     try {
       // Construct the cache key that matches what's stored in the database
-      const cacheKey = `${item.type}:${item.imdb_id}`
+      const cacheKey = `${item.type}_${item.imdb_id}`
       
       // Try to get cached content details
-      const response = await api.get(`/api/cache/content/${cacheKey}`)
+      const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)
       
       
       if (response.data && response.data.data && response.data.data.torrents) {

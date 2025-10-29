@@ -279,8 +279,8 @@ function TorrentRow({ row, isSelected, onToggleSelection }: TorrentRowProps) {
         
         // Transform to the format expected by EpisodeRow
         const formattedEpisodes = episodeEntries.map((ep: any) => {
-          // Parse season and episode from cache key (format: series:imdbid:season:episode)
-          const parts = ep.cache_key.split(':')
+          // Parse season and episode from cache key (format: series_imdbid_season_episode)
+          const parts = ep.cache_key.split('_')
           const season = parts.length >= 4 ? parseInt(parts[2] || '0') : 0
           const episode = parts.length >= 4 ? parseInt(parts[3] || '0') : 0
 

@@ -98,16 +98,16 @@ export default function APIDiagnostics() {
       description: 'Test pagination to second page'
     },
     {
-      name: 'Cache Content Detail - Sample (BROKEN)',
-      endpoint: realCacheKeys.length > 0 ? `/api/cache/content/${encodeURIComponent(realCacheKeys[0])}` : '/api/cache/content/movie:tt1234567',
+      name: 'Cache Content Detail - Sample',
+      endpoint: realCacheKeys.length > 0 ? `/api/cache/content/${encodeURIComponent(realCacheKeys[0])}` : '/api/cache/content/movie_tt1234567',
       method: 'GET',
-      description: 'Get detailed information for a specific cache item (KNOWN TO FAIL)'
+      description: 'Get detailed information for a specific cache item'
     },
     {
-      name: 'Cache Item Torrents - Sample (WORKING)',
-      endpoint: realCacheKeys.length > 0 ? `/api/cache/item/${encodeURIComponent(realCacheKeys[0])}/torrents` : '/api/cache/item/movie:tt1234567/torrents',
+      name: 'Cache Item Torrents - Sample',
+      endpoint: realCacheKeys.length > 0 ? `/api/cache/item/${encodeURIComponent(realCacheKeys[0])}/torrents` : '/api/cache/item/movie_tt1234567/torrents',
       method: 'GET',
-      description: 'Get torrent details for a specific cache item (USE THIS FOR DETAILS)'
+      description: 'Get torrent details for a specific cache item'
     },
     {
       name: 'Cache Refresh',

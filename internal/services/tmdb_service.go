@@ -386,7 +386,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 	}
 
 	// Create cache key for TV show
-	cacheKey := fmt.Sprintf("series:%s_%d", metaInfo.Name, metaInfo.FromYear)
+	cacheKey := fmt.Sprintf("series_%s_%d", metaInfo.Name, metaInfo.FromYear)
 
 	// Check if already cached (unless force refresh)
 	if !forceRefresh && ts.database != nil {
@@ -424,7 +424,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 
 		record := appmodel.CachedStreamRecord{
 			ContentType: "series",
-			ID:          fmt.Sprintf("series:%s_%d", metaInfo.Name, metaInfo.FromYear),
+			ID:          fmt.Sprintf("series_%s_%d", metaInfo.Name, metaInfo.FromYear),
 			MetaInfo:    metaInfo,
 			Torrent:     torrent,
 			TitleInfo:   titleInfo,
@@ -488,7 +488,7 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	}
 
 	// Create cache key for movie
-	cacheKey := fmt.Sprintf("movie:%s_%d", metaInfo.Name, metaInfo.FromYear)
+	cacheKey := fmt.Sprintf("movie_%s_%d", metaInfo.Name, metaInfo.FromYear)
 
 	// Check if already cached (unless force refresh)
 	if !forceRefresh && ts.database != nil {
@@ -548,7 +548,7 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 
 		record := appmodel.CachedStreamRecord{
 			ContentType: "movie",
-			ID:          fmt.Sprintf("movie:%s_%d", metaInfo.Name, metaInfo.FromYear),
+			ID:          fmt.Sprintf("movie_%s_%d", metaInfo.Name, metaInfo.FromYear),
 			MetaInfo:    metaInfo,
 			Torrent:     torrent,
 			TitleInfo:   titleInfo,

@@ -163,7 +163,7 @@ const ItemDetailsPage: React.FC = () => {
         cacheKey = decodeURIComponent(providedCacheKey)
       } else {
         // Fallback to constructing cache key
-        cacheKey = `${type}:${imdbId}`
+        cacheKey = `${type}_${imdbId}`
       }
       
       const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)

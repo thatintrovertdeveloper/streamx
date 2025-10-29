@@ -657,7 +657,7 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 		})
 	}
 
-	// URL decode the cache key (e.g., movie%3Att10676052 -> movie:tt10676052)
+	// URL decode the cache key (e.g., movie_tt10676052 remains movie_tt10676052 after URL encoding)
 	decodedCacheKey, err := url.QueryUnescape(cacheKey)
 	if err != nil {
 		log.Warnf("Cache UI: Failed to decode cache key %s: %v", cacheKey, err)
@@ -666,18 +666,18 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 
 	log.Debugf("Cache UI: Getting cached content detail for key: %s (decoded: %s)", cacheKey, decodedCacheKey)
 
-	// Check if this is a series-level cache key (e.g., "series:tt1234567" or "series:tt1234567:1")
-	if strings.HasPrefix(decodedCacheKey, "series:") {
-		parts := strings.Split(decodedCacheKey, ":")
-		// Series-level keys have 2 parts (series:imdbid), episode keys have 4 parts (series:imdbid:season:episode)
+	// Check if this is a series-level cache key (e.g., "series_tt1234567" or "series_tt1234567_1")
+	if strings.HasPrefix(decodedCacheKey, "series_") {
+		parts := strings.Split(decodedCacheKey, "_")
+		// Series-level keys have 2 parts (series_imdbid), episode keys have 4 parts (series_imdbid_season_episode)
 		if len(parts) == 2 {
 			return h.handleSeriesCacheDetail(c, decodedCacheKey)
 		}
 	}
 
 	// Debug: Check what cache keys exist for this IMDB ID
-	if strings.HasPrefix(decodedCacheKey, "movie:") {
-		imdbID := strings.TrimPrefix(decodedCacheKey, "movie:")
+	if strings.HasPrefix(decodedCacheKey, "movie_") {
+		imdbID := strings.TrimPrefix(decodedCacheKey, "movie_")
 		var sampleKeys []string
 		rows, _ := h.database.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, imdbID)
 		if rows != nil {
@@ -958,10 +958,10 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 		})
 	}
 
-	// Convert API display format to database storage format
+	// Both API and database now use underscores consistently
 	// API uses: movie_tt0289043, series_tt2364582
-	// Database uses: movie:tt0289043, series:tt2364582:1:1
-	dbCacheKey := strings.ReplaceAll(cacheKey, "_", ":")
+	// Database uses: movie_tt0289043, series_tt2364582_1_1
+	dbCacheKey := cacheKey
 
 	log.Infof("Cache UI: Force refreshing specific cache key: %s (converted to DB format: %s)", cacheKey, dbCacheKey)
 
@@ -1436,7 +1436,7 @@ func (h *CacheUIHandler) HandleGetCacheItemTorrents(c *fiber.Ctx) error {
 		// Fallback: support dashboard groupKey like movie_tt1234567_title → resolve by imdb_id/content_type
 		// Pattern: <type>_<imdb>_<normalized_title>
 		parts := strings.Split(cacheKey, "_")
-		if len(parts) >= 2 && !strings.Contains(cacheKey, ":") {
+		if len(parts) >= 2 {
 			contentType := parts[0]
 			imdbID := h.normalizeIMDBID(parts[1])
 			if (contentType == "movie" || contentType == "series") && imdbID != "" {
@@ -2110,11 +2110,12 @@ func (h *CacheUIHandler) HandleFixCorruptedIMDBIDs(c *fiber.Ctx) error {
 		})
 	}
 
-	// Find all entries with corrupted IMDB IDs (containing colons)
+	// Find all entries with corrupted IMDB IDs (containing colons - legacy, or underscores after digits)
+	// Valid IMDB IDs are just "tt" + digits only
 	query := `
 		SELECT cache_key, imdb_id, title
 		FROM torrent_cache 
-		WHERE imdb_id LIKE '%:%'
+		WHERE imdb_id LIKE '%:%'  -- Legacy colon format
 		  AND scope = 'global'
 	`
 
@@ -2157,9 +2158,15 @@ func (h *CacheUIHandler) HandleFixCorruptedIMDBIDs(c *fiber.Ctx) error {
 	// Fix each entry
 	fixedCount := 0
 	for _, entry := range entries {
-		// Extract the actual IMDB ID (everything before the first colon)
-		parts := strings.Split(entry.IMDBID, ":")
-		correctIMDBID := parts[0]
+		// Extract the actual IMDB ID (everything before the first colon or underscore)
+		// Handle both legacy colon format and underscore format
+		parts := strings.FieldsFunc(entry.IMDBID, func(r rune) bool {
+			return r == ':' || r == '_'
+		})
+		correctIMDBID := ""
+		if len(parts) > 0 {
+			correctIMDBID = parts[0]
+		}
 
 		// Update the database
 		updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
@@ -3000,7 +3007,7 @@ func (h *CacheUIHandler) storeDownloadRequest(record fiber.Map) error {
 
 // handleSeriesCacheDetail handles series-level cache key requests by returning all episodes for that series
 func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) error {
-	seriesIMDB := strings.TrimPrefix(cacheKey, "series:")
+	seriesIMDB := strings.TrimPrefix(cacheKey, "series_")
 	log.Debugf("Cache UI: Getting series cache detail for IMDB: %s", seriesIMDB)
 
 	// Debug: Check what cache keys exist for this series IMDB ID
@@ -3027,7 +3034,7 @@ func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) 
         FROM torrent_cache
         WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?
         ORDER BY season, episode
-	`, seriesIMDB, "series:"+seriesIMDB+":_%")
+	`, seriesIMDB, "series_"+seriesIMDB+"_%")
 
 	if err != nil {
 		log.Errorf("Cache UI: Failed to get series cache detail: %v", err)
@@ -3131,7 +3138,7 @@ func (h *CacheUIHandler) HandleMigrateCacheKeys(c *fiber.Ctx) error {
 			if err := rows.Scan(&cacheKey, &contentType, &imdbID, &title); err == nil {
 				examples = append(examples, fiber.Map{
 					"old_key":      cacheKey,
-					"new_key":      fmt.Sprintf("%s:%s", contentType, imdbID),
+					"new_key":      fmt.Sprintf("%s_%s", contentType, imdbID),
 					"content_type": contentType,
 					"imdb_id":      imdbID,
 					"title":        title,
@@ -3182,13 +3189,13 @@ func (h *CacheUIHandler) HandleMigrateCacheKeys(c *fiber.Ctx) error {
 	// Get remaining cache entries by format
 	var movieCount, seriesCount, otherCount int
 
-	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'movie:%'").Scan(&movieCount)
-	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'series:%'").Scan(&seriesCount)
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'movie_%'").Scan(&movieCount)
+	h.database.QueryRow("SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'series_%'").Scan(&seriesCount)
 	h.database.QueryRow(`
-		SELECT COUNT(*) FROM torrent_cache 
-		WHERE cache_key NOT LIKE 'movie:%' 
-		  AND cache_key NOT LIKE 'series:%'
-	`).Scan(&otherCount)
+	SELECT COUNT(*) FROM torrent_cache 
+	WHERE cache_key NOT LIKE 'movie_%' 
+	  AND cache_key NOT LIKE 'series_%'
+`).Scan(&otherCount)
 
 	return c.JSON(fiber.Map{
 		"message":         "Migration completed successfully",

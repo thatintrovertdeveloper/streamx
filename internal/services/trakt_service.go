@@ -369,13 +369,13 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 			continue
 		}
 
-		// determine cache status
-		cacheKey := ""
-		if item.Type == "series" {
-			cacheKey = fmt.Sprintf("series:%s", item.IMDBID)
-		} else {
-			cacheKey = fmt.Sprintf("movie:%s", item.IMDBID)
-		}
+	// determine cache status
+	cacheKey := ""
+	if item.Type == "series" {
+		cacheKey = fmt.Sprintf("series_%s", item.IMDBID)
+	} else {
+		cacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
+	}
 		if item.IMDBID != "" && ts.database != nil {
 			item.HasCache = ts.database.HasTorrentResults(cacheKey)
 			log.Debugf("Trakt Service: Cache check for %s (key: %s) = %v", item.Title, cacheKey, item.HasCache)
@@ -385,7 +385,7 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 		}
 
 		// Create unique key for deduplication
-		itemKey := fmt.Sprintf("%s:%s:%d", item.IMDBID, item.Title, item.Year)
+		itemKey := fmt.Sprintf("%s_%s_%d", item.IMDBID, item.Title, item.Year)
 		if !seenItems[itemKey] {
 			seenItems[itemKey] = true
 			items = append(items, item)
@@ -603,7 +603,7 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 
 			// Check cache status
 			if movie.IDs.IMDB != "" && ts.database != nil {
-				cacheKey := fmt.Sprintf("movie:%s", movie.IDs.IMDB)
+				cacheKey := fmt.Sprintf("movie_%s", movie.IDs.IMDB)
 				movieData["has_cache"] = ts.database.HasTorrentResults(cacheKey)
 				log.Debugf("Trakt Service: Popular movies - Cache check for %s (key: %s) = %v", movie.Title, cacheKey, movieData["has_cache"])
 			} else {
@@ -702,7 +702,7 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 
 			// Check cache status and get detailed series cache stats
 			if show.IDs.IMDB != "" && ts.database != nil {
-				cacheKey := fmt.Sprintf("series:%s", show.IDs.IMDB)
+				cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 				hasCache := ts.database.HasTorrentResults(cacheKey)
 				showData["has_cache"] = hasCache
 
@@ -809,7 +809,7 @@ func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 
 			// Check cache status
 			if movie.IDs.IMDB != "" && ts.database != nil {
-				cacheKey := fmt.Sprintf("movie:%s", movie.IDs.IMDB)
+				cacheKey := fmt.Sprintf("movie_%s", movie.IDs.IMDB)
 				movieData["has_cache"] = ts.database.HasTorrentResults(cacheKey)
 				log.Debugf("Trakt Service: Anticipated movies - Cache check for %s (key: %s) = %v", movie.Title, cacheKey, movieData["has_cache"])
 			} else {
@@ -858,7 +858,7 @@ func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 
 			// Check cache status and get detailed series cache stats
 			if show.IDs.IMDB != "" && ts.database != nil {
-				cacheKey := fmt.Sprintf("series:%s", show.IDs.IMDB)
+				cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 				hasCache := ts.database.HasTorrentResults(cacheKey)
 				showData["has_cache"] = hasCache
 
@@ -948,7 +948,7 @@ func (ts *TraktService) HandleTraktTrending(c *fiber.Ctx) error {
 
 			// Check cache status
 			if movie.IDs.IMDB != "" && ts.database != nil {
-				cacheKey := fmt.Sprintf("movie:%s", movie.IDs.IMDB)
+				cacheKey := fmt.Sprintf("movie_%s", movie.IDs.IMDB)
 				movieData["has_cache"] = ts.database.HasTorrentResults(cacheKey)
 				log.Debugf("Trakt Service: Trending movies - Cache check for %s (key: %s) = %v", movie.Title, cacheKey, movieData["has_cache"])
 			} else {
@@ -997,7 +997,7 @@ func (ts *TraktService) HandleTraktTrending(c *fiber.Ctx) error {
 
 			// Check cache status and get detailed series cache stats
 			if show.IDs.IMDB != "" && ts.database != nil {
-				cacheKey := fmt.Sprintf("series:%s", show.IDs.IMDB)
+				cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 				hasCache := ts.database.HasTorrentResults(cacheKey)
 				showData["has_cache"] = hasCache
 
@@ -1433,7 +1433,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 	}
 
 	// Check if already cached and FRESH (unless force refresh)
-	cacheKey := fmt.Sprintf("movie:%s", imdbID)
+	cacheKey := fmt.Sprintf("movie_%s", imdbID)
 	if !forceRefresh && ts.database != nil {
 		// Check cache age - refresh if older than 7 days to capture new torrents
 		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
@@ -1453,7 +1453,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, forc
 	requestedTags := ts.resolveProwlarrTags()
 
 	// Check cache first before querying Prowlarr
-	movieCacheKey := fmt.Sprintf("movie:%s", imdbID)
+	movieCacheKey := fmt.Sprintf("movie_%s", imdbID)
 	if ts.database != nil {
 		if _, err := ts.database.GetTorrentResults(movieCacheKey); err == nil {
 			log.Debugf("Trakt Service: Movie %s already cached, skipping Prowlarr search", title)
@@ -1571,7 +1571,7 @@ func (ts *TraktService) preCacheShowEntireSeries(imdbID, title string) bool {
 	}
 
 	// Check if entire series is already cached and FRESH
-	cacheKey := fmt.Sprintf("series:%s", imdbID)
+	cacheKey := fmt.Sprintf("series_%s", imdbID)
 	if ts.database != nil {
 		// Check cache age - refresh if older than 7 days to capture new torrents/episodes
 		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
@@ -1735,8 +1735,8 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		season := episodeRecords[0].Season
 		episode := episodeRecords[0].Episode
 
-		// Create episode-specific cache key: series:tt1234567:1:1
-		episodeCacheKey := fmt.Sprintf("series:%s:%d:%d", imdbID, season, episode)
+	// Create episode-specific cache key: series_tt1234567_1_1
+	episodeCacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
 
 		// Serialize and store episode torrents
 		torrentData, err := json.Marshal(episodeRecords)
@@ -2145,7 +2145,7 @@ func (ts *TraktService) preCacheMoviesFromListWithForce(movies []*trakt.TraktMov
 		}
 
 		// Check cache age before attempting precache
-		cacheKey := fmt.Sprintf("movie:%s", movie.IDs.IMDB)
+		cacheKey := fmt.Sprintf("movie_%s", movie.IDs.IMDB)
 		if !forceRefresh && ts.database != nil {
 			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
 				if cacheAge < 7*24 {
@@ -2185,7 +2185,7 @@ func (ts *TraktService) preCacheShowsFromListWithForce(shows []*trakt.TraktShow,
 		}
 
 		// Check cache age before attempting precache
-		cacheKey := fmt.Sprintf("series:%s", show.IDs.IMDB)
+		cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 		if !forceRefresh && ts.database != nil {
 			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
 				if cacheAge < 7*24 {

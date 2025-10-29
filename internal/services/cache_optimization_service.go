@@ -329,7 +329,7 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	}
 }
 
-// FixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778:1:7) instead of just IMDB ID
+// FixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778_1_7) instead of just IMDB ID
 func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
 	log.Debug("Cache Optimization: Fixing corrupted IMDB IDs")
 
@@ -338,11 +338,12 @@ func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
 		return
 	}
 
-	// Find all entries with corrupted IMDB IDs (containing colons)
+	// Find all entries with corrupted IMDB IDs (containing colons or underscores - legacy data)
+	// Valid IMDB IDs are just "tt" + digits, so any with colons/underscores are corrupted
 	query := `
 		SELECT cache_key, imdb_id, title
 		FROM torrent_cache 
-		WHERE imdb_id LIKE '%:%'
+		WHERE (imdb_id LIKE '%:%' OR (imdb_id LIKE '%_%' AND imdb_id NOT GLOB 'tt[0-9]*'))  -- Match colons or underscores (but allow 'tt' prefix with digits)
 		  AND scope = 'global'
 	`
 
@@ -379,8 +380,9 @@ func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
 	// Fix each entry
 	fixedCount := 0
 	for _, entry := range entries {
-		// Extract the actual IMDB ID (everything before the first colon)
-		parts := strings.Split(entry.IMDBID, ":")
+		// Extract the actual IMDB ID (everything before the first underscore)
+		// Corrupted IMDB IDs may have format like tt0108778_1_7 (from old cache key format)
+		parts := strings.Split(entry.IMDBID, "_")
 		correctIMDBID := parts[0]
 
 		// Update the database
@@ -507,14 +509,14 @@ func (cos *CacheOptimizationService) CleanupAmbiguousSeriesEntries() {
 		return
 	}
 
-	// Find all series-level entries without season/episode (cache_key pattern: series:ttXXXXXXX with only 2 parts)
+	// Find all series-level entries without season/episode (cache_key pattern: series_ttXXXXXXX with only 2 parts)
 	query := `
 		SELECT cache_key, imdb_id, title
 		FROM torrent_cache
 		WHERE content_type = 'series'
 		  AND dimension = 'series'
 		  AND scope = 'global'
-		  AND cache_key NOT LIKE 'series:%:%:%'
+		  AND cache_key NOT LIKE 'series_%_%_%'
 	`
 
 	rows, err := cos.database.Query(query)

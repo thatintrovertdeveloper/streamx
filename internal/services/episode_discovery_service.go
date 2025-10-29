@@ -865,7 +865,7 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 		if title == "" {
 			title = seriesID
 		}
-		cacheKey := fmt.Sprintf("series:%s:%d:%d", seriesID, season, ep)
+		cacheKey := fmt.Sprintf("series_%s_%d_%d", seriesID, season, ep)
 		if err := s.database.SetTorrentResults(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", title, season, ep), "series", data); err == nil {
 			persisted++
 		}
@@ -1123,7 +1123,7 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 				log.Warnf("ConvertAmbiguousCacheEntries: marshal failed for %s: %v", k, err)
 				continue
 			}
-			cacheKey := fmt.Sprintf("series:%s:%d:%d", seriesID, sn, en)
+			cacheKey := fmt.Sprintf("series_%s_%d_%d", seriesID, sn, en)
 			title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, sn, en)
 			if err := s.database.SetTorrentResults(cacheKey, seriesID, title, "series", out); err != nil {
 				log.Warnf("ConvertAmbiguousCacheEntries: failed to persist %s: %v", cacheKey, err)
@@ -1318,7 +1318,7 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 		}
 
 		// Create cache key and store
-		cacheKey := fmt.Sprintf("series:%s:%d:%d", seriesID, season, episodeNum)
+		cacheKey := fmt.Sprintf("series_%s_%d_%d", seriesID, season, episodeNum)
 		s.database.ClearTorrentCache(cacheKey)
 
 		torrentData, err := json.Marshal(records)

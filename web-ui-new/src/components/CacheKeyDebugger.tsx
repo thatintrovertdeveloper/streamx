@@ -188,8 +188,9 @@ export default function CacheKeyDebugger() {
           <div className="insight-card">
             <h5>Cache Key Patterns</h5>
             <ul>
-              <li>✅ Underscore format: <code>movie_tt10548174_28_years_later</code></li>
-              <li>❌ Colon format: <code>movie:tt1234567</code> (fails)</li>
+              <li>✅ Movie format: <code>movie_tt1234567</code></li>
+              <li>✅ Series format: <code>series_tt1234567</code></li>
+              <li>✅ Episode format: <code>series_tt1234567_1_1</code></li>
               <li>🔍 Check if grouped keys differ from individual keys</li>
             </ul>
           </div>

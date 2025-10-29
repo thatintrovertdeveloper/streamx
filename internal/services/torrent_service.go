@@ -269,7 +269,7 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 		switch r.ContentType {
 		case "movie":
 			// Movies use single cache key
-			cacheKey := fmt.Sprintf("movie:%s", r.ID)
+			cacheKey := fmt.Sprintf("movie_%s", r.ID)
 			if cachedData, err := ts.database.GetTorrentResults(cacheKey); err == nil {
 				log.Debugf("Pipeline: Movie %s already cached, returning cached results", r.MetaInfo.Name)
 				// Parse cached data and return as StreamRecords
@@ -297,9 +297,9 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 				}
 			}
 		case "series":
-			// Series use episode-specific cache keys: series:imdbID:season:episode
+			// Series use episode-specific cache keys: series_imdbID_season_episode
 			if r.Season > 0 && r.Episode > 0 {
-				cacheKey := fmt.Sprintf("series:%s:%d:%d", r.ID, r.Season, r.Episode)
+				cacheKey := fmt.Sprintf("series_%s_%d_%d", r.ID, r.Season, r.Episode)
 				if cachedData, err := ts.database.GetTorrentResults(cacheKey); err == nil {
 					log.Debugf("Pipeline: Series episode %s S%02dE%02d already cached, returning cached results", r.MetaInfo.Name, r.Season, r.Episode)
 					// Parse cached data and return as StreamRecords
@@ -736,11 +736,11 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	// Build normalized key
 	var cacheKey string
 	if contentType == "movie" {
-		cacheKey = fmt.Sprintf("movie:%s", imdbID)
+		cacheKey = fmt.Sprintf("movie_%s", imdbID)
 	} else if season > 0 && episode > 0 {
-		cacheKey = fmt.Sprintf("series:%s:s%02de%02d", imdbID, season, episode)
+		cacheKey = fmt.Sprintf("series_%s_s%02de%02d", imdbID, season, episode)
 	} else if season > 0 {
-		cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, season)
+		cacheKey = fmt.Sprintf("series_%s_s%02d", imdbID, season)
 	} else {
 		// For series without season/episode info, skip persistence
 		// Episode-specific entries should be used instead via PersistResultsByEpisode
@@ -854,11 +854,11 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			if k.s <= 0 || k.e <= 0 {
 				continue
 			}
-			// Apply per-entry minSeeders gating if configured
-			_, _, entryMinSeeders := 0, -1.0, -1
-			if ts.cacheService != nil {
-				_, _, entryMinSeeders = ts.cacheService.getPruneConfigForCacheKey(fmt.Sprintf("series:%s:s%02de%02d", imdbID, k.s, k.e))
-			}
+		// Apply per-entry minSeeders gating if configured
+		_, _, entryMinSeeders := 0, -1.0, -1
+		if ts.cacheService != nil {
+			_, _, entryMinSeeders = ts.cacheService.getPruneConfigForCacheKey(fmt.Sprintf("series_%s_s%02de%02d", imdbID, k.s, k.e))
+		}
 			if entryMinSeeders < 0 && ts.cacheService != nil {
 				entryMinSeeders = ts.cacheService.defaultMinSeeders
 			}
@@ -890,17 +890,17 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			seriesTitle = imdbID
 		}
 		title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, k.s, k.e)
-		// Determine key based on group
-		var cacheKey string
-		if k.s > 0 && k.e > 0 {
-			cacheKey = fmt.Sprintf("series:%s:s%02de%02d", imdbID, k.s, k.e)
-		} else if k.s > 0 {
-			cacheKey = fmt.Sprintf("series:%s:s%02d", imdbID, k.s)
-		} else {
-			// Skip ambiguous series-level entries
-			log.Debugf("PersistResultsByEpisode: Skipping ambiguous series-level group for %s", imdbID)
-			continue
-		}
+	// Determine key based on group
+	var cacheKey string
+	if k.s > 0 && k.e > 0 {
+		cacheKey = fmt.Sprintf("series_%s_s%02de%02d", imdbID, k.s, k.e)
+	} else if k.s > 0 {
+		cacheKey = fmt.Sprintf("series_%s_s%02d", imdbID, k.s)
+	} else {
+		// Skip ambiguous series-level entries
+		log.Debugf("PersistResultsByEpisode: Skipping ambiguous series-level group for %s", imdbID)
+		continue
+	}
 		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {

@@ -165,12 +165,11 @@ export default function PerformanceAnalysis() {
           </div>
           
           <div className="insight-card">
-            <h5>Cache Key Issues</h5>
+            <h5>Cache Key Format</h5>
             <ul>
-              <li>❌ Colon format keys fail: <code>movie:tt1234567</code></li>
-              <li>✅ Underscore format works: <code>movie_tt10548174_28_years_later</code></li>
-              <li>⚠️ URL encoding issues with colons</li>
-              <li>💡 Need to filter cache keys by format</li>
+              <li>✅ Underscore format: <code>movie_tt1234567</code></li>
+              <li>✅ Series format: <code>series_tt1234567</code></li>
+              <li>✅ Episode format: <code>series_tt1234567_1_1</code></li>
             </ul>
           </div>
           

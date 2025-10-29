@@ -650,13 +650,13 @@ func (d *Database) GetTorrentCacheAge(cacheKey string) (float64, error) {
 	}
 
 	// For series cache keys, also check if there are any episodes cached for this series
-	if strings.HasPrefix(cacheKey, "series:") {
-		seriesIMDB := strings.TrimPrefix(cacheKey, "series:")
+	if strings.HasPrefix(cacheKey, "series_") {
+		seriesIMDB := strings.TrimPrefix(cacheKey, "series_")
 
 		// Get the most recent episode cache entry for this series
 		var recentCreatedAt time.Time
 		seriesErr := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ? ORDER BY created_at DESC LIMIT 1`,
-			seriesIMDB, "series:"+seriesIMDB+":_%").Scan(&recentCreatedAt)
+			seriesIMDB, "series_"+seriesIMDB+"_%").Scan(&recentCreatedAt)
 		if seriesErr == nil {
 			ageHours := time.Since(recentCreatedAt).Hours()
 			log.Debugf("Database: GetTorrentCacheAge - Found series cache via episodes for %s (age: %.1f hours)", cacheKey, ageHours)
@@ -682,14 +682,14 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 	if err != nil {
 		log.Debugf("Database: HasTorrentResults - not found exact cache key: %s, error: %v", cacheKey, err)
 
-		// For series cache keys, also check if there are any episodes cached for this series
-		if strings.HasPrefix(cacheKey, "series:") {
-			seriesIMDB := strings.TrimPrefix(cacheKey, "series:")
+	// For series cache keys, also check if there are any episodes cached for this series
+	if strings.HasPrefix(cacheKey, "series_") {
+		seriesIMDB := strings.TrimPrefix(cacheKey, "series_")
 
-			// Check if there are any episodes cached for this series
-			var episodeCount int
-			countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?`,
-				seriesIMDB, "series:"+seriesIMDB+":_%").Scan(&episodeCount)
+		// Check if there are any episodes cached for this series
+		var episodeCount int
+		countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?`,
+			seriesIMDB, "series_"+seriesIMDB+"_%").Scan(&episodeCount)
 			if countErr == nil && episodeCount > 0 {
 				log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
 				return true
@@ -714,9 +714,9 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 			}
 		}
 
-		// For movie cache keys, debug what cache keys actually exist for this IMDB ID
-		if strings.HasPrefix(cacheKey, "movie:") {
-			movieIMDB := strings.TrimPrefix(cacheKey, "movie:")
+	// For movie cache keys, debug what cache keys actually exist for this IMDB ID
+	if strings.HasPrefix(cacheKey, "movie_") {
+		movieIMDB := strings.TrimPrefix(cacheKey, "movie_")
 
 			// Debug: Show what cache keys actually exist for this movie
 			var sampleKeys []string
@@ -1706,7 +1706,7 @@ func (d *Database) GetCacheStatsByType() (map[string]interface{}, error) {
 
 	// Get movie cache stats
 	var movieCount int
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'movie:%' AND scope = 'global'`).Scan(&movieCount)
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'movie_%' AND scope = 'global'`).Scan(&movieCount)
 	if err != nil {
 		log.Warnf("Failed to get movie cache count: %v", err)
 		movieCount = -1
@@ -1714,7 +1714,7 @@ func (d *Database) GetCacheStatsByType() (map[string]interface{}, error) {
 
 	// Get series cache stats
 	var seriesCount int
-	err = d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'series:%' AND scope = 'global'`).Scan(&seriesCount)
+	err = d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE cache_key LIKE 'series_%' AND scope = 'global'`).Scan(&seriesCount)
 	if err != nil {
 		log.Warnf("Failed to get series cache count: %v", err)
 		seriesCount = -1

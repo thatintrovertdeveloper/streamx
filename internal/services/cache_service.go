@@ -363,22 +363,22 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 
 // GetCacheKey generates a cache key for unfiltered results
 func (cs *CacheService) GetCacheKey(contentType, contentID string, userData UserDataInterface) string {
-	// Use colon format for consistency with existing system
-	key := fmt.Sprintf("%s:%s", contentType, contentID)
+	// Use underscore format for consistency with database storage
+	key := fmt.Sprintf("%s_%s", contentType, contentID)
 	log.Debugf("Cache: Generated cache key: %s", key)
 	return key
 }
 
 // GetGlobalCacheKey generates a global cache key that all users can share
 func (cs *CacheService) GetGlobalCacheKey(contentType, contentID string) string {
-	// Use colon format for consistency with existing system
-	return fmt.Sprintf("%s:%s", contentType, contentID)
+	// Use underscore format for consistency with database storage
+	return fmt.Sprintf("%s_%s", contentType, contentID)
 }
 
 // GetUserSpecificCacheKey generates a user-specific cache key including all filtering preferences
 func (cs *CacheService) GetUserSpecificCacheKey(contentType, contentID string, userData UserDataInterface) string {
-	// Use colon format for consistency with existing system
-	return fmt.Sprintf("%s:%s", contentType, contentID)
+	// Use underscore format for consistency with database storage
+	return fmt.Sprintf("%s_%s", contentType, contentID)
 }
 
 // Torrent Results Caching Methods
@@ -814,23 +814,23 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 		var pruned []appmodel.CachedStreamRecord
 		var result FilteringResult
 		if cs.filteringPipeline != nil {
-			// Determine content type and ID from cache key
-			contentType := "movie"
-			contentID := ""
-			if strings.HasPrefix(cacheKey, "series:") {
-				contentType = "series"
-				// Extract IMDB ID from series cache key
-				parts := strings.Split(cacheKey, ":")
-				if len(parts) >= 2 {
-					contentID = parts[1]
-				}
-			} else if strings.HasPrefix(cacheKey, "movie:") {
-				// Extract IMDB ID from movie cache key
-				parts := strings.Split(cacheKey, ":")
-				if len(parts) >= 2 {
-					contentID = parts[1]
-				}
+		// Determine content type and ID from cache key
+		contentType := "movie"
+		contentID := ""
+		if strings.HasPrefix(cacheKey, "series_") {
+			contentType = "series"
+			// Extract IMDB ID from series cache key
+			parts := strings.Split(cacheKey, "_")
+			if len(parts) >= 2 {
+				contentID = parts[1]
 			}
+		} else if strings.HasPrefix(cacheKey, "movie_") {
+			// Extract IMDB ID from movie cache key
+			parts := strings.Split(cacheKey, "_")
+			if len(parts) >= 2 {
+				contentID = parts[1]
+			}
+		}
 
 			// Get per-entry configuration
 			entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)

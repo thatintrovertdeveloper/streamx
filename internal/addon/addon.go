@@ -1041,17 +1041,17 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 						idWith = "tt" + imdbID
 					}
 
-					candidates := []string{
-						// Correct numeric format (season/episode as numbers, not padded strings)
-						fmt.Sprintf("series:%s:%d:%d", idWith, season, episode),
-						fmt.Sprintf("series:%s:%d:%d", idNo, season, episode),
-						// Legacy precaching format (padded strings like s01e01)
-						fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
-						fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
-						// Incorrect padded format (shouldn't exist but checking for compatibility)
-						fmt.Sprintf("series:%s:s%02de%02d", idWith, season, episode),
-						fmt.Sprintf("series:%s:s%02de%02d", idNo, season, episode),
-					}
+				candidates := []string{
+					// Correct numeric format (season/episode as numbers, not padded strings)
+					fmt.Sprintf("series_%s_%d_%d", idWith, season, episode),
+					fmt.Sprintf("series_%s_%d_%d", idNo, season, episode),
+					// Legacy precaching format (padded strings like s01e01)
+					fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
+					fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
+					// Incorrect padded format (shouldn't exist but checking for compatibility)
+					fmt.Sprintf("series_%s_s%02de%02d", idWith, season, episode),
+					fmt.Sprintf("series_%s_s%02de%02d", idNo, season, episode),
+				}
 					for _, episodeCacheKey := range candidates {
 						episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
 						if len(episodeRecords) > 0 {
@@ -1095,12 +1095,12 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	title := "unknown"
 	contentType := "unknown"
 	if len(records) > 0 {
-		// Extract base IMDB ID from the ID field (remove season:episode suffix if present)
-		baseID := records[0].ID
-		if strings.Contains(baseID, ":") {
-			parts := strings.Split(baseID, ":")
-			baseID = parts[0] // Only use the IMDB ID part (tt0108778)
-		}
+	// Extract base IMDB ID from the ID field (remove season_episode suffix if present)
+	baseID := records[0].ID
+	if strings.Contains(baseID, "_") {
+		parts := strings.Split(baseID, "_")
+		baseID = parts[0] // Only use the IMDB ID part (tt0108778)
+	}
 		imdbID = baseID
 
 		if records[0].MetaInfo != nil {
@@ -1820,7 +1820,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	if len(unfilteredRecords) == 0 {
 		// For movies, try the exact cache key format used by pre-caching first
 		if contentType == "movie" {
-			movieCacheKey := fmt.Sprintf("movie:%s", contentID)
+			movieCacheKey := fmt.Sprintf("movie_%s", contentID)
 			log.Debugf("Pipeline: Trying movie-specific cache key: %s", movieCacheKey)
 			unfilteredRecords = add.getCachedStreamRecords(movieCacheKey)
 			if len(unfilteredRecords) > 0 {
@@ -1835,17 +1835,17 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, globalCacheKey)
 		}
 
-		// If still no results, try simple cache key format (used by PersistResults)
-		if len(unfilteredRecords) == 0 {
-			var simpleCacheKey string
-			if contentType == "movie" {
-				simpleCacheKey = fmt.Sprintf("movie:%s", contentID)
-			} else {
-				simpleCacheKey = fmt.Sprintf("series:%s", contentID)
-			}
-			log.Debugf("Pipeline: Trying simple cache key fallback: %s", simpleCacheKey)
-			unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, simpleCacheKey)
+	// If still no results, try simple cache key format (used by PersistResults)
+	if len(unfilteredRecords) == 0 {
+		var simpleCacheKey string
+		if contentType == "movie" {
+			simpleCacheKey = fmt.Sprintf("movie_%s", contentID)
+		} else {
+			simpleCacheKey = fmt.Sprintf("series_%s", contentID)
 		}
+		log.Debugf("Pipeline: Trying simple cache key fallback: %s", simpleCacheKey)
+		unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, simpleCacheKey)
+	}
 	}
 
 	var records []*streamRecord
@@ -2063,11 +2063,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	if sortMethod == "quality" {
 		// For series, prioritize exact episode matches over quality
 		if contentType == "series" {
-			// Extract season and episode from contentID (format: tt123456:season:episode)
-			parts := strings.Split(contentID, ":")
-			if len(parts) >= 3 {
-				if season, err := strconv.Atoi(parts[1]); err == nil {
-					if episode, err := strconv.Atoi(parts[2]); err == nil {
+		// Extract season and episode from contentID (format: tt123456_season_episode)
+		parts := strings.Split(contentID, "_")
+		if len(parts) >= 3 {
+			if season, err := strconv.Atoi(parts[1]); err == nil {
+				if episode, err := strconv.Atoi(parts[2]); err == nil {
 						// Use series-specific sorting that prioritizes exact episode matches
 						records = utils.SortBySeriesQualityScore(records, season, episode)
 						log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
@@ -2392,12 +2392,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			log.Debugf("Pipeline: Starting async cache storage for %d records", len(records))
 			add.cacheStreamRecords(cacheKey, records)
 
-			// For series: Also trigger full series pre-cache in background for future requests
-			if contentType == "series" && add.traktService != nil {
-				// Extract IMDB ID from contentID (format: tt123456:season:episode)
-				parts := strings.Split(contentID, ":")
-				if len(parts) >= 1 {
-					seriesIMDB := parts[0]
+		// For series: Also trigger full series pre-cache in background for future requests
+		if contentType == "series" && add.traktService != nil {
+			// Extract IMDB ID from contentID (format: tt123456_season_episode)
+			parts := strings.Split(contentID, "_")
+			if len(parts) >= 1 {
+				seriesIMDB := parts[0]
 					// Get series title from metadata
 					seriesTitle := ""
 					if records[0].MetaInfo != nil {

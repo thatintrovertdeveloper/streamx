@@ -37,7 +37,7 @@ export default function DatabaseTestSuite() {
 
   // Test data for various scenarios
   const testData = {
-    sampleCacheKey: 'movie:tt1234567',
+    sampleCacheKey: 'movie_tt1234567',
     sampleIMDB: 'tt1234567',
     sampleTitle: 'Test Movie',
     sampleContentType: 'movie'
