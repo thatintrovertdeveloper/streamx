@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -210,7 +211,7 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 
 // getenvFloat reads an env var and returns float64, or -1 on parse failure/not set
 func getenvFloat(key string) float64 {
-	v := strings.TrimSpace(getenv(key))
+	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
 		return -1
 	}

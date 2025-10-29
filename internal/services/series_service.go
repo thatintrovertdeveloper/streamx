@@ -2,7 +2,6 @@ package services
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -233,11 +232,6 @@ func (s *SeriesService) MatchesRequest(r *StreamRecord) (bool, string) {
 	}
 
 	return true, "matched"
-}
-
-// small helper to read environment vars without importing os repeatedly
-func getenv(key string) string {
-	return os.Getenv(key)
 }
 
 // logDebug prints a concise debug line for series matching; later replace with real logger

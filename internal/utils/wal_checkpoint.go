@@ -33,8 +33,8 @@ func NewWALCheckpointManager(db *sql.DB) *WALCheckpointManager {
 		stopped:            false,
 		lastActivityTime:   now,
 		lastCheckpointTime: now,
-		idleThreshold:      2 * time.Minute, // Consider idle after 2 minutes of no activity
-		checkpointInterval: 6 * time.Hour,   // Minimum interval between checkpoints
+		idleThreshold:      30 * time.Second, // Consider idle after 30 seconds of no activity
+		checkpointInterval: 5 * time.Minute,  // Minimum interval between checkpoints
 	}
 }
 
@@ -51,8 +51,8 @@ func (wcm *WALCheckpointManager) StartBackgroundScheduler() {
 	}
 
 	go func() {
-		// Check for idle periods every 30 seconds
-		ticker := time.NewTicker(30 * time.Second)
+		// Check for idle periods every 10 seconds
+		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 
 		for {
@@ -91,12 +91,24 @@ func (wcm *WALCheckpointManager) checkIfIdleAndCheckpoint() {
 		return // Too soon since last checkpoint
 	}
 
+	// Force checkpoint if database has been active for too long (size-based trigger)
+	timeSinceLastActivity := time.Since(time.Unix(0, atomic.LoadInt64(&wcm.lastActivityTime)))
+	if timeSinceLastActivity > 10*time.Minute {
+		log.Info("WAL Checkpoint Manager: Forcing checkpoint due to extended activity period")
+		wcm.performCheckpoint("FORCED")
+		return
+	}
+
 	if !wcm.IsIdle() {
 		return
 	}
 
 	log.Debug("WAL Checkpoint Manager: Database idle detected, performing checkpoint")
+	wcm.performCheckpoint("IDLE")
+}
 
+// performCheckpoint performs a WAL checkpoint with the given trigger reason
+func (wcm *WALCheckpointManager) performCheckpoint(trigger string) {
 	// Try PASSIVE first (non-blocking), then RESTART if needed
 	strategies := []struct {
 		name string
@@ -112,7 +124,7 @@ func (wcm *WALCheckpointManager) checkIfIdleAndCheckpoint() {
 		if err == nil {
 			// Check if checkpoint actually did something
 			if rowsAffected, err := result.RowsAffected(); err == nil && rowsAffected > 0 {
-				log.Infof("WAL Checkpoint Manager: Idle-triggered WAL checkpoint completed successfully using %s strategy", strategy.name)
+				log.Infof("WAL Checkpoint Manager: %s-triggered WAL checkpoint completed successfully using %s strategy", trigger, strategy.name)
 				atomic.StoreInt64(&wcm.lastCheckpointTime, time.Now().UnixNano())
 				wcm.RecordActivity() // Reset activity timer after successful checkpoint
 				return
@@ -122,7 +134,7 @@ func (wcm *WALCheckpointManager) checkIfIdleAndCheckpoint() {
 				log.Debugf("WAL Checkpoint Manager: %s strategy completed but no pages were checkpointed, trying next strategy", strategy.name)
 				if i == len(strategies)-1 {
 					// This was the last strategy, consider it done even if no work
-					log.Debug("WAL Checkpoint Manager: All strategies completed but no pages were checkpointed")
+					log.Debugf("WAL Checkpoint Manager: All strategies completed but no pages were checkpointed (trigger: %s)", trigger)
 					atomic.StoreInt64(&wcm.lastCheckpointTime, time.Now().UnixNano())
 					return
 				}
@@ -133,7 +145,7 @@ func (wcm *WALCheckpointManager) checkIfIdleAndCheckpoint() {
 		log.Debugf("WAL Checkpoint Manager: Checkpoint strategy %s failed: %v", strategy.name, err)
 	}
 
-	log.Debugf("WAL Checkpoint Manager: All idle checkpoint strategies failed: %v", lastErr)
+	log.Debugf("WAL Checkpoint Manager: All %s checkpoint strategies failed: %v", trigger, lastErr)
 }
 
 // StopBackgroundScheduler stops the background WAL checkpoint scheduler
@@ -201,6 +213,46 @@ func (wcm *WALCheckpointManager) ForceWALCheckpoint() error {
 	return nil
 }
 
+// EmergencyWALCheckpoint performs an immediate aggressive WAL checkpoint to reduce large WAL files
+func (wcm *WALCheckpointManager) EmergencyWALCheckpoint() error {
+	if wcm.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+
+	log.Info("WAL Checkpoint Manager: Performing emergency WAL checkpoint to reduce large WAL file")
+
+	// Use multiple strategies in sequence for maximum effectiveness
+	strategies := []struct {
+		name string
+		sql  string
+	}{
+		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
+		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
+		{"FULL", "PRAGMA wal_checkpoint(FULL)"},
+		{"EXCLUSIVE_FULL", "BEGIN EXCLUSIVE; PRAGMA wal_checkpoint(FULL); COMMIT;"},
+	}
+
+	var lastErr error
+	for _, strategy := range strategies {
+		log.Infof("WAL Checkpoint Manager: Trying emergency checkpoint strategy: %s", strategy.name)
+		result, err := wcm.db.Exec(strategy.sql)
+		if err == nil {
+			if rowsAffected, err := result.RowsAffected(); err == nil {
+				log.Infof("WAL Checkpoint Manager: Emergency checkpoint using %s strategy completed, rows affected: %d", strategy.name, rowsAffected)
+			} else {
+				log.Infof("WAL Checkpoint Manager: Emergency checkpoint using %s strategy completed", strategy.name)
+			}
+			// Update checkpoint time
+			atomic.StoreInt64(&wcm.lastCheckpointTime, time.Now().UnixNano())
+			return nil
+		}
+		lastErr = err
+		log.Warnf("WAL Checkpoint Manager: Emergency checkpoint strategy %s failed: %v", strategy.name, err)
+	}
+
+	return fmt.Errorf("all emergency WAL checkpoint strategies failed, last error: %v", lastErr)
+}
+
 // Global WAL checkpoint manager instance
 var globalWALManager *WALCheckpointManager
 
@@ -235,6 +287,14 @@ func ForceWALCheckpoint() error {
 		return fmt.Errorf("WAL manager not initialized")
 	}
 	return globalWALManager.ForceWALCheckpoint()
+}
+
+// EmergencyWALCheckpoint performs an immediate aggressive WAL checkpoint to reduce large WAL files
+func EmergencyWALCheckpoint() error {
+	if globalWALManager == nil {
+		return fmt.Errorf("WAL manager not initialized")
+	}
+	return globalWALManager.EmergencyWALCheckpoint()
 }
 
 // RecordActivity records database activity for idle detection

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
 import StatsGrid from '../components/StatsGrid'
@@ -7,6 +7,9 @@ import DataTable from '../components/DataTable'
 import Pagination from '../components/Pagination'
 import ConfirmationDialog from '../components/ConfirmationDialog'
 import { CacheItem, SelectedItem, CombinedRow } from '../types'
+import { useCacheStats, useCacheContent } from '../hooks/useCacheQueries'
+import { useCacheSSE } from '../hooks/useCacheSSE'
+import { extractYearFromTitle } from '../utils/format'
 
 export default function DashboardTab() {
   const { showNotification } = useNotifications()
@@ -36,89 +39,15 @@ export default function DashboardTab() {
     onConfirm: () => {}
   })
 
-  const statsQuery = useQuery({
-    queryKey: ['cache-stats'],
-    queryFn: async () => {
-      const res = await api.get<any>('/api/cache/stats')
-      let payload: any = res.data
-      if (payload && typeof payload === 'object' && payload.data) {
-        payload = payload.data
-      }
-      return payload as any
-    },
-  })
-
-  const listQuery = useQuery({
-    queryKey: ['cache-content', page, limit, submittedQuery, contentType],
-    queryFn: async () => {
-      const params: any = { page, limit }
-      if (submittedQuery.trim()) params.search = submittedQuery.trim()
-      if (contentType) params.type = contentType
-      
-      const res = await api.get<any>('/api/cache/content', params)
-      
-      let payload: any = res.data
-      if (payload && typeof payload === 'object' && payload.data) {
-        payload = payload.data
-      }
-      
-      const content = payload.content || []
-      const pagination = payload.pagination || {}
-      const total = payload.total ?? payload.count ?? payload.total_items ?? pagination.total_count ?? null
-      const total_pages = pagination.total_pages ?? null
-      const server_limit = pagination.limit ?? params.limit
-      const hasMore = total_pages != null ? (page < total_pages) : false
-      
-      return { content, total, total_pages, server_limit, hasMore } as any
-    },
-    staleTime: 0,
-  })
-
-  // SSE: listen for server cache updates
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return
-    let es: EventSource | null = null
-    try {
-      es = new EventSource('/api/events')
-    } catch (err) {
-      return
-    }
-
-    const handleUpdate = (ev: MessageEvent) => {
-      try {
-        const payload = JSON.parse((ev as any).data || '{}')
-        if (payload.action === 'upsert' || payload.action === 'delete') {
-          queryClient.invalidateQueries({ queryKey: ['cache-content'] })
-          queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
-        }
-      } catch (err) {
-        // ignore
-      }
-    }
-
-    es.addEventListener('cache_updated', handleUpdate)
-    es.addEventListener('cache_deleted', handleUpdate)
-
-    es.onerror = () => {
-      if (es) { try { es.close() } catch {} }
-      es = null
-    }
-
-    return () => { if (es) { try { es.close() } catch {} } }
-  }, [queryClient])
+  const statsQuery = useCacheStats()
+  const listQuery = useCacheContent({ page, limit, submittedQuery, contentType, useClientSidePagination: false })
+  useCacheSSE(queryClient)
 
   const cachedContent = (listQuery.data as any)?.content ?? []
   const totalCached = (listQuery.data as any)?.total ?? null
   const hasMoreCached = (listQuery.data as any)?.hasMore ?? false
 
   const combinedRows = React.useMemo<CombinedRow[]>(() => {
-    const extractYearFromTitle = (title: string): number | undefined => {
-      if (!title) return undefined
-      const m = title.match(/(?:\(|\b)(19\d{2}|20\d{2})(?:\)|\b)/)
-      if (m) return Number(m[1])
-      return undefined
-    }
-
     return cachedContent.map((item: CacheItem) => {
       const yearFromCache = (item as any).year ?? undefined
       const year = yearFromCache ?? extractYearFromTitle(item.title)

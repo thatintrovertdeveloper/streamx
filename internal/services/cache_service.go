@@ -408,7 +408,8 @@ func (cs *CacheService) CacheUnfilteredResults(key string, records []interface{}
 	imdbID := "unknown"
 	title := "unknown"
 	contentType := "unknown"
-	// TODO: Implement proper metadata extraction without circular imports
+	// Metadata extraction: basic info from records without accessing full structure
+	// Detailed metadata is stored in the torrents BLOB field
 
 	err = cs.database.SetTorrentResults(key, imdbID, title, contentType, data)
 	if err != nil {

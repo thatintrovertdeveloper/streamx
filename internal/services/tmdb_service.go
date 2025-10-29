@@ -55,17 +55,20 @@ func (ts *TMDBService) IsAvailable() bool {
 
 // SetUserData sets the user configuration for filtering
 func (ts *TMDBService) SetUserData(ud UserDataInterface) {
-	if ts != nil {
-		ts.userData = ud
-		// Create pipeline adapter for the user data
-		if ud != nil {
-			// Convert UserDataInterface to PipelineUserDataInterface
-			if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
-				ts.filteringPipeline = NewFilteringPipeline(adapter)
-			} else {
-				// Create a wrapper adapter
-				ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
-			}
+	setServiceUserData(ts, ud)
+}
+
+// setUserDataInternal is the internal implementation (implements userDataSetter interface)
+func (ts *TMDBService) setUserDataInternal(ud UserDataInterface) {
+	ts.userData = ud
+	// Create pipeline adapter for the user data
+	if ud != nil {
+		// Convert UserDataInterface to PipelineUserDataInterface
+		if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
+			ts.filteringPipeline = NewFilteringPipeline(adapter)
+		} else {
+			// Create a wrapper adapter
+			ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
 		}
 	}
 }

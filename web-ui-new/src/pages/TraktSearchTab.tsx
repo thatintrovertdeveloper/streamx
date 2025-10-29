@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
+import { formatBytes } from '../utils/format'
 import { TraktResult, TraktSearchResponse } from '../types'
 
 export default function TraktSearchTab() {
@@ -73,16 +74,6 @@ export default function TraktSearchTab() {
   // State for episode details modal
   const [selectedEpisode, setSelectedEpisode] = useState<any>(null)
   const [showEpisodeModal, setShowEpisodeModal] = useState(false)
-
-  
-  // Helper function to format bytes
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes'
-    const k = 1024
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
-  }
 
   const searchQuery = useQuery({
     queryKey: mode === 'search'

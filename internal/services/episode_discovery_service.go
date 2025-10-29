@@ -729,7 +729,7 @@ func (s *EpisodeDiscoveryService) getSeasonsToDiscover(show ProactiveShow) int {
 	// Adjust based on show length
 	if show.SeasonCount > 0 {
 		// Don't discover more than half the total seasons or 5 seasons, whichever is smaller
-		maxSeasons := min(show.SeasonCount/2, 5)
+		maxSeasons := utils.Min(show.SeasonCount/2, 5)
 		if baseSeasons > maxSeasons {
 			baseSeasons = maxSeasons
 		}
@@ -1372,11 +1372,6 @@ func (s *EpisodeDiscoveryService) forceRefreshEpisodeCache(seriesID string, seas
 	return s.forceRefreshSeasonCache(seriesID, season, []database.EpisodeDiscovery{*targetEpisode})
 }
 
-// min returns the minimum of two integers
-// min is now an alias to the common utility function
-func min(a, b int) int {
-	return utils.Min(a, b)
-}
 
 // InvalidateSeriesSearchCache invalidates cached search results for a specific series
 func (s *EpisodeDiscoveryService) InvalidateSeriesSearchCache(seriesID string) {

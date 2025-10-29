@@ -2135,7 +2135,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 	// PHASE 1: Fetch InfoHash for top candidates ONLY (what we'll send to Stremio)
 	// Do this in parallel for speed
-	log.Infof("Pipeline: Fetching InfoHash for top %d candidates (needed for Stremio response)", min(maxStreamsWithBuffer, len(records)))
+	log.Infof("Pipeline: Fetching InfoHash for top %d candidates (needed for Stremio response)", utils.Min(maxStreamsWithBuffer, len(records)))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 5) // Max 5 concurrent fetches
 
@@ -2538,9 +2538,3 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 // startCacheCleanup starts periodic cache cleanup service
 
 func (add *Addon) GetSeriesService() *services.SeriesService { return add.seriesService }
-
-// Helper function for min of two integers
-// min is now an alias to the common utility function
-func min(a, b int) int {
-	return utils.Min(a, b)
-}

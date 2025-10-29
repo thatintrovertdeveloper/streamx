@@ -137,9 +137,9 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 
 		// Create Prowlarr client with final configuration
 		if finalProwlarrURL != "" && finalProwlarrAPIKey != "" {
-			finalProwlarrClient = prowlarr.New(finalProwlarrURL, finalProwlarrAPIKey)
-			log.Debugf("Config: Using Prowlarr configuration - URL: %s, API Key: %s",
-				finalProwlarrURL, obscureAPIKey(finalProwlarrAPIKey))
+		finalProwlarrClient = prowlarr.New(finalProwlarrURL, finalProwlarrAPIKey)
+		log.Debugf("Config: Using Prowlarr configuration - URL: %s, API Key: %s",
+			finalProwlarrURL, utils.ObscureAPIKey(finalProwlarrAPIKey))
 		} else if prowlarrClient != nil {
 			finalProwlarrClient = prowlarrClient
 			log.Debugf("Config: Using environment Prowlarr client")
@@ -972,7 +972,7 @@ func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, err
 	if r.Torrent.Size >= uint(maxSizeInBytes) || r.Torrent.Size < uint(minSizeInBytes) {
 		log.Debugf("Filtered out %s due to size constraints: %s",
 			r.Torrent.Title,
-			bytesConvert(uint64(r.Torrent.Size)))
+			utils.BytesConvert(uint64(r.Torrent.Size)))
 		return []*StreamRecord{}, nil
 	}
 
@@ -1392,15 +1392,6 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 	return fmt.Sprintf("%x", combined)[:16] // Use first 16 chars
 }
 
-// obscureAPIKey is now an alias to the common utility function
-func obscureAPIKey(key string) string {
-	return utils.ObscureAPIKey(key)
-}
-
-// bytesConvert is now an alias to the common utility function
-func bytesConvert(bytes uint64) string {
-	return utils.BytesConvert(bytes)
-}
 
 // buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
 func (ts *TorrentService) buildImprovedSearchQuery(title string, year int) string {

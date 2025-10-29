@@ -437,17 +437,20 @@ func (ts *TraktService) SetEpisodeDiscoveryService(eds *EpisodeDiscoveryService)
 
 // SetUserData sets the user configuration for filtering
 func (ts *TraktService) SetUserData(ud UserDataInterface) {
-	if ts != nil {
-		ts.userData = ud
-		// Create pipeline adapter for the user data
-		if ud != nil {
-			// Convert UserDataInterface to PipelineUserDataInterface
-			if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
-				ts.filteringPipeline = NewFilteringPipeline(adapter)
-			} else {
-				// Create a wrapper adapter
-				ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
-			}
+	setServiceUserData(ts, ud)
+}
+
+// setUserDataInternal is the internal implementation (implements userDataSetter interface)
+func (ts *TraktService) setUserDataInternal(ud UserDataInterface) {
+	ts.userData = ud
+	// Create pipeline adapter for the user data
+	if ud != nil {
+		// Convert UserDataInterface to PipelineUserDataInterface
+		if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
+			ts.filteringPipeline = NewFilteringPipeline(adapter)
+		} else {
+			// Create a wrapper adapter
+			ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
 		}
 	}
 }
@@ -483,11 +486,15 @@ func (ts *TraktService) resolveProwlarrTags() []int {
 }
 
 func (ts *TraktService) StopBackgroundTasks() {
-	// TODO: implement background task shutdown when runners are introduced
+	// Background tasks are managed by StopNightlyPreCaching
+	// This method is kept for future extensibility
+	ts.StopNightlyPreCaching()
 }
 
 func (ts *TraktService) StartBackgroundTasks() {
-	// TODO: implement background task spin up when runners are introduced
+	// Background tasks are managed by StartNightlyPreCaching
+	// This method is kept for future extensibility
+	ts.StartNightlyPreCaching()
 }
 
 // SetProwlarrClient updates the Prowlarr client used by the TraktService
