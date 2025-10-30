@@ -73,6 +73,60 @@ func (s *CacheRequestService) SendMagnetToDownloader(magnetURL, name string) err
 	return nil
 }
 
+// applyMinSeedersFilter filters out torrents below the configured minimum seeders threshold
+func (s *CacheRequestService) applyMinSeedersFilter(filtered []*StreamRecord, cacheKey string) []*StreamRecord {
+	effectiveMinSeeders := -1
+	if s.cacheService != nil {
+		effectiveMinSeeders = s.cacheService.GetDefaultMinSeeders()
+	}
+	if effectiveMinSeeders <= 0 {
+		return filtered
+	}
+	
+	kept := make([]*StreamRecord, 0, len(filtered))
+	removed := 0
+	for _, r := range filtered {
+		if int(r.Torrent.Seeders) < effectiveMinSeeders {
+			removed++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if removed > 0 {
+		log.Infof("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
+	}
+	return kept
+}
+
+// filterCompleteSeriesEntries ensures only records with explicit season & episode are kept for series
+func (s *CacheRequestService) filterCompleteSeriesEntries(filtered []*StreamRecord, contentType, cacheKey string) ([]*StreamRecord, error) {
+	if contentType != "series" {
+		return filtered, nil
+	}
+	
+	complete := make([]*StreamRecord, 0, len(filtered))
+	removed := 0
+	for _, r := range filtered {
+		if r == nil || r.TitleInfo == nil {
+			removed++
+			continue
+		}
+		if r.TitleInfo.FromSeason <= 0 || r.TitleInfo.Episode <= 0 {
+			// Skip incomplete entries (no season/episode)
+			removed++
+			continue
+		}
+		complete = append(complete, r)
+	}
+	if removed > 0 {
+		log.Infof("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
+	}
+	if len(complete) == 0 {
+		return nil, fmt.Errorf("no usable series torrents with season/episode metadata for %s", cacheKey)
+	}
+	return complete, nil
+}
+
 // CacheRequest represents a request to cache content
 type CacheRequest struct {
 	IMDBID      string `json:"imdb_id"`
@@ -318,51 +372,17 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 			filtered = append(filtered, r)
 		}
 	}
+	
 	// Apply minSeeders gating before persisting: use only global CacheService default
-	effectiveMinSeeders := -1
-	if s.cacheService != nil {
-		effectiveMinSeeders = s.cacheService.GetDefaultMinSeeders()
-	}
-	if effectiveMinSeeders > 0 {
-		kept := make([]*StreamRecord, 0, len(filtered))
-		removed := 0
-		for _, r := range filtered {
-			if int(r.Torrent.Seeders) < effectiveMinSeeders {
-				removed++
-				continue
-			}
-			kept = append(kept, r)
-		}
-		if removed > 0 {
-			log.Infof("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
-		}
-		filtered = kept
-	}
+	filtered = s.applyMinSeedersFilter(filtered, cacheKey)
 
 	// For series, ensure only records with explicit season & episode are persisted
-	if contentType == "series" {
-		complete := make([]*StreamRecord, 0, len(filtered))
-		removed := 0
-		for _, r := range filtered {
-			if r == nil || r.TitleInfo == nil {
-				removed++
-				continue
-			}
-			if r.TitleInfo.FromSeason <= 0 || r.TitleInfo.Episode <= 0 {
-				// Skip incomplete entries (no season/episode)
-				removed++
-				continue
-			}
-			complete = append(complete, r)
-		}
-		if removed > 0 {
-			log.Infof("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
-		}
-		filtered = complete
-		if len(filtered) == 0 {
-			return 0, fmt.Errorf("no usable series torrents with season/episode metadata for %s", title)
-		}
+	complete, err := s.filterCompleteSeriesEntries(filtered, contentType, cacheKey)
+	if err != nil {
+		return 0, err
 	}
+	filtered = complete
+	
 	if len(filtered) == 0 {
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
 	}
@@ -569,51 +589,17 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 			filtered = append(filtered, r)
 		}
 	}
+	
 	// Apply minSeeders gating before persisting: use only global CacheService default
-	effectiveMinSeeders := -1
-	if s.cacheService != nil {
-		effectiveMinSeeders = s.cacheService.GetDefaultMinSeeders()
-	}
-	if effectiveMinSeeders > 0 {
-		kept := make([]*StreamRecord, 0, len(filtered))
-		removed := 0
-		for _, r := range filtered {
-			if int(r.Torrent.Seeders) < effectiveMinSeeders {
-				removed++
-				continue
-			}
-			kept = append(kept, r)
-		}
-		if removed > 0 {
-			log.Infof("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
-		}
-		filtered = kept
-	}
+	filtered = s.applyMinSeedersFilter(filtered, cacheKey)
 
 	// For series, ensure only records with explicit season & episode are persisted
-	if contentType == "series" {
-		complete := make([]*StreamRecord, 0, len(filtered))
-		removed := 0
-		for _, r := range filtered {
-			if r == nil || r.TitleInfo == nil {
-				removed++
-				continue
-			}
-			if r.TitleInfo.FromSeason <= 0 || r.TitleInfo.Episode <= 0 {
-				// Skip incomplete entries (no season/episode)
-				removed++
-				continue
-			}
-			complete = append(complete, r)
-		}
-		if removed > 0 {
-			log.Infof("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
-		}
-		filtered = complete
-		if len(filtered) == 0 {
-			return 0, fmt.Errorf("no usable series torrents with season/episode metadata for %s", title)
-		}
+	complete, err := s.filterCompleteSeriesEntries(filtered, contentType, cacheKey)
+	if err != nil {
+		return 0, err
 	}
+	filtered = complete
+	
 	if len(filtered) == 0 {
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
 	}

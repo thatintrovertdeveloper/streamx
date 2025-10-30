@@ -16,7 +16,6 @@ import (
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
-	"gitlab.com/dx616b/streamx/internal/pipe"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/utils"
@@ -78,14 +77,9 @@ func (ts *TorrentService) SetConfig(config map[string]interface{}) {
 	ts.config = config
 }
 
-// filteringSvc is a package-level filtering service used by TorrentService; initialized lazily
-var filteringSvc *FilteringService
-
+// getFilteringService returns the singleton FilteringService instance
 func getFilteringService() *FilteringService {
-	if filteringSvc == nil {
-		filteringSvc = NewFilteringService()
-	}
-	return filteringSvc
+	return GetFilteringService()
 }
 
 // SetProwlarrClient updates the Prowlarr client used by the TorrentService
@@ -704,28 +698,6 @@ func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, erro
 	}
 
 	return []*StreamRecord{r}, nil
-}
-
-// SinkResults collects all results from a pipeline
-func (ts *TorrentService) SinkResults(p *pipe.Pipe[StreamRecord]) []*StreamRecord {
-	return ts.SinkResultsWithTimeout(p, 0)
-}
-
-// SinkResultsWithTimeout collects results from a pipeline with a timeout
-func (ts *TorrentService) SinkResultsWithTimeout(p *pipe.Pipe[StreamRecord], timeout time.Duration) []*StreamRecord {
-	results := make([]*StreamRecord, 0)
-
-	// Use the pipe's Sink method to collect results
-	err := p.SinkWithTimeout(func(r *StreamRecord) error {
-		results = append(results, r)
-		return nil
-	}, timeout)
-
-	if err != nil {
-		log.Warnf("Pipeline sink error: %v", err)
-	}
-
-	return results
 }
 
 // PersistResults stores canonical cached stream records under normalized keys

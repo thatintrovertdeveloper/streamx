@@ -28,7 +28,7 @@ func NewCacheOptimizationService(db *database.Database) *CacheOptimizationServic
 	return &CacheOptimizationService{
 		database:          db,
 		userConfig:        userConfig,
-		filteringService:  NewFilteringService(),
+		filteringService:  GetFilteringService(),
 		filteringPipeline: NewFilteringPipeline(&PipelineUserDataAdapter{Config: userConfig}),
 	}
 }
@@ -70,6 +70,12 @@ func (cos *CacheOptimizationService) StartOptimizationScheduler() {
 
 // OptimizeCache optimizes the cache by keeping only the best quality torrents
 func (cos *CacheOptimizationService) OptimizeCache() {
+	cos.OptimizeCacheWithTopN(0) // Use default from config
+}
+
+// OptimizeCacheWithTopN optimizes the cache by keeping only the top N best quality torrents
+// If topN is 0, uses default from user configuration
+func (cos *CacheOptimizationService) OptimizeCacheWithTopN(topN int) {
 	log.Info("Cache Optimization: Starting cache optimization")
 	startTime := time.Now()
 
@@ -385,7 +391,7 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 	}
 	defer rows.Close()
 
-	fs := NewFilteringService()
+	fs := cos.filteringService
 
 	for rows.Next() {
 		stats["scanned_entries"]++

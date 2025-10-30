@@ -1042,17 +1042,17 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 						idWith = "tt" + imdbID
 					}
 
-				candidates := []string{
-					// Correct numeric format (season/episode as numbers, not padded strings)
-					fmt.Sprintf("series_%s_%d_%d", idWith, season, episode),
-					fmt.Sprintf("series_%s_%d_%d", idNo, season, episode),
-					// Legacy precaching format (padded strings like s01e01)
-					fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
-					fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
-					// Incorrect padded format (shouldn't exist but checking for compatibility)
-					fmt.Sprintf("series_%s_s%02de%02d", idWith, season, episode),
-					fmt.Sprintf("series_%s_s%02de%02d", idNo, season, episode),
-				}
+					candidates := []string{
+						// Correct numeric format (season/episode as numbers, not padded strings)
+						fmt.Sprintf("series_%s_%d_%d", idWith, season, episode),
+						fmt.Sprintf("series_%s_%d_%d", idNo, season, episode),
+						// Legacy precaching format (padded strings like s01e01)
+						fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
+						fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
+						// Incorrect padded format (shouldn't exist but checking for compatibility)
+						fmt.Sprintf("series_%s_s%02de%02d", idWith, season, episode),
+						fmt.Sprintf("series_%s_s%02de%02d", idNo, season, episode),
+					}
 					for _, episodeCacheKey := range candidates {
 						episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
 						if len(episodeRecords) > 0 {
@@ -1097,12 +1097,12 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	title := "unknown"
 	contentType := "unknown"
 	if len(records) > 0 {
-	// Extract base IMDB ID from the ID field (remove season_episode suffix if present)
-	baseID := records[0].ID
-	if strings.Contains(baseID, "_") {
-		parts := strings.Split(baseID, "_")
-		baseID = parts[0] // Only use the IMDB ID part (tt0108778)
-	}
+		// Extract base IMDB ID from the ID field (remove season_episode suffix if present)
+		baseID := records[0].ID
+		if strings.Contains(baseID, "_") {
+			parts := strings.Split(baseID, "_")
+			baseID = parts[0] // Only use the IMDB ID part (tt0108778)
+		}
 		imdbID = baseID
 
 		if records[0].MetaInfo != nil {
@@ -1223,6 +1223,12 @@ func New(opts ...Option) *Addon {
 		pipeline := services.NewFilteringPipeline(&services.PipelineUserDataAdapter{Config: addon.defaultUserData.GetUserConfig()})
 		addon.cacheService.SetFilteringPipeline(pipeline)
 		log.Infof("Addon: Set filtering pipeline on CacheService for unified filtering")
+
+		// Set user config on CacheOptimizationService for consistent behavior
+		if addon.cacheOptimizationService != nil {
+			addon.cacheOptimizationService.SetUserConfig(addon.defaultUserData.GetUserConfig())
+			log.Debug("Addon: Set user config on CacheOptimizationService")
+		}
 	}
 
 	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering
@@ -1242,6 +1248,12 @@ func New(opts ...Option) *Addon {
 		addon.cacheService.SetTMDBService(addon.tmdbService)
 	}
 	addon.cacheService.SetEpisodeDiscoveryServices(addon.episodeDiscoveryService, addon.episodeCoverageService)
+
+	// Connect cache optimization service to cache service
+	if addon.cacheOptimizationService != nil && addon.cacheService != nil {
+		addon.cacheService.SetCacheOptimizationService(addon.cacheOptimizationService)
+		log.Debug("Addon: Connected CacheOptimizationService to CacheService")
+	}
 
 	// Connect TraktService to EpisodeDiscoveryService for efficient pre-caching
 	if addon.traktService != nil && addon.episodeDiscoveryService != nil {
@@ -1629,17 +1641,17 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 	// Run in background to avoid blocking the HTTP response
 	go func() {
 		defer func() { _ = recover() }()
-		
+
 		log.Infof("Admin: Starting comprehensive Full DB Prune (background)")
-		
+
 		// Run all cache fixes first before pruning
 		if add.cacheOptimizationService != nil {
 			log.Infof("Admin: Running cache fixes...")
-			
+
 			// 1. Fix corrupted IMDB IDs
 			log.Infof("Admin: Fixing corrupted IMDB IDs...")
 			add.cacheOptimizationService.FixCorruptedIMDBIDs()
-			
+
 			// 2. Fix malformed IMDB IDs
 			log.Infof("Admin: Fixing malformed IMDB IDs...")
 			stats := add.cacheOptimizationService.FixMalformedIMDBIDs()
@@ -1647,22 +1659,35 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 				log.Infof("Admin: Malformed IMDB fix - scanned: %d, fixed: %d, deleted: %d, failed: %d",
 					stats["scanned_entries"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"])
 			}
-			
+
 			// 3. Cleanup ambiguous series entries
 			log.Infof("Admin: Cleaning up ambiguous series entries...")
 			add.cacheOptimizationService.CleanupAmbiguousSeriesEntries()
-			
-			// 4. Run unified cache optimization
-			log.Infof("Admin: Running unified cache optimization...")
-			add.cacheOptimizationService.ManualOptimizeCache()
 		} else {
 			log.Warnf("Admin: Cache optimization service unavailable, skipping fixes")
 		}
-		
+
 		// Finally, run the prune to keep top N torrents per entry
 		topN := add.cacheService.GetDefaultPruneTopN()
 		log.Infof("Admin: Starting prune with topN=%d (background)", topN)
-		add.cacheService.OptimizeTorrentCache(topN)
+
+		if add.cacheOptimizationService != nil {
+			// Run optimization with topN (includes cleanup)
+			add.cacheOptimizationService.OptimizeCacheWithTopN(topN)
+			// Also run unrelated torrent cleanup
+			log.Infof("Admin: Running unrelated torrent cleanup...")
+			add.cacheOptimizationService.CleanupUnrelatedTorrents()
+			// WAL checkpoint after major operation
+			log.Infof("Admin: Performing WAL checkpoint...")
+			if err := utils.CheckpointWAL(); err != nil {
+				log.Warnf("Admin: WAL checkpoint failed: %v", err)
+			} else {
+				log.Infof("Admin: WAL checkpoint completed")
+			}
+		} else {
+			log.Warnf("Admin: CacheOptimizationService unavailable, skipping optimization")
+		}
+
 		log.Infof("Admin: Full DB Prune completed (background)")
 	}()
 
@@ -1869,17 +1894,17 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, globalCacheKey)
 		}
 
-	// If still no results, try simple cache key format (used by PersistResults)
-	if len(unfilteredRecords) == 0 {
-		var simpleCacheKey string
-		if contentType == "movie" {
-			simpleCacheKey = fmt.Sprintf("movie_%s", contentID)
-		} else {
-			simpleCacheKey = fmt.Sprintf("series_%s", contentID)
+		// If still no results, try simple cache key format (used by PersistResults)
+		if len(unfilteredRecords) == 0 {
+			var simpleCacheKey string
+			if contentType == "movie" {
+				simpleCacheKey = fmt.Sprintf("movie_%s", contentID)
+			} else {
+				simpleCacheKey = fmt.Sprintf("series_%s", contentID)
+			}
+			log.Debugf("Pipeline: Trying simple cache key fallback: %s", simpleCacheKey)
+			unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, simpleCacheKey)
 		}
-		log.Debugf("Pipeline: Trying simple cache key fallback: %s", simpleCacheKey)
-		unfilteredRecords = add.getCachedStreamRecordsWithEpisodeFallback(contentType, contentID, simpleCacheKey)
-	}
 	}
 
 	var records []*streamRecord
@@ -2001,7 +2026,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Now apply filtering to the records using centralized FilteringService
 	log.Infof("Pipeline: Applying filtering to %d unfiltered records", len(records))
 	filteredRecords := make([]*streamRecord, 0, len(records))
-	fs := services.NewFilteringService()
+	fs := services.GetFilteringService()
 	excludeFilter := fs.CreateExcludeFilter(userData)
 
 	// SeriesService already handles episode matching intelligently, so we don't need additional exact episode filtering
@@ -2097,11 +2122,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	if sortMethod == "quality" {
 		// For series, prioritize exact episode matches over quality
 		if contentType == "series" {
-		// Extract season and episode from contentID (format: tt123456_season_episode)
-		parts := strings.Split(contentID, "_")
-		if len(parts) >= 3 {
-			if season, err := strconv.Atoi(parts[1]); err == nil {
-				if episode, err := strconv.Atoi(parts[2]); err == nil {
+			// Extract season and episode from contentID (format: tt123456_season_episode)
+			parts := strings.Split(contentID, "_")
+			if len(parts) >= 3 {
+				if season, err := strconv.Atoi(parts[1]); err == nil {
+					if episode, err := strconv.Atoi(parts[2]); err == nil {
 						// Use series-specific sorting that prioritizes exact episode matches
 						records = utils.SortBySeriesQualityScore(records, season, episode)
 						log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
@@ -2426,12 +2451,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			log.Debugf("Pipeline: Starting async cache storage for %d records", len(records))
 			add.cacheStreamRecords(cacheKey, records)
 
-		// For series: Also trigger full series pre-cache in background for future requests
-		if contentType == "series" && add.traktService != nil {
-			// Extract IMDB ID from contentID (format: tt123456_season_episode)
-			parts := strings.Split(contentID, "_")
-			if len(parts) >= 1 {
-				seriesIMDB := parts[0]
+			// For series: Also trigger full series pre-cache in background for future requests
+			if contentType == "series" && add.traktService != nil {
+				// Extract IMDB ID from contentID (format: tt123456_season_episode)
+				parts := strings.Split(contentID, "_")
+				if len(parts) >= 1 {
+					seriesIMDB := parts[0]
 					// Get series title from metadata
 					seriesTitle := ""
 					if records[0].MetaInfo != nil {

@@ -64,63 +64,14 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 	}
 
 	// Resolution score (0-120) - Visual quality with 1080p preference
-	resolutionScore := float64(titleInfo.Resolution) / 21.6 // 2160p = 100
-	if titleInfo.Resolution == 1080 {
-		resolutionScore = 120 // 1080p gets higher score than 4K
-	}
-	if resolutionScore > 120 {
-		resolutionScore = 120 // Cap at 120
-	}
+	resolutionScore := calculateResolutionScore(titleInfo.Resolution)
 
 	// Source quality score (0-100) - Encoding quality
 	sourceScore := float64(GetQualityScore(titleInfo.Quality)) * 10 // Convert 1-10 to 10-100
 
 	// File size score (0-100) - Optimal sizes get highest scores
 	sizeGB := float64(torrent.Size) / (1024 * 1024 * 1024)
-	var sizeScore float64
-
-	// Optimal size ranges for different resolutions
-	if titleInfo.Resolution >= 2160 { // 4K
-		if sizeGB >= 15 && sizeGB <= 30 {
-			sizeScore = 100 // Optimal 4K size
-		} else if sizeGB >= 10 && sizeGB <= 40 {
-			sizeScore = 80 // Acceptable 4K size
-		} else if sizeGB >= 5 && sizeGB <= 50 {
-			sizeScore = 60 // Tolerable 4K size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	} else if titleInfo.Resolution >= 1080 { // 1080p
-		if sizeGB >= 4 && sizeGB <= 15 {
-			sizeScore = 100 // Optimal 1080p size
-		} else if sizeGB >= 2 && sizeGB <= 20 {
-			sizeScore = 80 // Acceptable 1080p size
-		} else if sizeGB >= 1 && sizeGB <= 25 {
-			sizeScore = 60 // Tolerable 1080p size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	} else if titleInfo.Resolution >= 720 { // 720p
-		if sizeGB >= 1 && sizeGB <= 8 {
-			sizeScore = 100 // Optimal 720p size
-		} else if sizeGB >= 0.5 && sizeGB <= 12 {
-			sizeScore = 80 // Acceptable 720p size
-		} else if sizeGB >= 0.3 && sizeGB <= 15 {
-			sizeScore = 60 // Tolerable 720p size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	} else { // 480p and below
-		if sizeGB >= 0.5 && sizeGB <= 4 {
-			sizeScore = 100 // Optimal 480p size
-		} else if sizeGB >= 0.2 && sizeGB <= 6 {
-			sizeScore = 80 // Acceptable 480p size
-		} else if sizeGB >= 0.1 && sizeGB <= 8 {
-			sizeScore = 60 // Tolerable 480p size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	}
+	sizeScore := calculateSizeScore(titleInfo.Resolution, sizeGB)
 
 	// Native torrenting: Seeders important for speed
 	seederScore := float64(torrent.Seeders)
@@ -163,63 +114,14 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 	}
 
 	// Resolution score (0-120) - Visual quality with 1080p preference
-	resolutionScore := float64(titleInfo.Resolution) / 21.6 // 2160p = 100
-	if titleInfo.Resolution == 1080 {
-		resolutionScore = 120 // 1080p gets higher score than 4K
-	}
-	if resolutionScore > 120 {
-		resolutionScore = 120 // Cap at 120
-	}
+	resolutionScore := calculateResolutionScore(titleInfo.Resolution)
 
 	// Source quality score (0-100) - Encoding quality
 	sourceScore := float64(GetQualityScore(titleInfo.Quality)) * 10 // Convert 1-10 to 10-100
 
 	// File size score (0-100) - Optimal sizes get highest scores
 	sizeGB := float64(torrent.Size) / (1024 * 1024 * 1024)
-	var sizeScore float64
-
-	// Optimal size ranges for different resolutions
-	if titleInfo.Resolution >= 2160 { // 4K
-		if sizeGB >= 15 && sizeGB <= 30 {
-			sizeScore = 100 // Optimal 4K size
-		} else if sizeGB >= 10 && sizeGB <= 40 {
-			sizeScore = 80 // Acceptable 4K size
-		} else if sizeGB >= 5 && sizeGB <= 50 {
-			sizeScore = 60 // Tolerable 4K size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	} else if titleInfo.Resolution >= 1080 { // 1080p
-		if sizeGB >= 4 && sizeGB <= 15 {
-			sizeScore = 100 // Optimal 1080p size
-		} else if sizeGB >= 2 && sizeGB <= 20 {
-			sizeScore = 80 // Acceptable 1080p size
-		} else if sizeGB >= 1 && sizeGB <= 25 {
-			sizeScore = 60 // Tolerable 1080p size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	} else if titleInfo.Resolution >= 720 { // 720p
-		if sizeGB >= 1 && sizeGB <= 8 {
-			sizeScore = 100 // Optimal 720p size
-		} else if sizeGB >= 0.5 && sizeGB <= 12 {
-			sizeScore = 80 // Acceptable 720p size
-		} else if sizeGB >= 0.3 && sizeGB <= 15 {
-			sizeScore = 60 // Tolerable 720p size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	} else { // 480p and below
-		if sizeGB >= 0.5 && sizeGB <= 4 {
-			sizeScore = 100 // Optimal 480p size
-		} else if sizeGB >= 0.2 && sizeGB <= 6 {
-			sizeScore = 80 // Acceptable 480p size
-		} else if sizeGB >= 0.1 && sizeGB <= 8 {
-			sizeScore = 60 // Tolerable 480p size
-		} else {
-			sizeScore = 20 // Too small or too large
-		}
-	}
+	sizeScore := calculateSizeScore(titleInfo.Resolution, sizeGB)
 
 	// Native torrenting: Seeders important for speed
 	seederScore := float64(torrent.Seeders)
@@ -238,6 +140,76 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 	}
 
 	return finalScore
+}
+
+// calculateResolutionScore returns a score based on resolution with 1080p preference
+func calculateResolutionScore(resolution int) float64 {
+	score := float64(resolution) / 21.6 // 2160p = 100
+	if resolution == 1080 {
+		score = 120 // 1080p gets higher score than 4K
+	}
+	if score > 120 {
+		return 120 // Cap at 120
+	}
+	return score
+}
+
+// calculateSizeScore returns a score based on file size and resolution
+// Optimal sizes get highest scores (100), with ranges for acceptable (80), tolerable (60), and poor (20)
+func calculateSizeScore(resolution int, sizeGB float64) float64 {
+	// 4K
+	if resolution >= 2160 {
+		if sizeGB >= 15 && sizeGB <= 30 {
+			return 100 // Optimal 4K size
+		}
+		if sizeGB >= 10 && sizeGB <= 40 {
+			return 80 // Acceptable 4K size
+		}
+		if sizeGB >= 5 && sizeGB <= 50 {
+			return 60 // Tolerable 4K size
+		}
+		return 20 // Too small or too large
+	}
+	
+	// 1080p
+	if resolution >= 1080 {
+		if sizeGB >= 4 && sizeGB <= 15 {
+			return 100 // Optimal 1080p size
+		}
+		if sizeGB >= 2 && sizeGB <= 20 {
+			return 80 // Acceptable 1080p size
+		}
+		if sizeGB >= 1 && sizeGB <= 25 {
+			return 60 // Tolerable 1080p size
+		}
+		return 20 // Too small or too large
+	}
+	
+	// 720p
+	if resolution >= 720 {
+		if sizeGB >= 1 && sizeGB <= 8 {
+			return 100 // Optimal 720p size
+		}
+		if sizeGB >= 0.5 && sizeGB <= 12 {
+			return 80 // Acceptable 720p size
+		}
+		if sizeGB >= 0.3 && sizeGB <= 15 {
+			return 60 // Tolerable 720p size
+		}
+		return 20 // Too small or too large
+	}
+	
+	// 480p and below
+	if sizeGB >= 0.5 && sizeGB <= 4 {
+		return 100 // Optimal 480p size
+	}
+	if sizeGB >= 0.2 && sizeGB <= 6 {
+		return 80 // Acceptable 480p size
+	}
+	if sizeGB >= 0.1 && sizeGB <= 8 {
+		return 60 // Tolerable 480p size
+	}
+	return 20 // Too small or too large
 }
 
 // isLikelyPlayable returns false when container/codec indicate poor support

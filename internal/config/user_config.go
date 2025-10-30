@@ -260,15 +260,7 @@ func (uc *UserConfig) GetExcludedQualitiesString() string {
 
 // SetExcludedQualitiesFromString sets excluded qualities from comma-separated string
 func (uc *UserConfig) SetExcludedQualitiesFromString(qualities string) {
-	if qualities == "" {
-		uc.ExcludedQualities = []string{}
-		return
-	}
-	uc.ExcludedQualities = strings.Split(qualities, ",")
-	// Trim whitespace from each quality
-	for i, quality := range uc.ExcludedQualities {
-		uc.ExcludedQualities[i] = strings.TrimSpace(quality)
-	}
+	uc.ExcludedQualities = parseCommaSeparatedString(qualities)
 }
 
 // Clone creates a deep copy of the UserConfig

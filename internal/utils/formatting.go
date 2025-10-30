@@ -26,32 +26,25 @@ func FormatResolution(resolution int) string {
 	return fmt.Sprintf("%dp", resolution)
 }
 
-// FormatStreamName formats the stream name from title info
-func FormatStreamName(titleInfo *titleparser.MetaInfo) string {
-	if titleInfo.Title == "" {
+// formatTitleWithYear formats a title with year
+func formatTitleWithYear(title string, year int) string {
+	if title == "" {
 		return "Unknown"
 	}
-
-	name := titleInfo.Title
-	if titleInfo.Year > 0 {
-		name = fmt.Sprintf("%s (%d)", name, titleInfo.Year)
+	if year > 0 {
+		return fmt.Sprintf("%s (%d)", title, year)
 	}
+	return title
+}
 
-	return name
+// FormatStreamName formats the stream name from title info
+func FormatStreamName(titleInfo *titleparser.MetaInfo) string {
+	return formatTitleWithYear(titleInfo.Title, titleInfo.Year)
 }
 
 // FormatEnhancedStreamName creates a more detailed stream name with quality indicators
 func FormatEnhancedStreamName(titleInfo *titleparser.MetaInfo, quality string, resolution int) string {
-	if titleInfo.Title == "" {
-		return "Unknown"
-	}
-
-	name := titleInfo.Title
-
-	// Add year if available
-	if titleInfo.Year > 0 {
-		name = fmt.Sprintf("%s (%d)", name, titleInfo.Year)
-	}
+	name := formatTitleWithYear(titleInfo.Title, titleInfo.Year)
 
 	// Add quality/resolution suffix for better identification
 	var qualityParts []string

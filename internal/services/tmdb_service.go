@@ -43,7 +43,7 @@ func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClie
 		tmdbCache:         tmdbCache,
 		database:          database,
 		prowlarrClient:    prowlarrClient,
-		filteringService:  NewFilteringService(),
+		filteringService:  GetFilteringService(),
 		filteringPipeline: nil, // Will be set when user data is available
 	}
 }

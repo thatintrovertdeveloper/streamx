@@ -6,6 +6,7 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 	log "gitlab.com/dx616b/streamx/internal/logging"
@@ -92,4 +93,17 @@ func SaveConfig(path string, cfg Config) error {
 		_ = os.Remove(tmp)
 	}
 	return nil
+}
+
+// parseCommaSeparatedString splits a comma-separated string and trims whitespace from each element.
+// Returns an empty slice if the input string is empty.
+func parseCommaSeparatedString(s string) []string {
+	if s == "" {
+		return []string{}
+	}
+	parts := strings.Split(s, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
 }

@@ -426,7 +426,7 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		cinemetaClient:           cinemetaClient,
 		defaultProwlarrTags:      []int{},
 		workerPool:               workerPool,
-		filteringService:         NewFilteringService(),
+		filteringService:         GetFilteringService(),
 		filteringPipeline:        nil, // Will be set when user data is available
 	}
 }

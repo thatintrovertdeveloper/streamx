@@ -9,6 +9,39 @@ import (
 	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
+// checkpointStrategy represents a WAL checkpoint strategy
+type checkpointStrategy struct {
+	name string
+	sql  string
+}
+
+// defaultStrategies returns strategies for basic checkpoint operations
+func defaultStrategies() []checkpointStrategy {
+	return []checkpointStrategy{
+		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
+		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
+	}
+}
+
+// aggressiveStrategies returns strategies for aggressive checkpoint operations
+func aggressiveStrategies() []checkpointStrategy {
+	return []checkpointStrategy{
+		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
+		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
+		{"FULL", "PRAGMA wal_checkpoint(FULL)"},
+	}
+}
+
+// emergencyStrategies returns strategies for emergency checkpoint operations
+func emergencyStrategies() []checkpointStrategy {
+	return []checkpointStrategy{
+		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
+		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
+		{"FULL", "PRAGMA wal_checkpoint(FULL)"},
+		{"EXCLUSIVE_FULL", "BEGIN EXCLUSIVE; PRAGMA wal_checkpoint(FULL); COMMIT;"},
+	}
+}
+
 // WALCheckpointManager manages WAL checkpoints across the application
 type WALCheckpointManager struct {
 	db             *sql.DB
@@ -109,14 +142,7 @@ func (wcm *WALCheckpointManager) checkIfIdleAndCheckpoint() {
 
 // performCheckpoint performs a WAL checkpoint with the given trigger reason
 func (wcm *WALCheckpointManager) performCheckpoint(trigger string) {
-	// Try PASSIVE first (non-blocking), then RESTART if needed
-	strategies := []struct {
-		name string
-		sql  string
-	}{
-		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
-		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
-	}
+	strategies := defaultStrategies()
 
 	var lastErr error
 	for i, strategy := range strategies {
@@ -166,15 +192,7 @@ func (wcm *WALCheckpointManager) CheckpointWAL() error {
 
 	log.Debug("WAL Checkpoint Manager: Performing WAL checkpoint to reduce WAL file size")
 
-	// Try different checkpoint strategies in order of preference
-	strategies := []struct {
-		name string
-		sql  string
-	}{
-		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
-		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
-		{"FULL", "PRAGMA wal_checkpoint(FULL)"},
-	}
+	strategies := aggressiveStrategies()
 
 	var lastErr error
 	for _, strategy := range strategies {
@@ -221,16 +239,7 @@ func (wcm *WALCheckpointManager) EmergencyWALCheckpoint() error {
 
 	log.Info("WAL Checkpoint Manager: Performing emergency WAL checkpoint to reduce large WAL file")
 
-	// Use multiple strategies in sequence for maximum effectiveness
-	strategies := []struct {
-		name string
-		sql  string
-	}{
-		{"PASSIVE", "PRAGMA wal_checkpoint(PASSIVE)"},
-		{"RESTART", "PRAGMA wal_checkpoint(RESTART)"},
-		{"FULL", "PRAGMA wal_checkpoint(FULL)"},
-		{"EXCLUSIVE_FULL", "BEGIN EXCLUSIVE; PRAGMA wal_checkpoint(FULL); COMMIT;"},
-	}
+	strategies := emergencyStrategies()
 
 	var lastErr error
 	for _, strategy := range strategies {

@@ -73,7 +73,7 @@ type FilteringStats struct {
 func NewFilteringPipeline(userData PipelineUserDataInterface) *FilteringPipeline {
 	return &FilteringPipeline{
 		userData:         userData,
-		filteringService: NewFilteringService(),
+		filteringService: GetFilteringService(),
 	}
 }
 

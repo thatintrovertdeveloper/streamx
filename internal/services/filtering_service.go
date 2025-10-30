@@ -24,7 +24,20 @@ import (
 // entry detection and conversion as part of content processing.
 type FilteringService struct{}
 
+// globalFilteringService is the singleton instance of FilteringService
+var globalFilteringService *FilteringService
+
+// GetFilteringService returns the singleton FilteringService instance
+// Since FilteringService is stateless, it's safe to share across all services
+func GetFilteringService() *FilteringService {
+	if globalFilteringService == nil {
+		globalFilteringService = NewFilteringService()
+	}
+	return globalFilteringService
+}
+
 // NewFilteringService creates a new FilteringService instance
+// For internal use only - external code should use GetFilteringService()
 func NewFilteringService() *FilteringService {
 	return &FilteringService{}
 }

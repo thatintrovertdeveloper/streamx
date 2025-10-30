@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -8,6 +9,32 @@ import (
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/services"
 )
+
+// validateSeriesID validates that seriesID is not empty
+func validateSeriesID(seriesID string) error {
+	if seriesID == "" {
+		return fmt.Errorf("series_id is required")
+	}
+	return nil
+}
+
+// parseSeasonNumber parses and validates season number from string
+func parseSeasonNumber(seasonStr string) (int, error) {
+	season, err := strconv.Atoi(seasonStr)
+	if err != nil {
+		return 0, fmt.Errorf("invalid season number")
+	}
+	return season, nil
+}
+
+// parseEpisodeNumber parses and validates episode number from string
+func parseEpisodeNumber(episodeStr string) (int, error) {
+	episode, err := strconv.Atoi(episodeStr)
+	if err != nil {
+		return 0, fmt.Errorf("invalid episode number")
+	}
+	return episode, nil
+}
 
 type EpisodeDiscoveryHandler struct {
 	episodeDiscovery *services.EpisodeDiscoveryService
@@ -33,17 +60,13 @@ func (h *EpisodeDiscoveryHandler) HandleDiscoverEpisodes(c *fiber.Ctx) error {
 	seasonStr := c.Params("season")
 	log.Infof("EpisodeDiscoveryHandler.HandleDiscoverEpisodes: seriesID=%s, season=%s", seriesID, seasonStr)
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	season, err := strconv.Atoi(seasonStr)
+	season, err := parseSeasonNumber(seasonStr)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid season number",
-		})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	log.Debugf("EpisodeDiscovery: API request for series %s season %d", seriesID, season)
@@ -75,17 +98,13 @@ func (h *EpisodeDiscoveryHandler) HandleGetEpisodeCoverage(c *fiber.Ctx) error {
 	seasonStr := c.Params("season")
 	log.Infof("EpisodeDiscoveryHandler.HandleGetEpisodeCoverage: seriesID=%s, season=%s", seriesID, seasonStr)
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	season, err := strconv.Atoi(seasonStr)
+	season, err := parseSeasonNumber(seasonStr)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid season number",
-		})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	log.Debugf("EpisodeDiscovery: Coverage request for series %s season %d", seriesID, season)
@@ -116,10 +135,8 @@ func (h *EpisodeDiscoveryHandler) HandleGetEpisodeCoverage(c *fiber.Ctx) error {
 func (h *EpisodeDiscoveryHandler) HandleGetSeriesCoverageSummary(c *fiber.Ctx) error {
 	seriesID := c.Params("seriesId")
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	log.Debugf("EpisodeDiscovery: Series coverage summary request for %s", seriesID)
@@ -150,24 +167,18 @@ func (h *EpisodeDiscoveryHandler) HandleValidateEpisodeAvailability(c *fiber.Ctx
 	seasonStr := c.Params("season")
 	episodeStr := c.Params("episode")
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	season, err := strconv.Atoi(seasonStr)
+	season, err := parseSeasonNumber(seasonStr)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid season number",
-		})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	episode, err := strconv.Atoi(episodeStr)
+	episode, err := parseEpisodeNumber(episodeStr)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid episode number",
-		})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	log.Debugf("EpisodeDiscovery: Episode availability check for %s S%dE%d", seriesID, season, episode)
@@ -199,17 +210,13 @@ func (h *EpisodeDiscoveryHandler) HandleGetCoverageRecommendations(c *fiber.Ctx)
 	seriesID := c.Params("seriesId")
 	seasonStr := c.Params("season")
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	season, err := strconv.Atoi(seasonStr)
+	season, err := parseSeasonNumber(seasonStr)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid season number",
-		})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	log.Infof("EpisodeDiscovery: Coverage recommendations request for %s S%d", seriesID, season)
@@ -243,10 +250,8 @@ func (h *EpisodeDiscoveryHandler) HandleExportCoverageReport(c *fiber.Ctx) error
 	seriesID := c.Params("seriesId")
 	format := c.Query("format", "json")
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	// Validate format
@@ -295,17 +300,13 @@ func (h *EpisodeDiscoveryHandler) HandleGetSeriesWithDiscovery(c *fiber.Ctx) err
 	seriesID := c.Params("seriesId")
 	seasonStr := c.Params("season")
 
-	if seriesID == "" {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "series_id is required",
-		})
+	if err := validateSeriesID(seriesID); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	season, err := strconv.Atoi(seasonStr)
+	season, err := parseSeasonNumber(seasonStr)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid season number",
-		})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	log.Infof("EpisodeDiscovery: Series with discovery request for %s S%d", seriesID, season)

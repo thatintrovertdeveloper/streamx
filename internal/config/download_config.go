@@ -34,11 +34,7 @@ func NewDownloadConfig() *DownloadConfig {
 					config.Enabled = e
 				}
 				if t, ok := downloads["tags"].(string); ok && t != "" {
-					parts := strings.Split(t, ",")
-					for i := range parts {
-						parts[i] = strings.TrimSpace(parts[i])
-					}
-					config.Tags = parts
+					config.Tags = parseCommaSeparatedString(t)
 				}
 				if m, ok := downloads["mode"].(string); ok && m != "" {
 					config.Mode = m
@@ -56,11 +52,7 @@ func NewDownloadConfig() *DownloadConfig {
 					}
 				}
 				if v, ok := cfg["DOWNLOAD_TAGS"].(string); ok && v != "" {
-					parts := strings.Split(v, ",")
-					for i := range parts {
-						parts[i] = strings.TrimSpace(parts[i])
-					}
-					config.Tags = parts
+					config.Tags = parseCommaSeparatedString(v)
 				}
 				if v, ok := cfg["DOWNLOAD_MODE"].(string); ok && v != "" {
 					config.Mode = v
@@ -70,19 +62,13 @@ func NewDownloadConfig() *DownloadConfig {
 			// Fallback to environment variable if file missing or error
 			if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
 				config.Enabled = true
-				config.Tags = strings.Split(envTags, ",")
-				for i, tag := range config.Tags {
-					config.Tags[i] = strings.TrimSpace(tag)
-				}
+				config.Tags = parseCommaSeparatedString(envTags)
 			}
 		}
 	} else {
 		if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
 			config.Enabled = true
-			config.Tags = strings.Split(envTags, ",")
-			for i, tag := range config.Tags {
-				config.Tags[i] = strings.TrimSpace(tag)
-			}
+			config.Tags = parseCommaSeparatedString(envTags)
 		}
 	}
 

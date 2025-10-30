@@ -149,9 +149,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 	log.Infof("Prowlarr: Processing %d torrents from %s", len(result), indexer.Name)
 
 	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
-		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
-		torrent.GID = generateGID(torrent.Guid)
+		normaliseTorrent(torrent, j.apiURL)
 	}
 
 	log.Infof("Prowlarr: Movie search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
@@ -188,9 +186,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 	log.Infof("Prowlarr: Processing %d season torrents from %s", len(result), indexer.Name)
 
 	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
-		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
-		torrent.GID = generateGID(torrent.Guid)
+		normaliseTorrent(torrent, j.apiURL)
 	}
 
 	log.Infof("Prowlarr: Season search completed for '%s' on %s - returning %d torrents", searchQuery, indexer.Name, len(result))
@@ -309,9 +305,7 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
 
 	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
-		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
-		torrent.GID = generateGID(torrent.Guid)
+		normaliseTorrent(torrent, j.apiURL)
 	}
 
 	log.Infof("Prowlarr: Movie search completed for '%s' - returning %d torrents", name, len(result))
@@ -358,9 +352,7 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
 
 	for _, torrent := range result {
-		torrent.Link = strings.Replace(torrent.Link, "http://prowlarr:9696", j.apiURL, 1)
-		torrent.InfoHash = strings.ToLower(torrent.InfoHash)
-		torrent.GID = generateGID(torrent.Guid)
+		normaliseTorrent(torrent, j.apiURL)
 	}
 
 	log.Infof("Prowlarr: Series search completed for '%s' - returning %d torrents", name, len(result))

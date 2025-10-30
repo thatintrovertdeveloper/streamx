@@ -26,13 +26,14 @@ const (
 
 // CacheService handles all caching operations for the addon
 type CacheService struct {
-	primaryCache            *cache.PersistentCache
-	database                *database.Database
-	traktService            *TraktService
-	tmdbService             *TMDBService
-	episodeDiscoveryService *EpisodeDiscoveryService
-	episodeCoverageService  *EpisodeCoverageService
-	filteringPipeline       *FilteringPipeline
+	primaryCache             *cache.PersistentCache
+	database                 *database.Database
+	traktService             *TraktService
+	tmdbService              *TMDBService
+	episodeDiscoveryService  *EpisodeDiscoveryService
+	episodeCoverageService   *EpisodeCoverageService
+	filteringPipeline        *FilteringPipeline
+	cacheOptimizationService *CacheOptimizationService
 
 	// defaultPruneTopN used when no per-entry override exists
 	defaultPruneTopN int
@@ -148,6 +149,12 @@ func (cs *CacheService) SetUserCacheMinSeeders(cacheMinSeeders int) {
 func (cs *CacheService) SetFilteringPipeline(pipeline *FilteringPipeline) {
 	cs.filteringPipeline = pipeline
 	log.Debugf("Cache Service: Set filtering pipeline")
+}
+
+// SetCacheOptimizationService sets the cache optimization service
+func (cs *CacheService) SetCacheOptimizationService(cos *CacheOptimizationService) {
+	cs.cacheOptimizationService = cos
+	log.Debugf("Cache Service: Set cache optimization service")
 }
 
 // GetDefaultMinSeeders returns the configured global default minimum seeders
@@ -699,259 +706,20 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 	log.Info("Cache warming: Background cache warming completed")
 }
 
-// OptimizeTorrentCache iterates torrent cache entries and keeps only the top N
-// torrents per cache entry based on quality score. This helps limit DB size
-// while retaining best streams.
+// OptimizeTorrentCache delegates to CacheOptimizationService for cache optimization
+// This method is kept for backward compatibility and as a fallback
 func (cs *CacheService) OptimizeTorrentCache(topN int) {
 	log.Infof("CacheService.OptimizeTorrentCache: topN=%d", topN)
-	if cs.database == nil {
-		log.Warn("Cache optimization: database unavailable, skipping optimization")
+
+	// Delegate to CacheOptimizationService if available
+	if cs.cacheOptimizationService != nil {
+		log.Debugf("CacheService.OptimizeTorrentCache: Delegating to CacheOptimizationService")
+		cs.cacheOptimizationService.OptimizeCacheWithTopN(topN)
 		return
 	}
 
-	log.Infof("Cache optimization: pruning torrent lists to top %d entries", topN)
-
-	// Smart ambiguous entry conversion with limits to avoid overwhelming the system
-	convertLimit := 10 // Limit conversions per maintenance run
-	convertCount := 0
-
-	// Iterate all torrent cache entries
-	rows, err := cs.database.Query("SELECT cache_key, torrents FROM torrent_cache")
-	if err != nil {
-		log.Errorf("Cache optimization: failed to query torrent_cache: %v", err)
-		return
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var cacheKey string
-		var data []byte
-		if err := rows.Scan(&cacheKey, &data); err != nil {
-			log.Warnf("Cache optimization: scan error for %s: %v", cacheKey, err)
-			continue
-		}
-
-		// Unmarshal into []appmodel.CachedStreamRecord or generic wrapper
-		var wrapper struct {
-			Records []appmodel.CachedStreamRecord `json:"records"`
-		}
-		var entries []appmodel.CachedStreamRecord
-		if err := json.Unmarshal(data, &wrapper); err == nil && len(wrapper.Records) > 0 {
-			entries = wrapper.Records
-		} else {
-			// Try direct array
-			if err := json.Unmarshal(data, &entries); err != nil {
-				log.Debugf("Cache optimization: malformed torrents payload for %s: %v", cacheKey, err)
-				continue
-			}
-		}
-
-		if len(entries) == 0 {
-			continue
-		}
-
-		// Use filtering service for all content processing logic
-		fs := NewFilteringService()
-
-		// Handle ambiguous entry conversion (both movies and series)
-		if convertCount < convertLimit {
-			if fs.IsAmbiguousEntry(cacheKey) {
-				imdbID := fs.ExtractIMDBIDFromCacheKey(cacheKey)
-
-				// Determine content type from cache key
-				contentType := "unknown"
-				if fs.IsAmbiguousSeriesEntry(cacheKey) {
-					contentType = "series"
-				} else if fs.IsAmbiguousMovieEntry(cacheKey) {
-					contentType = "movie"
-				}
-
-				if fs.ShouldConvertAmbiguousEntry(cs.database, imdbID, contentType) {
-					if contentType == "series" && cs.episodeDiscoveryService != nil {
-						log.Debugf("Cache optimization: Converting ambiguous series entry %s (no episode entries exist)", imdbID)
-						stats, err := cs.episodeDiscoveryService.ConvertAmbiguousCacheEntries(imdbID)
-						if err != nil {
-							log.Warnf("Cache optimization: ConvertAmbiguousCacheEntries failed for %s: %v", imdbID, err)
-						} else {
-							log.Infof("Cache optimization: ConvertAmbiguousCacheEntries for %s -> %+v", imdbID, stats)
-						}
-					} else if contentType == "movie" {
-						log.Debugf("Cache optimization: Converting ambiguous movie entry %s to proper format", imdbID)
-						err := fs.convertAmbiguousMovieEntry(cs.database, cacheKey, imdbID)
-						if err != nil {
-							log.Warnf("Cache optimization: Failed to convert ambiguous movie entry %s: %v", imdbID, err)
-						} else {
-							log.Infof("Cache optimization: Successfully converted ambiguous movie entry %s", imdbID)
-						}
-					}
-					convertCount++
-					continue // Skip optimization for this entry since it was converted
-				}
-			}
-		}
-
-		// Apply user-defined filtering per-record (resolution/size/quality/playability)
-		// Use default user config for cache cleanup operations
-		defaultUserConfig := config.DefaultUserConfig()
-		defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
-		f := fs.CreateExcludeFilter(defaultUserData)
-		filteredEntries := make([]appmodel.CachedStreamRecord, 0, len(entries))
-		for _, e := range entries {
-			// adapt to FilterRecord by using cacheRecordAdapter
-			adapter := &cacheRecordAdapter{&e}
-			if f(adapter) {
-				// excluded by filter
-				continue
-			}
-			// also drop explicit zero-seeder torrents here
-			if e.Torrent == nil || int(e.Torrent.Seeders) <= 0 {
-				continue
-			}
-			filteredEntries = append(filteredEntries, e)
-		}
-		if len(filteredEntries) == 0 {
-			// nothing left after filtering -> delete row
-			if err := cs.database.ClearTorrentCache(cacheKey); err != nil {
-				log.Warnf("Cache optimization: failed to delete empty cache row for %s: %v", cacheKey, err)
-			} else {
-				log.Infof("Cache optimization: deleted empty cache row for %s (all records excluded)", cacheKey)
-			}
-			continue
-		}
-		entries = filteredEntries
-
-		// Use unified filtering pipeline for consistent behavior
-		var pruned []appmodel.CachedStreamRecord
-		var result FilteringResult
-		if cs.filteringPipeline != nil {
-		// Determine content type and ID from cache key
-		contentType := "movie"
-		contentID := ""
-		if strings.HasPrefix(cacheKey, "series_") {
-			contentType = "series"
-			// Extract IMDB ID from series cache key
-			parts := strings.Split(cacheKey, "_")
-			if len(parts) >= 2 {
-				contentID = parts[1]
-			}
-		} else if strings.HasPrefix(cacheKey, "movie_") {
-			// Extract IMDB ID from movie cache key
-			parts := strings.Split(cacheKey, "_")
-			if len(parts) >= 2 {
-				contentID = parts[1]
-			}
-		}
-
-			// Get per-entry configuration
-			entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
-			if entryTopN <= 0 {
-				entryTopN = topN
-			}
-
-			// Configure pipeline options for cache optimization
-			// Use lenient filtering during cache optimization to avoid deleting all entries
-			options := CacheOptimizationOptions()
-			options.ContentType = contentType
-			options.ContentID = contentID
-			options.TopN = entryTopN
-			options.MinScore = entryMinScore
-			options.MinSeeders = cs.defaultMinSeedersOrDefault()
-			options.LogFiltering = false // Reduce log noise during optimization
-
-			// Process through unified pipeline
-			pruned, result = cs.filteringPipeline.ProcessCachedStreamRecords(entries, options)
-
-			log.Debugf("Cache optimization: Pipeline processed %d → %d entries for %s (filtered: %d, final: %d)",
-				len(entries), len(pruned), cacheKey, result.FilteredCount, result.FinalCount)
-		} else {
-			// Fallback to old logic if no pipeline available
-			entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
-			if entryTopN <= 0 {
-				entryTopN = topN
-			}
-
-			// Adapt to SortByQualityScore expectations
-			typed := make([]utils.StreamRecordForSorting, 0, len(entries))
-			for i := range entries {
-				// Create lightweight adapter implementing GetTorrent/GetTitleInfo
-				typed = append(typed, &cacheRecordAdapter{&entries[i]})
-			}
-
-			sorted := utils.SortByQualityScore(typed)
-
-			// Convert back to canonical slice while applying entryMinScore and minSeeders gating
-			pruned = make([]appmodel.CachedStreamRecord, 0, entryTopN)
-			for i := 0; i < len(sorted) && len(pruned) < entryTopN; i++ {
-				if ada, ok := sorted[i].(*cacheRecordAdapter); ok {
-					// Apply global minSeeders gating enforced by CacheService
-					if cs.defaultMinSeedersOrDefault() > 0 {
-						if int(ada.r.Torrent.Seeders) < cs.defaultMinSeedersOrDefault() {
-							continue
-						}
-					}
-					// If entryMinScore is set, compute score and skip if below
-					if entryMinScore >= 0 {
-						score := utils.CalculateQualityScore(ada)
-						if score < entryMinScore {
-							continue
-						}
-					}
-					pruned = append(pruned, *ada.r)
-				}
-			}
-		}
-
-		if len(pruned) == 0 {
-			// If pruning removed all torrents for this cacheKey, delete the row to avoid keeping empty entries
-			if err := cs.database.ClearTorrentCache(cacheKey); err != nil {
-				log.Warnf("Cache optimization: failed to delete empty cache row for %s: %v", cacheKey, err)
-			} else {
-				log.Infof("Cache optimization: deleted empty cache row for %s", cacheKey)
-			}
-			continue
-		}
-
-		// Marshal and persist
-		out, err := json.Marshal(pruned)
-		if err != nil {
-			log.Warnf("Cache optimization: failed to marshal pruned list for %s: %v", cacheKey, err)
-			continue
-		}
-
-		// Extract metadata for SetTorrentResults
-		imdbID := "0"
-		title := ""
-		contentType := "movie"
-		if len(pruned) > 0 {
-			// Extract base IMDB ID (remove season:episode suffix if present)
-			baseID := pruned[0].ID
-			if strings.Contains(baseID, ":") {
-				parts := strings.Split(baseID, ":")
-				baseID = parts[0]
-			}
-			imdbID = baseID
-			title = pruned[0].MetaInfo.Name
-			if pruned[0].ContentType == "series" {
-				contentType = "series"
-			}
-		}
-
-		if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
-			log.Warnf("Cache optimization: failed to persist pruned results for %s: %v", cacheKey, err)
-			continue
-		}
-
-		log.Debugf("Cache optimization: pruned %d -> %d for %s", len(entries), len(pruned), cacheKey)
-	}
-
-	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
-
-	// Log summary of ambiguous entry conversions
-	if convertCount > 0 {
-		log.Infof("Cache optimization: Converted %d ambiguous series entries to episode-specific entries", convertCount)
-	} else {
-		log.Debugf("Cache optimization: No ambiguous series entries needed conversion")
-	}
+	// Fallback: Log warning and skip if no optimization service available
+	log.Warnf("CacheService.OptimizeTorrentCache: CacheOptimizationService not available, skipping optimization")
 }
 
 // RepruneCacheKey applies pruning to a single cache entry identified by cacheKey.
@@ -1116,7 +884,16 @@ func (cs *CacheService) CleanupCaches() {
 
 	// Run cache optimization to prune torrent lists to top N per entry
 	// Use configured defaultPruneTopN when available (keeps "up to N" best torrents)
-	cs.OptimizeTorrentCache(cs.defaultPruneTopNOrDefault())
+	topN := cs.defaultPruneTopNOrDefault()
+
+	// Delegate to CacheOptimizationService for better orchestration
+	if cs.cacheOptimizationService != nil {
+		log.Infof("Cache cleanup: Using CacheOptimizationService for pruning with topN=%d", topN)
+		cs.cacheOptimizationService.OptimizeCacheWithTopN(topN)
+		cs.cacheOptimizationService.CleanupUnrelatedTorrents()
+	} else {
+		log.Warnf("Cache cleanup: CacheOptimizationService unavailable, skipping optimization")
+	}
 
 	log.Info("Cache cleanup: Daily maintenance completed (keeping all cache forever, refresh-only strategy)")
 }
