@@ -22,6 +22,8 @@ import (
 	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
+// (local IMDB normalizer removed; use utils.NormalizeIMDBID inline where needed)
+
 // TraktService handles all Trakt-related functionality
 type TraktService struct {
 	traktClient              *trakt.Trakt
@@ -263,7 +265,7 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 		if res.Movie != nil {
 			item.Title = res.Movie.Title
 			item.Year = res.Movie.Year
-			item.IMDBID = normalizeIMDBIDLocal(res.Movie.IDs.IMDB)
+			item.IMDBID = res.Movie.IDs.IMDB
 			item.TraktID = res.Movie.IDs.Trakt
 			item.TMDBID = res.Movie.IDs.TMDB
 			item.Slug = res.Movie.IDs.Slug
@@ -280,7 +282,7 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 			item.Type = "series"
 			item.Title = res.Show.Title
 			item.Year = res.Show.Year
-			item.IMDBID = normalizeIMDBIDLocal(res.Show.IDs.IMDB)
+			item.IMDBID = res.Show.IDs.IMDB
 			item.TraktID = res.Show.IDs.Trakt
 			item.TMDBID = res.Show.IDs.TMDB
 			item.TVDBID = res.Show.IDs.TVDB
@@ -369,13 +371,13 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 			continue
 		}
 
-	// determine cache status
-	cacheKey := ""
-	if item.Type == "series" {
-		cacheKey = fmt.Sprintf("series_%s", item.IMDBID)
-	} else {
-		cacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
-	}
+		// determine cache status
+		cacheKey := ""
+		if item.Type == "series" {
+			cacheKey = fmt.Sprintf("series_%s", item.IMDBID)
+		} else {
+			cacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
+		}
 		if item.IMDBID != "" && ts.database != nil {
 			item.HasCache = ts.database.HasTorrentResults(cacheKey)
 			log.Debugf("Trakt Service: Cache check for %s (key: %s) = %v", item.Title, cacheKey, item.HasCache)
@@ -1745,8 +1747,8 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		season := episodeRecords[0].Season
 		episode := episodeRecords[0].Episode
 
-	// Create episode-specific cache key: series_tt1234567_1_1
-	episodeCacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
+		// Create episode-specific cache key: series_tt1234567_1_1
+		episodeCacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
 
 		// Serialize and store episode torrents
 		torrentData, err := json.Marshal(episodeRecords)

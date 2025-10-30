@@ -10,7 +10,6 @@ import (
 
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/model"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -262,7 +261,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		rec, err := s.torrentService.ParseTorrentTitle(&StreamRecord{
 			ContentType: contentType,
 			ID:          imdbID,
-			MetaInfo:    &model.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
+			MetaInfo:    &appmodel.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
 			Torrent:     t,
 		})
 		if err != nil {
@@ -513,7 +512,7 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		rec, err := s.torrentService.ParseTorrentTitle(&StreamRecord{
 			ContentType: contentType,
 			ID:          imdbID,
-			MetaInfo:    &model.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
+			MetaInfo:    &appmodel.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
 			Torrent:     t,
 		})
 		if err != nil {
