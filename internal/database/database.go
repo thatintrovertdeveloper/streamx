@@ -36,6 +36,7 @@ type Database struct {
 
 // New creates and initializes a new SQLite database
 func New(dbPath string) (*Database, error) {
+	log.Infof("database.New: dbPath=%s", dbPath)
 	if dbPath == "" {
 		dbPath = defaultDBPath
 	}
@@ -413,6 +414,7 @@ func (d *Database) Get(table, key string) ([]byte, error) {
 
 // Cleanup performs database maintenance (refresh-only strategy, no deletion)
 func (d *Database) Cleanup(retentionDays int) error {
+	log.Info("Database.Cleanup called")
 	log.Debugf("Database: Starting maintenance (keeping all cache forever, refresh-only strategy)", retentionDays)
 
 	// Get pre-cleanup counts for reporting
@@ -541,6 +543,7 @@ func (d *Database) Close() error {
 
 // SetTorrentResults stores torrent search results for a movie/show with duplicate detection
 func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string, torrents []byte) error {
+	log.Debugf("Database.SetTorrentResults: cacheKey=%s, contentType=%s", cacheKey, contentType)
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
@@ -604,6 +607,7 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 
 // GetTorrentResults retrieves cached torrent search results
 func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
+	log.Infof("Database.GetTorrentResults: cacheKey=%s", cacheKey)
 	if d.db == nil {
 		return nil, fmt.Errorf("database unavailable")
 	}

@@ -1,6 +1,9 @@
 package pipe
 
-import "time"
+import (
+	"time"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+)
 
 const (
 	defaultConcurrency = 50
@@ -22,6 +25,7 @@ type pipeStage[R any] interface {
 }
 
 func New[R any](source Source[R]) *Pipe[R] {
+	log.Info("Pipe.New called")
 	return &Pipe[R]{
 		source:  source,
 		errCh:   make(chan error, 1),
@@ -60,6 +64,7 @@ func (p *Pipe[R]) Sink(sink Sink[R]) error {
 }
 
 func (p *Pipe[R]) SinkWithTimeout(sink Sink[R], timeout time.Duration) error {
+	log.Infof("Pipe.SinkWithTimeout called: timeout=%v", timeout)
 	outCh := make(chan *R, p.getBufSize(0))
 	go p.startSource(outCh)
 

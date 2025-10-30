@@ -82,13 +82,13 @@ type TraktSearchResponse struct {
 
 // HandleTraktSearch executes a unified search that handles both text search and filtered discovery
 func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
+	query := strings.TrimSpace(c.Query("q"))
+	log.Infof("TraktService.HandleTraktSearch: query=%s, path=%s", query, c.Path())
 	if !ts.IsConfigured() || ts.traktClient == nil {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"error": "Trakt is not configured",
 		})
 	}
-
-	query := strings.TrimSpace(c.Query("q"))
 	years := strings.TrimSpace(c.Query("years"))
 	genres := strings.TrimSpace(c.Query("genres"))
 	languages := strings.TrimSpace(c.Query("languages"))
@@ -1143,6 +1143,7 @@ func (ts *TraktService) HandleTraktDebug(c *fiber.Ctx) error {
 
 // WarmTraktCache starts Trakt cache warming
 func (ts *TraktService) WarmTraktCache() {
+	log.Info("TraktService.WarmTraktCache called")
 	log.Debug("Trakt Service: Starting Trakt cache warming")
 
 	if !ts.IsConfigured() {
@@ -1189,6 +1190,7 @@ func (ts *TraktService) WarmTraktCache() {
 
 // PreCachePopularMovies pre-caches popular movies for better performance
 func (ts *TraktService) PreCachePopularMovies() {
+	log.Info("TraktService.PreCachePopularMovies called")
 	ts.preCachePopularMoviesWithForce(false)
 }
 
@@ -1313,6 +1315,7 @@ func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
 
 // PreCachePopularShows pre-caches popular shows with season-based strategy
 func (ts *TraktService) PreCachePopularShows() {
+	log.Info("TraktService.PreCachePopularShows called")
 	ts.preCachePopularShowsWithForce(false)
 }
 

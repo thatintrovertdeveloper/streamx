@@ -115,6 +115,7 @@ func (s *EpisodeDiscoveryService) SetProwlarrClient(p *prowlarr.Prowlarr) {
 
 // DiscoverEpisodes searches for all available episodes in a series season
 func (s *EpisodeDiscoveryService) DiscoverEpisodes(seriesID string, season int) (*EpisodeDiscoveryResult, error) {
+	log.Infof("EpisodeDiscoveryService.DiscoverEpisodes: seriesID=%s, season=%d", seriesID, season)
 	log.Debugf("EpisodeDiscovery: Starting episode discovery for series %s season %d", seriesID, season)
 	if s.database == nil {
 		return nil, fmt.Errorf("database unavailable")

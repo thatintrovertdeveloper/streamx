@@ -28,6 +28,7 @@ func NewMetadataService(db *database.Database) *MetadataService {
 
 // FetchMetaInfo retrieves metadata for a content item, checking cache first
 func (ms *MetadataService) FetchMetaInfo(contentType, contentID string) (*model.MetaInfo, error) {
+	log.Infof("MetadataService.FetchMetaInfo: contentType=%s, contentID=%s", contentType, contentID)
 	// Ensure we always attempt to use a decoded contentID when accessing CineMeta and cache
 	log.Debugf("MetadataService: Fetching metadata for %s ID: %s", contentType, contentID)
 
@@ -119,6 +120,7 @@ func (ms *MetadataService) cacheCineMeta(contentType, contentID string, metaInfo
 
 // ClearMetadataCache clears all CineMeta entries from the database
 func (ms *MetadataService) ClearMetadataCache() {
+	log.Info("MetadataService.ClearMetadataCache called")
 	ms.database.ClearMetadataByType("cinemeta")
 	log.Debugf("MetadataService: Cleared CineMeta metadata cache")
 }

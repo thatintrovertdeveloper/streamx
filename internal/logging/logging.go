@@ -29,14 +29,12 @@ const (
 
 // SetLevel sets the underlying fiber log level
 func SetLevel(l Level) {
-	// Set both fiber logger level and our local threshold
 	fiblog.SetLevel(l)
 	minLevel = l
 }
 
 // SetLevelFromString sets the underlying fiber log level from a string like "debug"/"info"/"warn".
 func SetLevelFromString(level string) {
-	// Use SetLevel to ensure both fiber and our threshold are updated
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug", "0":
 		SetLevel(LevelDebug)

@@ -39,6 +39,7 @@ type WorkerPool struct {
 
 // NewWorkerPool creates a new worker pool with the specified number of workers
 func NewWorkerPool(workers int, queueSize int) *WorkerPool {
+	log.Infof("utils.NewWorkerPool: workers=%d, queueSize=%d", workers, queueSize)
 	if workers <= 0 {
 		workers = 1
 	}

@@ -893,6 +893,7 @@ func (a *addonFilterAdapter) GetRequestedEpisode() int { return a.r.Episode }
 
 // Cache adapter methods for proper type handling
 func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
+	log.Infof("Addon.getCachedStreamRecords: cacheKey=%s", cacheKey)
 	// Get raw data from cache service
 	data, err := add.database.GetTorrentResults(cacheKey)
 	if err != nil {
@@ -1074,6 +1075,7 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 // dataset and filtering is applied at request-time (or during explicit cache
 // requests where userData is provided).
 func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
+	log.Infof("Addon.cacheStreamRecords: cacheKey=%s, records=%d", cacheKey, len(records))
 	// Don't cache empty or very small result sets to avoid caching failures
 	if len(records) == 0 {
 		log.Infof("Cache: Skipping cache for empty results (key: %s)", cacheKey)
@@ -1617,8 +1619,8 @@ func (add *Addon) HandleWALCheckpoint(c *fiber.Ctx) error {
 	})
 }
 
-// HandleApplyPruneAll triggers the unified prune (uses CacheService.OptimizeTorrentCache)
-// Runs the pruning in background and returns acceptance immediately.
+// HandleApplyPruneAll triggers the unified prune and all cache fixes
+// Runs in background and returns acceptance immediately.
 func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 	if add.cacheService == nil {
 		return c.Status(503).JSON(fiber.Map{"error": "cache service unavailable"})
@@ -1627,13 +1629,44 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 	// Run in background to avoid blocking the HTTP response
 	go func() {
 		defer func() { _ = recover() }()
+		
+		log.Infof("Admin: Starting comprehensive Full DB Prune (background)")
+		
+		// Run all cache fixes first before pruning
+		if add.cacheOptimizationService != nil {
+			log.Infof("Admin: Running cache fixes...")
+			
+			// 1. Fix corrupted IMDB IDs
+			log.Infof("Admin: Fixing corrupted IMDB IDs...")
+			add.cacheOptimizationService.FixCorruptedIMDBIDs()
+			
+			// 2. Fix malformed IMDB IDs
+			log.Infof("Admin: Fixing malformed IMDB IDs...")
+			stats := add.cacheOptimizationService.FixMalformedIMDBIDs()
+			if stats != nil {
+				log.Infof("Admin: Malformed IMDB fix - scanned: %d, fixed: %d, deleted: %d, failed: %d",
+					stats["scanned_entries"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"])
+			}
+			
+			// 3. Cleanup ambiguous series entries
+			log.Infof("Admin: Cleaning up ambiguous series entries...")
+			add.cacheOptimizationService.CleanupAmbiguousSeriesEntries()
+			
+			// 4. Run unified cache optimization
+			log.Infof("Admin: Running unified cache optimization...")
+			add.cacheOptimizationService.ManualOptimizeCache()
+		} else {
+			log.Warnf("Admin: Cache optimization service unavailable, skipping fixes")
+		}
+		
+		// Finally, run the prune to keep top N torrents per entry
 		topN := add.cacheService.GetDefaultPruneTopN()
-		log.Infof("Admin: Starting full prune with topN=%d (background)", topN)
+		log.Infof("Admin: Starting prune with topN=%d (background)", topN)
 		add.cacheService.OptimizeTorrentCache(topN)
-		log.Infof("Admin: Full prune completed (background)")
+		log.Infof("Admin: Full DB Prune completed (background)")
 	}()
 
-	return c.Status(202).JSON(fiber.Map{"status": "accepted", "message": "Full prune started"})
+	return c.Status(202).JSON(fiber.Map{"status": "accepted", "message": "Full DB Prune started (includes all cache fixes)"})
 }
 
 // HandleRepruneCacheKey triggers pruning for a single cache entry identified by cacheKey
@@ -1761,6 +1794,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
 	contentIDRaw := c.Params("id")
 	userDataRaw := c.Params("userData")
+	log.Infof("Addon.HandleGetStreams called: contentType=%s, contentIDRaw=%s, userData=%t", contentType, contentIDRaw, userDataRaw != "")
 
 	// URL decode the contentID (handles series IDs like tt29517360%3A1%3A1)
 	contentID, err := url.QueryUnescape(contentIDRaw)

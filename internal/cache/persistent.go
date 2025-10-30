@@ -58,6 +58,7 @@ func NewPersistentCache(memorySize int, cacheDir string) *PersistentCache {
 }
 
 func (pc *PersistentCache) Set(key []byte, value []byte, ttl int) error {
+	log.Infof("PersistentCache.Set: key=%s, ttl=%d", string(key), ttl)
 	// Always set in memory cache first
 	err := pc.memoryCache.Set(key, value, ttl)
 	if err != nil {
@@ -73,6 +74,7 @@ func (pc *PersistentCache) Set(key []byte, value []byte, ttl int) error {
 }
 
 func (pc *PersistentCache) Get(key []byte) ([]byte, error) {
+	log.Infof("PersistentCache.Get: key=%s", string(key))
 	// Try memory cache first (fastest)
 	data, err := pc.memoryCache.Get(key)
 	if err == nil {
@@ -96,6 +98,7 @@ func (pc *PersistentCache) EntryCount() int64 {
 }
 
 func (pc *PersistentCache) Del(key []byte) {
+	log.Infof("PersistentCache.Del: key=%s", string(key))
 	pc.memoryCache.Del(key)
 
 	if pc.enabled {
@@ -169,6 +172,7 @@ func (pc *PersistentCache) getFilePath(key []byte) string {
 
 // CleanExpiredFiles removes cache files older than 30 days (keeps last 30 days)
 func (pc *PersistentCache) CleanExpiredFiles() error {
+	log.Info("PersistentCache.CleanExpiredFiles called")
 	if !pc.enabled {
 		return nil
 	}
@@ -216,6 +220,7 @@ func (pc *PersistentCache) CleanExpiredFiles() error {
 
 // GetStats returns cache statistics
 func (pc *PersistentCache) GetStats() map[string]interface{} {
+	log.Info("PersistentCache.GetStats called")
 	stats := map[string]interface{}{
 		"memory_entries": pc.memoryCache.EntryCount(),
 		"disk_enabled":   pc.enabled,

@@ -1,8 +1,9 @@
 package handlers
 
 import (
-	"gitlab.com/dx616b/streamx/internal/addon"
 	"github.com/gofiber/fiber/v2"
+	"gitlab.com/dx616b/streamx/internal/addon"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // ManifestHandler handles manifest generation
@@ -33,6 +34,7 @@ func NewManifestHandler(
 
 // HandleGetManifest generates the addon manifest
 func (mh *ManifestHandler) HandleGetManifest(c *fiber.Ctx) error {
+	log.Info("ManifestHandler.HandleGetManifest called")
 	// Check if this is the base route (/manifest.json) or userData route (/:userData/manifest.json)
 	userDataRaw := c.Params("userData")
 	

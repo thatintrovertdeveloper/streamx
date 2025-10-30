@@ -97,6 +97,7 @@ func (c *CineMeta) SetSeriesMetadataMaxAge(age time.Duration) {
 }
 
 func (c *CineMeta) GetMovieById(id string) (*model.MetaInfo, error) {
+	log.Infof("CineMeta.GetMovieById: id=%s", id)
 	resp, err := c.client.R().SetResult(&MovieInfoResponse{}).Get("/meta/movie/" + id + ".json")
 	if err != nil {
 		return nil, err
@@ -115,6 +116,7 @@ func (c *CineMeta) GetMovieById(id string) (*model.MetaInfo, error) {
 }
 
 func (c *CineMeta) GetSeriesById(id string) (*model.MetaInfo, error) {
+	log.Infof("CineMeta.GetSeriesById: id=%s", id)
 	if meta := c.getSeriesMetadataFromCache(id); meta != nil {
 		return meta, nil
 	}

@@ -170,6 +170,7 @@ type TraktEpisode struct {
 }
 
 func New(clientID string) *Trakt {
+	log.Infof("trakt.New called: clientID=%s", clientID)
 	client := resty.New().
 		SetBaseURL(traktBaseURL).
 		SetHeader("Content-Type", "application/json").
@@ -219,11 +220,6 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 			SetResult(&rawResponse).
 			Get("/movies/trending")
 
-		// Debug: Log the raw response for troubleshooting
-		if resp != nil {
-			log.Debugf("Trakt: Raw response body for trending movies (page %d): %s", page, string(resp.Body()))
-		}
-
 		if err != nil {
 			log.Errorf("Trakt: Network error fetching trending movies (page %d): %v", page, err)
 			break
@@ -238,8 +234,6 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 			break
 		}
 
-		// Debug: Log the raw response structure
-		log.Debugf("Trakt: Raw response type for trending movies: %T", rawResponse)
 
 		// Try to convert to movies array
 		var movies []*TraktMovie
@@ -397,12 +391,10 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 		}
 
 		if len(movies) == 0 {
-			log.Debugf("Trakt: No more trending movies available (page %d)", page)
 			break
 		}
 
 		allMovies = append(allMovies, movies...)
-		log.Debugf("Trakt: Fetched %d trending movies from page %d (total: %d)", len(movies), page, len(allMovies))
 		page++
 
 		// Rate limiting: small delay between requests
@@ -456,7 +448,6 @@ func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 		}
 
 		if len(response) == 0 {
-			log.Debugf("Trakt: No more trending shows available (page %d)", page)
 			break
 		}
 
@@ -468,7 +459,6 @@ func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 		}
 
 		allShows = append(allShows, shows...)
-		log.Debugf("Trakt: Fetched %d trending shows from page %d (total: %d)", len(shows), page, len(allShows))
 		page++
 
 		// Rate limiting: small delay between requests
@@ -515,11 +505,6 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 			break
 		}
 
-		// Debug: Log the raw response structure
-		log.Debugf("Trakt: Raw response type for popular movies: %T", rawResponse)
-		if resp != nil {
-			log.Debugf("Trakt: Raw response body for popular movies (page %d): %s", page, string(resp.Body()))
-		}
 
 		// Try to convert to movies array
 		var movies []*TraktMovie
@@ -677,12 +662,10 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 		}
 
 		if len(movies) == 0 {
-			log.Debugf("Trakt: No more movies available (page %d)", page)
 			break
 		}
 
 		allMovies = append(allMovies, movies...)
-		log.Debugf("Trakt: Fetched %d movies from page %d (total: %d)", len(movies), page, len(allMovies))
 		page++
 
 		// Rate limiting: small delay between requests
@@ -729,12 +712,10 @@ func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 		}
 
 		if len(shows) == 0 {
-			log.Debugf("Trakt: No more shows available (page %d)", page)
 			break
 		}
 
 		allShows = append(allShows, shows...)
-		log.Debugf("Trakt: Fetched %d shows from page %d (total: %d)", len(shows), page, len(allShows))
 		page++
 
 		// Rate limiting: small delay between requests

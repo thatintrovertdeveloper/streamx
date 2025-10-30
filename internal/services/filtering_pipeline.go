@@ -89,6 +89,7 @@ func (fp *FilteringPipeline) ProcessTorrents(
 	records []FilterRecord,
 	options FilteringOptions,
 ) FilteringResult {
+	log.Debugf("FilteringPipeline.ProcessTorrents: processing %d torrents", len(records))
 	result := FilteringResult{
 		OriginalCount:  len(records),
 		FilteringStats: FilteringStats{},
@@ -173,6 +174,7 @@ func (fp *FilteringPipeline) ProcessCachedStreamRecords(
 	records []appmodel.CachedStreamRecord,
 	options FilteringOptions,
 ) ([]appmodel.CachedStreamRecord, FilteringResult) {
+	log.Debugf("FilteringPipeline.ProcessCachedStreamRecords: processing %d records", len(records))
 	// Convert to FilterRecord interface
 	filterRecords := make([]FilterRecord, 0, len(records))
 	for i := range records {

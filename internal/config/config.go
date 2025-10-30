@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"gopkg.in/yaml.v3"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 // Config represents generic nested configuration loaded from YAML
@@ -36,6 +37,7 @@ func GetConfigFilePath() string {
 // LoadConfig loads YAML config from the given path. If the file is missing,
 // it returns an empty Config (not nil) to simplify callers.
 func LoadConfig(path string) (Config, error) {
+	log.Infof("config.LoadConfig: path=%s", path)
 	if path == "" {
 		return nil, errors.New("config path empty")
 	}
@@ -60,6 +62,7 @@ func LoadConfig(path string) (Config, error) {
 
 // SaveConfig writes YAML config to path atomically.
 func SaveConfig(path string, cfg Config) error {
+	log.Infof("config.SaveConfig: path=%s", path)
 	if path == "" {
 		return errors.New("config path empty")
 	}

@@ -112,6 +112,7 @@ func (ts *TMDBService) StartNightlyPreCaching() {
 
 // PreCacheTMDBMovies pre-caches movies from TMDB
 func (ts *TMDBService) PreCacheTMDBMovies() {
+	log.Info("TMDBService.PreCacheTMDBMovies called")
 	ts.preCacheTMDBMoviesWithForce(false)
 }
 
@@ -209,6 +210,7 @@ func (ts *TMDBService) preCacheTMDBMoviesWithForce(forceRefresh bool) {
 
 // PreCacheTMDBShows pre-caches TV shows from TMDB
 func (ts *TMDBService) PreCacheTMDBShows() {
+	log.Info("TMDBService.PreCacheTMDBShows called")
 	ts.preCacheTMDBShowsWithForce(false)
 }
 

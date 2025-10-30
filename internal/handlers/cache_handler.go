@@ -39,6 +39,7 @@ func NewCacheHandler(
 
 // HandleCacheStats returns cache statistics
 func (ch *CacheHandler) HandleCacheStats(c *fiber.Ctx) error {
+	log.Info("CacheHandler.HandleCacheStats called")
 	stats := ch.getCacheStats()
 	return c.JSON(fiber.Map{
 		"cache_stats": stats,
@@ -49,6 +50,7 @@ func (ch *CacheHandler) HandleCacheStats(c *fiber.Ctx) error {
 // HandleCacheRefresh clears specified cache types
 func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 	cacheType := c.Query("type", "all")
+	log.Infof("CacheHandler.HandleCacheRefresh: type=%s", cacheType)
 
 	refreshed := []string{}
 
@@ -88,6 +90,7 @@ func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 
 // HandleManualCleanup triggers manual cache cleanup
 func (ch *CacheHandler) HandleManualCleanup(c *fiber.Ctx) error {
+	log.Info("CacheHandler.HandleManualCleanup called")
 	// This would trigger the cleanup service
 	// For now, return success message
 	log.Info("Manual cache cleanup triggered via API request")
@@ -108,6 +111,7 @@ func (ch *CacheHandler) HandleManualCleanup(c *fiber.Ctx) error {
 
 // HandleWALCheckpoint triggers a forced WAL checkpoint
 func (ch *CacheHandler) HandleWALCheckpoint(c *fiber.Ctx) error {
+	log.Info("CacheHandler.HandleWALCheckpoint called")
 	log.Info("Forced WAL checkpoint triggered via API request")
 
 	err := utils.ForceWALCheckpoint()

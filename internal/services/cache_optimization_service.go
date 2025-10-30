@@ -98,34 +98,8 @@ func (cos *CacheOptimizationService) OptimizeCache() {
 	totalTorrentsAfter := 0
 
 	for _, entry := range entries {
-		// Migrate cache keys to canonical IMDB format when possible (e.g. numeric -> ttNNNNNNN)
-		// This helps avoid misses when code expects tt-prefixed keys.
-		normalized := normalizeIMDBIDLocal(entry.IMDBID)
-		if normalized != "" && normalized != entry.IMDBID {
-			// Try to create a new canonical cache key if it doesn't already exist
-			if !strings.Contains(entry.CacheKey, normalized) {
-				newKey := strings.Replace(entry.CacheKey, entry.IMDBID, normalized, 1)
-				// Also handle numeric-only replacement
-				idNo := strings.TrimPrefix(entry.IMDBID, "tt")
-				newKey = strings.Replace(newKey, idNo, normalized, 1)
-
-				if _, err := cos.database.GetTorrentResults(newKey); err != nil {
-					// Not existing: migrate
-					if errSet := cos.database.SetTorrentResults(newKey, normalized, entry.Title, entry.ContentType, entry.Torrents); errSet == nil {
-						log.Infof("Cache Optimization: Migrated cache key %s -> %s", entry.CacheKey, newKey)
-						// Remove old key
-						if errClr := cos.database.ClearTorrentCache(entry.CacheKey); errClr != nil {
-							log.Warnf("Cache Optimization: failed to clear old cache key %s: %v", entry.CacheKey, errClr)
-						}
-						// Continue with the migrated entry (use newKey as entry.CacheKey)
-						entry.CacheKey = newKey
-						entry.IMDBID = normalized
-					} else {
-						log.Warnf("Cache Optimization: failed to write migrated cache key %s: %v", newKey, errSet)
-					}
-				}
-			}
-		}
+		// Skip migration logic - we don't modify IMDB IDs as they come from external services
+		// Only optimize entries without migrating cache keys
 
 		beforeCount, afterCount, err := cos.optimizeEntry(entry)
 		if err != nil {
@@ -287,29 +261,6 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 	afterCount := len(pruned)
 	log.Debugf("Cache Optimization: Optimized %s - kept top %d torrents (reduced from %d)", entry.Title, afterCount, beforeCount)
 	return beforeCount, afterCount, nil
-}
-
-// normalizeIMDBIDLocal ensures an imdb id has 'tt' prefix and proper padding
-func normalizeIMDBIDLocal(id string) string {
-	if id == "" {
-		return ""
-	}
-	id = strings.TrimSpace(id)
-	if id == "0" || id == "tt0" {
-		return ""
-	}
-	if strings.HasPrefix(id, "tt") {
-		idPart := strings.TrimPrefix(id, "tt")
-		if len(idPart) < 7 {
-			idPart = strings.Repeat("0", 7-len(idPart)) + idPart
-		}
-		return "tt" + idPart
-	}
-	// numeric only
-	if len(id) < 7 {
-		id = strings.Repeat("0", 7-len(id)) + id
-	}
-	return "tt" + id
 }
 
 // ManualOptimizeCache triggers manual cache optimization

@@ -624,6 +624,7 @@ func logConfigurationStatus(yamlCfg map[string]interface{}) {
 // Configuration is now loaded directly from YAML file at startup
 
 func initializeAddon() *addon.Addon {
+	log.Info("initializeAddon called")
 	opts := []addon.Option{
 		addon.WithID("com.streamx.addon"),
 		addon.WithName("StreamX"),
@@ -634,6 +635,7 @@ func initializeAddon() *addon.Addon {
 }
 
 func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, origin string) {
+	log.Infof("applyYAMLConfiguration called: origin=%s", origin)
 	if yamlCfg == nil {
 		log.Debugf("YAML config is nil, skipping application (source=%s)", origin)
 		return
@@ -815,6 +817,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 }
 
 func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) *fiber.App {
+	log.Info("setupHTTPServer called")
 	app := fiber.New(fiber.Config{
 		AppName:      "StreamX",
 		ReadTimeout:  30 * time.Second,
@@ -883,6 +886,7 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 }
 
 func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) *fiber.App {
+	log.Info("setupHTTPSServer called")
 	// Get HOST_IP from YAML config or environment
 	hostIP := ""
 	if yamlCfg != nil {
@@ -1144,6 +1148,7 @@ func httpGet(url string) (io.ReadCloser, error) {
 }
 
 func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) {
+	log.Info("setupRoutes called")
 	// Basic routes
 	app.Get("/manifest.json", add.HandleGetManifest)
 	app.Get("/:userData/manifest.json", add.HandleGetManifest)

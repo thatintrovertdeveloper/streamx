@@ -102,6 +102,7 @@ func (s *EpisodeCoverageService) AnalyzeCoverageWithDiscovery(seriesID string, s
 // AnalyzeCoverageFresh performs a fresh discovery then runs coverage analysis.
 // AnalyzeCoverage performs a fresh discovery then runs coverage analysis.
 func (s *EpisodeCoverageService) AnalyzeCoverage(seriesID string, season int) (*CoverageReport, error) {
+	log.Infof("EpisodeCoverageService.AnalyzeCoverage: seriesID=%s, season=%d", seriesID, season)
 	log.Debugf("CoverageService: Performing fresh discovery for AnalyzeCoverage %s S%d", seriesID, season)
 	if s.episodeDiscovery == nil {
 		return nil, fmt.Errorf("episode discovery service not configured")

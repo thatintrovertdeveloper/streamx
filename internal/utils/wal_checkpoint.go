@@ -283,6 +283,7 @@ func CheckpointWAL() error {
 }
 
 func ForceWALCheckpoint() error {
+	log.Info("utils.ForceWALCheckpoint called")
 	if globalWALManager == nil {
 		return fmt.Errorf("WAL manager not initialized")
 	}

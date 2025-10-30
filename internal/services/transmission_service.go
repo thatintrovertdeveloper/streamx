@@ -138,6 +138,7 @@ func getEnvOrDefault(key, defaultValue string) string {
 
 // SendTorrentWithTags sends a magnet URL to Transmission for downloading if it matches download tags
 func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, indexerTags []string) error {
+	log.Infof("TransmissionService.SendTorrentWithTags: name=%s, indexerTags=%v", name, indexerTags)
 	// Check if torrent should be downloaded based on tags
 	log.Debugf("TransmissionService: Checking download eligibility for %s with indexer tags: %v", name, indexerTags)
 
@@ -154,6 +155,7 @@ func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, index
 
 // SendTorrent sends a magnet URL to Transmission for downloading
 func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
+	log.Infof("TransmissionService.SendTorrent: name=%s", name)
 	if !ts.isEnabled() {
 		log.Debugf("Transmission disabled: ENABLE_DOWNLOADS not set to true")
 		return fmt.Errorf("transmission disabled")
@@ -518,6 +520,7 @@ func (ts *TransmissionService) StartSettingsSync() {
 
 // GetTorrents retrieves all torrents from Transmission
 func (ts *TransmissionService) GetTorrents() ([]TransmissionTorrent, error) {
+	log.Info("TransmissionService.GetTorrents called")
 	if !ts.isEnabled() {
 		return nil, fmt.Errorf("transmission disabled")
 	}

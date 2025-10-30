@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
 var (
@@ -66,6 +67,7 @@ type MetaInfo struct {
 }
 
 func Parse(title string) *MetaInfo {
+	log.Debugf("titleparser.Parse: title=%s", title)
 	m := &MetaInfo{}
 	index := len(title)
 

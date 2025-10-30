@@ -68,6 +68,7 @@ type TMDBTVResponse struct {
 
 // NewTMDB creates a new TMDB client
 func NewTMDB(apiKey string) *TMDB {
+	log.Infof("tmdb.NewTMDB called: apiKey=%s", apiKey)
 	if apiKey == "" {
 		return nil
 	}

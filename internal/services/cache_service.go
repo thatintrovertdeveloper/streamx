@@ -102,6 +102,7 @@ type CacheStats struct {
 
 // NewCacheService creates a new cache service
 func NewCacheService(primaryCache *cache.PersistentCache, database *database.Database) *CacheService {
+	log.Info("services.NewCacheService called")
 	return &CacheService{
 		primaryCache:      primaryCache,
 		database:          database,
@@ -385,6 +386,7 @@ func (cs *CacheService) GetUserSpecificCacheKey(contentType, contentID string, u
 
 // CacheUnfilteredResults stores unfiltered results in cache
 func (cs *CacheService) CacheUnfilteredResults(key string, records []interface{}) {
+	log.Infof("CacheService.CacheUnfilteredResults: key=%s, records=%d", key, len(records))
 	if len(records) == 0 {
 		return
 	}
@@ -424,6 +426,7 @@ func (cs *CacheService) CacheUnfilteredResults(key string, records []interface{}
 
 // GetCachedUnfilteredResults retrieves cached unfiltered results
 func (cs *CacheService) GetCachedUnfilteredResults(key string) []interface{} {
+	log.Infof("CacheService.GetCachedUnfilteredResults: key=%s", key)
 	if cs.database == nil {
 		cs.RecordTorrentCacheMiss()
 		return nil
@@ -486,6 +489,7 @@ func (cs *CacheService) GetCachedIndexers() []*prowlarr.Indexer {
 
 // CacheIndexers stores Prowlarr indexers in cache
 func (cs *CacheService) CacheIndexers(indexers []*prowlarr.Indexer) {
+	log.Infof("CacheService.CacheIndexers: count=%d", len(indexers))
 	if len(indexers) == 0 {
 		return
 	}
@@ -546,6 +550,7 @@ func (cs *CacheService) GetCachedTags() []*prowlarr.Tag {
 
 // CacheTags stores Prowlarr tags in cache
 func (cs *CacheService) CacheTags(tags []*prowlarr.Tag) {
+	log.Infof("CacheService.CacheTags: count=%d", len(tags))
 	if len(tags) == 0 {
 		return
 	}
@@ -575,6 +580,7 @@ func (cs *CacheService) CacheTags(tags []*prowlarr.Tag) {
 
 // ClearIndexerCache clears the indexer cache
 func (cs *CacheService) ClearIndexerCache() {
+	log.Info("CacheService.ClearIndexerCache called")
 	cacheKey := "prowlarr_indexers"
 	cs.database.DeleteMetadata(cacheKey)
 	log.Debugf("Cleared indexers cache")
@@ -582,6 +588,7 @@ func (cs *CacheService) ClearIndexerCache() {
 
 // ClearTagsCache clears the tags cache
 func (cs *CacheService) ClearTagsCache() {
+	log.Info("CacheService.ClearTagsCache called")
 	cacheKey := "prowlarr_tags"
 	cs.database.DeleteMetadata(cacheKey)
 	log.Debugf("Cleared tags cache")
@@ -591,6 +598,7 @@ func (cs *CacheService) ClearTagsCache() {
 
 // WarmCache starts the cache warming process with smart pre-caching for new installations
 func (cs *CacheService) WarmCache(prowlarrClient *prowlarr.Prowlarr) {
+	log.Info("CacheService.WarmCache called")
 	if prowlarrClient == nil {
 		log.Debug("Cache warming: Prowlarr client not available, skipping cache warming")
 		return
@@ -695,6 +703,7 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 // torrents per cache entry based on quality score. This helps limit DB size
 // while retaining best streams.
 func (cs *CacheService) OptimizeTorrentCache(topN int) {
+	log.Infof("CacheService.OptimizeTorrentCache: topN=%d", topN)
 	if cs.database == nil {
 		log.Warn("Cache optimization: database unavailable, skipping optimization")
 		return
@@ -948,6 +957,7 @@ func (cs *CacheService) OptimizeTorrentCache(topN int) {
 // RepruneCacheKey applies pruning to a single cache entry identified by cacheKey.
 // It returns prunedCount, originalCount, error
 func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
+	log.Infof("CacheService.RepruneCacheKey: cacheKey=%s", cacheKey)
 	if cs.database == nil {
 		return 0, 0, fmt.Errorf("database unavailable")
 	}
@@ -1080,6 +1090,7 @@ func (cs *CacheService) StartCacheCleanup() {
 
 // CleanupCaches performs cache cleanup operations
 func (cs *CacheService) CleanupCaches() {
+	log.Info("CacheService.CleanupCaches called")
 	log.Info("Cache cleanup: Starting daily maintenance (keeping all cache forever)")
 
 	// Clean expired files from persistent file cache (only 30+ day old files)

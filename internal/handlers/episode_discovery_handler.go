@@ -31,6 +31,7 @@ func NewEpisodeDiscoveryHandler(
 func (h *EpisodeDiscoveryHandler) HandleDiscoverEpisodes(c *fiber.Ctx) error {
 	seriesID := c.Params("seriesId")
 	seasonStr := c.Params("season")
+	log.Infof("EpisodeDiscoveryHandler.HandleDiscoverEpisodes: seriesID=%s, season=%s", seriesID, seasonStr)
 
 	if seriesID == "" {
 		return c.Status(400).JSON(fiber.Map{
@@ -72,6 +73,7 @@ func (h *EpisodeDiscoveryHandler) HandleDiscoverEpisodes(c *fiber.Ctx) error {
 func (h *EpisodeDiscoveryHandler) HandleGetEpisodeCoverage(c *fiber.Ctx) error {
 	seriesID := c.Params("seriesId")
 	seasonStr := c.Params("season")
+	log.Infof("EpisodeDiscoveryHandler.HandleGetEpisodeCoverage: seriesID=%s, season=%s", seriesID, seasonStr)
 
 	if seriesID == "" {
 		return c.Status(400).JSON(fiber.Map{

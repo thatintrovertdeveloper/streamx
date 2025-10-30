@@ -36,6 +36,7 @@ type Prowlarr struct {
 }
 
 func New(apiURL string, apiKey string) *Prowlarr {
+	log.Infof("Prowlarr.New called: apiURL=%s, apiKey=%s", apiURL, maskAPIKey(apiKey))
 	if apiURL == "" || apiKey == "" {
 		log.Errorf("Prowlarr: New() called with empty parameters - apiURL: '%s', apiKey: '%s'", apiURL, maskAPIKey(apiKey))
 		return nil
@@ -63,6 +64,7 @@ func New(apiURL string, apiKey string) *Prowlarr {
 }
 
 func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
+	log.Info("Prowlarr.GetAllIndexers called")
 	if j == nil {
 		return nil, errors.New("Prowlarr client is nil")
 	}
@@ -83,22 +85,18 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 		return nil, fmt.Errorf("network error: %v", err)
 	}
 
-	log.Debugf("Prowlarr indexers response: status=%d, body_length=%d", resp.StatusCode(), len(resp.Body()))
-
 	if resp.IsError() {
 		log.Errorf("HTTP error %d getting indexers from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
 	log.Infof("Successfully loaded %d indexers from Prowlarr", len(result))
-	for i, indexer := range result {
-		log.Debugf("Indexer %d: ID=%d, Name=%s, Enable=%t", i, indexer.ID, indexer.Name, indexer.Enable)
-	}
 
 	return result, nil
 }
 
 func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
+	log.Info("Prowlarr.GetAllTags called")
 	log.Infof("Getting all tags from Prowlarr: %s", j.apiURL)
 
 	result := []*Tag{}
@@ -112,17 +110,12 @@ func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
 		return nil, fmt.Errorf("network error: %v", err)
 	}
 
-	log.Debugf("Prowlarr tags response: status=%d, body_length=%d", resp.StatusCode(), len(resp.Body()))
-
 	if resp.IsError() {
 		log.Errorf("HTTP error %d getting tags from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
 	log.Infof("Successfully loaded %d tags from Prowlarr", len(result))
-	for i, tag := range result {
-		log.Debugf("Tag %d: ID=%d, Label=%s", i, tag.ID, tag.Label)
-	}
 
 	return result, nil
 }
@@ -375,6 +368,7 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 }
 
 func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
+	log.Infof("Prowlarr.FetchInfoHash: title=%s", torrent.Title)
 	if torrent.InfoHash != "" {
 		return torrent, nil
 	}
