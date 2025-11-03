@@ -99,6 +99,10 @@ func (fp *FilteringPipeline) ProcessTorrents(
 		return result
 	}
 
+	// Store original records for fallback (before any filtering)
+	originalRecords := make([]FilterRecord, len(records))
+	copy(originalRecords, records)
+
 	// Step 1: Apply user-defined filtering if requested
 	if options.ApplyUserFiltering && fp.userData != nil {
 		excludeFilter := fp.filteringService.CreateExcludeFilter(fp.userData)
@@ -128,15 +132,11 @@ func (fp *FilteringPipeline) ProcessTorrents(
 	// Step 2: Apply fallback logic if no records pass filtering
 	if len(records) == 0 && options.ApplyFallback {
 		if options.LogFiltering {
-			log.Debugf("FilteringPipeline: No records passed filtering, applying fallback")
+			log.Debugf("FilteringPipeline: No records passed filtering, applying fallback to %d original records", len(originalRecords))
 		}
 
-		// Get all original records for fallback
-		allRecords := make([]FilterRecord, 0, result.OriginalCount)
-		// Note: We need to reconstruct the original records here
-		// This is a limitation of the current design - we should pass original records separately
-
-		records = fp.filteringService.FallbackTop(allRecords, options.ContentType, options.ContentID, fp.getTopN(options))
+		// Use stored original records for fallback
+		records = fp.filteringService.FallbackTop(originalRecords, options.ContentType, options.ContentID, fp.getTopN(options))
 		result.AppliedFallback = true
 
 		if options.LogFiltering {
@@ -214,15 +214,23 @@ func (fp *FilteringPipeline) getTopN(options FilteringOptions) int {
 }
 
 // getMinScore returns the minimum score threshold to use
+// Returns -1 if score filtering is disabled (0 or negative value)
 func (fp *FilteringPipeline) getMinScore(options FilteringOptions) float64 {
 	if options.MinScore > 0 {
 		return options.MinScore
 	}
+	if options.MinScore == 0 {
+		return -1 // 0 means disabled
+	}
 
 	if fp.userData != nil {
 		if v := fp.userData.GetMinScore(); v != "" {
-			if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
-				return f
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				if f > 0 {
+					return f
+				}
+				// 0 or negative means disabled
+				return -1
 			}
 		}
 	}

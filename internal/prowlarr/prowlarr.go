@@ -148,8 +148,19 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 
 	log.Infof("Prowlarr: Processing %d torrents from %s", len(result), indexer.Name)
 
-	for _, torrent := range result {
+	for i, torrent := range result {
+		infoHashBefore := torrent.InfoHash != ""
 		normaliseTorrent(torrent, j.apiURL)
+		// Log InfoHash status - only log if it changed or if we need FetchInfoHash
+		if torrent.InfoHash != "" {
+			if !infoHashBefore {
+				log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash extracted during normalization: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			} else {
+				log.Debugf("Prowlarr: Torrent %d/%d '%s' - InfoHash from search response: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			}
+		} else {
+			log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash NOT available (will need FetchInfoHash)", i+1, len(result), torrent.Title)
+		}
 	}
 
 	log.Infof("Prowlarr: Movie search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
@@ -185,8 +196,19 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 
 	log.Infof("Prowlarr: Processing %d season torrents from %s", len(result), indexer.Name)
 
-	for _, torrent := range result {
+	for i, torrent := range result {
+		infoHashBefore := torrent.InfoHash != ""
 		normaliseTorrent(torrent, j.apiURL)
+		// Log InfoHash status - only log if it changed or if we need FetchInfoHash
+		if torrent.InfoHash != "" {
+			if !infoHashBefore {
+				log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash extracted during normalization: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			} else {
+				log.Debugf("Prowlarr: Torrent %d/%d '%s' - InfoHash from search response: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			}
+		} else {
+			log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash NOT available (will need FetchInfoHash)", i+1, len(result), torrent.Title)
+		}
 	}
 
 	log.Infof("Prowlarr: Season search completed for '%s' on %s - returning %d torrents", searchQuery, indexer.Name, len(result))
@@ -221,8 +243,19 @@ func (j *Prowlarr) SearchMoviesTorrents(indexer *Indexer, name string) ([]*Torre
 
 	log.Infof("Prowlarr: Processing %d movie torrents from %s", len(result), indexer.Name)
 
-	for _, torrent := range result {
+	for i, torrent := range result {
+		infoHashBefore := torrent.InfoHash != ""
 		normaliseTorrent(torrent, j.apiURL)
+		// Log InfoHash status - only log if it changed or if we need FetchInfoHash
+		if torrent.InfoHash != "" {
+			if !infoHashBefore {
+				log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash extracted during normalization: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			} else {
+				log.Debugf("Prowlarr: Torrent %d/%d '%s' - InfoHash from search response: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			}
+		} else {
+			log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash NOT available (will need FetchInfoHash)", i+1, len(result), torrent.Title)
+		}
 	}
 
 	log.Infof("Prowlarr: Movie search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
@@ -257,8 +290,19 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 
 	log.Infof("Prowlarr: Processing %d series torrents from %s", len(result), indexer.Name)
 
-	for _, torrent := range result {
+	for i, torrent := range result {
+		infoHashBefore := torrent.InfoHash != ""
 		normaliseTorrent(torrent, j.apiURL)
+		// Log InfoHash status - only log if it changed or if we need FetchInfoHash
+		if torrent.InfoHash != "" {
+			if !infoHashBefore {
+				log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash extracted during normalization: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			} else {
+				log.Debugf("Prowlarr: Torrent %d/%d '%s' - InfoHash from search response: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			}
+		} else {
+			log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash NOT available (will need FetchInfoHash)", i+1, len(result), torrent.Title)
+		}
 	}
 
 	log.Infof("Prowlarr: Series search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
@@ -304,8 +348,19 @@ func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, erro
 
 	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
 
-	for _, torrent := range result {
+	for i, torrent := range result {
+		infoHashBefore := torrent.InfoHash != ""
 		normaliseTorrent(torrent, j.apiURL)
+		// Log InfoHash status - only log if it changed or if we need FetchInfoHash
+		if torrent.InfoHash != "" {
+			if !infoHashBefore {
+				log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash extracted during normalization: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			} else {
+				log.Debugf("Prowlarr: Torrent %d/%d '%s' - InfoHash from search response: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			}
+		} else {
+			log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash NOT available (will need FetchInfoHash)", i+1, len(result), torrent.Title)
+		}
 	}
 
 	log.Infof("Prowlarr: Movie search completed for '%s' - returning %d torrents", name, len(result))
@@ -351,8 +406,19 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 
 	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
 
-	for _, torrent := range result {
+	for i, torrent := range result {
+		infoHashBefore := torrent.InfoHash != ""
 		normaliseTorrent(torrent, j.apiURL)
+		// Log InfoHash status - only log if it changed or if we need FetchInfoHash
+		if torrent.InfoHash != "" {
+			if !infoHashBefore {
+				log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash extracted during normalization: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			} else {
+				log.Debugf("Prowlarr: Torrent %d/%d '%s' - InfoHash from search response: %s", i+1, len(result), torrent.Title, torrent.InfoHash)
+			}
+		} else {
+			log.Infof("Prowlarr: Torrent %d/%d '%s' - InfoHash NOT available (will need FetchInfoHash)", i+1, len(result), torrent.Title)
+		}
 	}
 
 	log.Infof("Prowlarr: Series search completed for '%s' - returning %d torrents", name, len(result))
@@ -360,10 +426,12 @@ func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, erro
 }
 
 func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
-	log.Infof("Prowlarr.FetchInfoHash: title=%s", torrent.Title)
+	log.Debugf("Prowlarr.FetchInfoHash: title=%s, guid=%s", torrent.Title, torrent.Guid)
 	if torrent.InfoHash != "" {
+		log.Debugf("Prowlarr.FetchInfoHash: InfoHash already present: %s (skipping fetch)", torrent.InfoHash)
 		return torrent, nil
 	}
+	log.Debugf("Prowlarr.FetchInfoHash: InfoHash missing, will fetch from magnetUri=%s or link=%s", torrent.MagnetUri, torrent.Link)
 
 	if torrent.MagnetUri == "" {
 		resp, err := j.client.R().Get(torrent.Link)
@@ -386,6 +454,7 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 			}
 			torrent.MagnetUri = magnet.String()
 			torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
+			log.Debugf("Prowlarr.FetchInfoHash: Extracted InfoHash from torrent file for '%s': %s", torrent.Title, torrent.InfoHash)
 		} else {
 			torrent.MagnetUri = resp.Header().Get("location")
 		}
@@ -398,9 +467,11 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 
 	magnet, err := ParseMagnetUri(torrent.MagnetUri)
 	if err != nil {
+		log.Errorf("Prowlarr.FetchInfoHash: Failed to parse magnet URI for '%s': %v", torrent.Title, err)
 		return torrent, err
 	}
 	torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
+	log.Debugf("Prowlarr.FetchInfoHash: Successfully fetched InfoHash for '%s': %s", torrent.Title, torrent.InfoHash)
 
 	return torrent, nil
 }
@@ -415,16 +486,27 @@ func normaliseTorrent(tor *Torrent, prowlarURL string) {
 	tor.Link = strings.Replace(tor.Link, "http://prowlarr:9696", prowlarURL, 1)
 	tor.InfoHash = strings.ToLower(tor.InfoHash)
 	tor.GID = generateGID(tor.Guid)
+	
+	// Handle ThePirateBay case where magnet link is in Guid
+	if strings.HasPrefix(tor.Guid, "magnet") {
+		tor.MagnetUri = tor.Guid
+	}
+	
+	// Extract InfoHash from MagnetUri if missing but MagnetUri exists
+	if tor.InfoHash == "" && tor.MagnetUri != "" && strings.HasPrefix(tor.MagnetUri, "magnet") {
+		magnet, err := ParseMagnetUri(tor.MagnetUri)
+		if err == nil {
+			tor.InfoHash = strings.ToLower(magnet.InfoHashStr())
+			log.Debugf("Prowlarr: Extracted InfoHash from MagnetUri for '%s': %s", tor.Title, tor.InfoHash)
+		}
+	}
+	
+	// Validate and fix MagnetUri format
 	if !strings.HasPrefix(tor.MagnetUri, "magnet") {
 		if tor.Link == "" {
 			tor.Link = tor.MagnetUri
-		}
-
-		if strings.HasPrefix(tor.Guid, "magnet") {
-			// ThePirateBay has magnet link in Guid
-			tor.MagnetUri = tor.Guid
 		} else if tor.MagnetUri != "" {
-			log.Errorf("Invalid magnet URI %v", tor.MagnetUri)
+			log.Debugf("Prowlarr: Invalid magnet URI format for '%s', clearing: %v", tor.Title, tor.MagnetUri)
 			tor.MagnetUri = ""
 		}
 	}

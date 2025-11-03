@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,22 +13,8 @@ import (
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
-	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/utils"
 )
-
-// cacheRequestStreamRecordAdapter adapts StreamRecord to implement StreamRecordForSorting interface
-type cacheRequestStreamRecordAdapter struct {
-	*StreamRecord
-}
-
-func (sra *cacheRequestStreamRecordAdapter) GetTorrent() *prowlarr.Torrent {
-	return sra.Torrent
-}
-
-func (sra *cacheRequestStreamRecordAdapter) GetTitleInfo() *titleparser.MetaInfo {
-	return sra.TitleInfo
-}
 
 // CacheRequestService handles requests to cache new content
 type CacheRequestService struct {
@@ -36,6 +23,8 @@ type CacheRequestService struct {
 	cacheService   *CacheService
 	torrentService *TorrentService
 	userData       UserDataInterface
+	moviePipeline  *MovieFilteringPipeline
+	seriesPipeline *SeriesFilteringPipeline
 }
 
 // SetUserData sets the global user data (defaults) for caching filters
@@ -44,6 +33,17 @@ func (s *CacheRequestService) SetUserData(ud UserDataInterface) {
 		return
 	}
 	s.userData = ud
+	// Create separate pipelines for movies and series
+	var pipelineUserData PipelineUserDataInterface
+	if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
+		pipelineUserData = adapter
+	} else {
+		// Create a wrapper adapter
+		pipelineUserData = &UserDataToPipelineAdapter{ud}
+	}
+	// Create movie and series pipelines
+	s.moviePipeline = NewMovieFilteringPipeline(pipelineUserData)
+	s.seriesPipeline = NewSeriesFilteringPipeline(pipelineUserData)
 }
 
 // NewCacheRequestService creates a new cache request service
@@ -73,58 +73,189 @@ func (s *CacheRequestService) SendMagnetToDownloader(magnetURL, name string) err
 	return nil
 }
 
-// applyMinSeedersFilter filters out torrents below the configured minimum seeders threshold
-func (s *CacheRequestService) applyMinSeedersFilter(filtered []*StreamRecord, cacheKey string) []*StreamRecord {
-	effectiveMinSeeders := -1
-	if s.cacheService != nil {
-		effectiveMinSeeders = s.cacheService.GetDefaultMinSeeders()
-	}
-	if effectiveMinSeeders <= 0 {
-		return filtered
-	}
-	
-	kept := make([]*StreamRecord, 0, len(filtered))
-	removed := 0
-	for _, r := range filtered {
-		if int(r.Torrent.Seeders) < effectiveMinSeeders {
-			removed++
+// validateRecordsWithSmartMatching validates torrents using IMDB match + less strict title matching
+// Same pattern as pre-caching for consistency
+func (s *CacheRequestService) validateRecordsWithSmartMatching(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string) []appmodel.CachedStreamRecord {
+	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
+	expectedIMDBInt := s.parseIMDBIDToUint(expectedIMDBID)
+
+	log.Debugf("Cache Request: Smart validation for '%s' (IMDB: %s, type: %s) - %d records", expectedTitle, expectedIMDBID, contentType, len(records))
+
+	for i, record := range records {
+		if record.Torrent == nil {
 			continue
 		}
-		kept = append(kept, r)
+
+		// Priority 1: IMDB ID match (most reliable)
+		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
+			log.Debugf("Cache Request: Record %d passed - IMDB ID match", i)
+			validRecords = append(validRecords, record)
+			continue
+		}
+
+		// Priority 2: For series, accept if has parsed season/episode (indicates valid series torrent)
+		// Check both TitleInfo and direct Season/Episode fields
+		if contentType == "series" {
+			hasSeasonEpisode := false
+			if record.TitleInfo != nil && record.TitleInfo.FromSeason > 0 && record.TitleInfo.Episode > 0 {
+				hasSeasonEpisode = true
+			}
+			// Also check direct Season/Episode fields (set from TitleInfo during conversion)
+			if !hasSeasonEpisode && record.Season > 0 && record.Episode > 0 {
+				hasSeasonEpisode = true
+			}
+			if hasSeasonEpisode {
+				log.Debugf("Cache Request: Record %d passed - series with parsed season/episode (S%dE%d)", i, record.Season, record.Episode)
+				validRecords = append(validRecords, record)
+				continue
+			}
+		}
+
+		// Priority 3: Token-based title matching (less strict than strict similarity)
+		if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+			if s.titleMatchesTokens(record.TitleInfo.Title, expectedTitle) {
+				log.Debugf("Cache Request: Record %d passed - title token match", i)
+				validRecords = append(validRecords, record)
+				continue
+			}
+		}
+
+		// Also check torrent title directly
+		if s.titleMatchesTokens(record.Torrent.Title, expectedTitle) {
+			log.Debugf("Cache Request: Record %d passed - torrent title token match", i)
+			validRecords = append(validRecords, record)
+			continue
+		}
+
+		log.Debugf("Cache Request: Record %d rejected - no match criteria met", i)
 	}
-	if removed > 0 {
-		log.Infof("CacheRequest: Removed %d torrents below minSeeders=%d for %s", removed, effectiveMinSeeders, cacheKey)
-	}
-	return kept
+
+	log.Debugf("Cache Request: Smart validation complete - %d/%d records passed", len(validRecords), len(records))
+	return validRecords
 }
 
-// filterCompleteSeriesEntries ensures only records with explicit season & episode are kept for series
-func (s *CacheRequestService) filterCompleteSeriesEntries(filtered []*StreamRecord, contentType, cacheKey string) ([]*StreamRecord, error) {
-	if contentType != "series" {
-		return filtered, nil
+// titleMatchesTokens checks if titles match using token-based matching (less strict than similarity)
+// Validates years to avoid false positives
+func (s *CacheRequestService) titleMatchesTokens(torrentTitle, expectedTitle string) bool {
+	if torrentTitle == "" || expectedTitle == "" {
+		return false
 	}
-	
-	complete := make([]*StreamRecord, 0, len(filtered))
-	removed := 0
-	for _, r := range filtered {
-		if r == nil || r.TitleInfo == nil {
-			removed++
+
+	// Extract years from both titles first
+	torrentYear := s.extractYearFromTitle(torrentTitle)
+	expectedYear := s.extractYearFromTitle(expectedTitle)
+
+	// If both have years, they must match exactly (strict year matching)
+	if torrentYear > 0 && expectedYear > 0 {
+		if torrentYear != expectedYear {
+			return false
+		}
+	}
+
+	torrentTokens := s.normalizeTokens(torrentTitle)
+	expectedTokens := s.normalizeTokens(expectedTitle)
+
+	if len(expectedTokens) == 0 {
+		return false
+	}
+
+	// Count matching tokens (excluding year tokens)
+	matchedTokens := 0
+	nonYearTokens := 0
+	torrentSet := make(map[string]bool)
+
+	for _, token := range torrentTokens {
+		if !s.isYearToken(token) {
+			torrentSet[token] = true
+		}
+	}
+
+	for _, token := range expectedTokens {
+		if s.isYearToken(token) {
 			continue
 		}
-		if r.TitleInfo.FromSeason <= 0 || r.TitleInfo.Episode <= 0 {
-			// Skip incomplete entries (no season/episode)
-			removed++
-			continue
+		nonYearTokens++
+
+		if len(token) > 2 && torrentSet[token] {
+			matchedTokens++
 		}
-		complete = append(complete, r)
 	}
-	if removed > 0 {
-		log.Infof("CacheRequest: Removed %d incomplete/ambiguous series torrents for %s", removed, cacheKey)
+
+	// If only year tokens, check year match
+	if nonYearTokens == 0 {
+		return torrentYear > 0 && expectedYear > 0 && torrentYear == expectedYear
 	}
-	if len(complete) == 0 {
-		return nil, fmt.Errorf("no usable series torrents with season/episode metadata for %s", cacheKey)
+
+	// Require at least 50% of non-year tokens to match, or at least 2 tokens
+	matchRatio := float64(matchedTokens) / float64(nonYearTokens)
+	return matchRatio >= 0.5 || matchedTokens >= 2
+}
+
+// extractYearFromTitle extracts 4-digit year from title
+func (s *CacheRequestService) extractYearFromTitle(title string) int {
+	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	matches := yearPattern.FindStringSubmatch(title)
+	if len(matches) > 1 {
+		if year, err := strconv.Atoi(matches[1]); err == nil {
+			return year
+		}
 	}
-	return complete, nil
+	return 0
+}
+
+// isYearToken checks if a token is a 4-digit year
+func (s *CacheRequestService) isYearToken(token string) bool {
+	if len(token) != 4 {
+		return false
+	}
+	if year, err := strconv.Atoi(token); err == nil {
+		return year >= 1900 && year <= 2099
+	}
+	return false
+}
+
+// normalizeTokens splits title into normalized tokens for matching
+func (s *CacheRequestService) normalizeTokens(title string) []string {
+	normalized := strings.ToLower(title)
+	normalized = regexp.MustCompile(`[^\w\s]`).ReplaceAllString(normalized, " ")
+	normalized = regexp.MustCompile(`\s+`).ReplaceAllString(normalized, " ")
+
+	tokens := strings.Fields(normalized)
+	result := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if len(token) > 0 {
+			result = append(result, token)
+		}
+	}
+	return result
+}
+
+// parseIMDBIDToUint converts IMDB ID string to unsigned integer
+func (s *CacheRequestService) parseIMDBIDToUint(imdbID string) uint {
+	if imdbID == "" {
+		return 0
+	}
+	imdbID = strings.TrimPrefix(imdbID, "tt")
+	if id, err := strconv.ParseUint(imdbID, 10, 32); err == nil {
+		return uint(id)
+	}
+	return 0
+}
+
+// fallbackTopRecords provides a fallback when user filtering removes all records
+func (s *CacheRequestService) fallbackTopRecords(records []appmodel.CachedStreamRecord, max int) []appmodel.CachedStreamRecord {
+	if len(records) <= max {
+		return records
+	}
+	// Sort by seeders and return top N
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Torrent != nil && records[j].Torrent != nil {
+			return records[i].Torrent.Seeders > records[j].Torrent.Seeders
+		}
+		return false
+	})
+	return records[:max]
 }
 
 // CacheRequest represents a request to cache content
@@ -269,6 +400,12 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		return 0, fmt.Errorf("prowlarr client unavailable")
 	}
 
+	// Cache keys must use IMDB ID only - validate
+	if imdbID == "" || !strings.HasPrefix(imdbID, "tt") {
+		log.Warnf("Cache Request: Skipping %s %s - IMDB ID required for cache key (got: '%s')", contentType, title, imdbID)
+		return 0, fmt.Errorf("IMDB ID required for cache key")
+	}
+
 	// Normalize cache key
 	var cacheKey string
 	if contentType == "movie" {
@@ -325,113 +462,103 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		parsedRecords = append(parsedRecords, rec)
 	}
 
-	// Acceptance rules: only persist torrents with correct information
-	valid := make([]*StreamRecord, 0, len(parsedRecords))
-	reqIMDB := parseIMDBID(imdbID)
+	// Convert to CachedStreamRecord format early for unified processing (same pattern as pre-caching)
+	allRecords := make([]appmodel.CachedStreamRecord, 0, len(parsedRecords))
 	for _, r := range parsedRecords {
 		if r == nil || r.Torrent == nil {
 			continue
 		}
-		// Accept if torrent carries imdb id that matches
-		if r.Torrent.Imdb != 0 && r.Torrent.Imdb == reqIMDB {
-			valid = append(valid, r)
-			continue
+		// Extract season/episode from TitleInfo if not already set in StreamRecord
+		season := r.Season
+		episode := r.Episode
+		if season == 0 && r.TitleInfo != nil {
+			season = r.TitleInfo.FromSeason
 		}
-		if contentType == "series" {
-			// Require parsed season and episode for series
-			if r.TitleInfo != nil && r.TitleInfo.FromSeason > 0 && r.TitleInfo.Episode > 0 {
-				valid = append(valid, r)
-			}
-		} else {
-			// Movies: accept if title similar
-			if r.TitleInfo != nil && s.titleMatches(r.TitleInfo.Title, title) {
-				valid = append(valid, r)
-			}
+		if episode == 0 && r.TitleInfo != nil {
+			episode = r.TitleInfo.Episode
 		}
-	}
-
-	if len(valid) == 0 {
-		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
-	}
-
-	// Apply user-defined filtering preferences at cache time using a single source of truth (userData)
-	// If userData is not set, skip this step (or set it via handler to defaults)
-	excludeFilter := func(r *StreamRecord) bool { return false }
-	if s.userData != nil {
-		// Use centralized FilteringService for cache-time filtering
-		fs := getFilteringService()
-		f := fs.CreateExcludeFilter(s.userData)
-		excludeFilter = func(r *StreamRecord) bool {
-			adapter := &streamRecordFilterAdapter{r}
-			return f(adapter)
-		}
-	}
-	filtered := make([]*StreamRecord, 0, len(valid))
-	for _, r := range valid {
-		if !excludeFilter(r) {
-			filtered = append(filtered, r)
-		}
-	}
-	
-	// Apply minSeeders gating before persisting: use only global CacheService default
-	filtered = s.applyMinSeedersFilter(filtered, cacheKey)
-
-	// For series, ensure only records with explicit season & episode are persisted
-	complete, err := s.filterCompleteSeriesEntries(filtered, contentType, cacheKey)
-	if err != nil {
-		return 0, err
-	}
-	filtered = complete
-	
-	if len(filtered) == 0 {
-		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
-	}
-
-	// Apply top N limiting using unified filtering pipeline for consistency with other caching strategies
-	pruneTopN := 5 // Default fallback
-	if s.userData != nil {
-		if v := s.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			} else {
-				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
-			}
-		}
-	}
-
-	// Convert to CachedStreamRecord format for pipeline processing
-	cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(filtered))
-	for _, r := range filtered {
 		cachedRecord := appmodel.CachedStreamRecord{
 			ContentType: r.ContentType,
 			ID:          r.ID,
-			Season:      r.Season,
-			Episode:     r.Episode,
+			Season:      season,
+			Episode:     episode,
 			MetaInfo:    r.MetaInfo,
 			Torrent:     r.Torrent,
 			TitleInfo:   r.TitleInfo,
 		}
-		cachedRecords = append(cachedRecords, cachedRecord)
+		allRecords = append(allRecords, cachedRecord)
 	}
 
-	// Apply top N limiting using quality-based sorting (consistent with other caching strategies)
-	if len(filtered) > pruneTopN {
-		// Convert to interface expected by sorting functions
-		typed := make([]utils.StreamRecordForSorting, 0, len(filtered))
-		for _, r := range filtered {
-			adapter := &cacheRequestStreamRecordAdapter{r}
-			typed = append(typed, adapter)
-		}
-		sorted := utils.SortByQualityScore(typed)
+	if len(allRecords) == 0 {
+		return 0, fmt.Errorf("no usable torrents parsed for %s", title)
+	}
 
-		// Take top N
-		filtered = make([]*StreamRecord, 0, pruneTopN)
-		for i := 0; i < pruneTopN && i < len(sorted); i++ {
-			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok {
-				filtered = append(filtered, adapter.StreamRecord)
-			}
+	// Apply smart validation: IMDB match (most reliable) + less strict title matching
+	// Same pattern as pre-caching for consistency
+	validRecords := s.validateRecordsWithSmartMatching(allRecords, title, imdbID, contentType)
+
+	if len(validRecords) == 0 {
+		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
+	}
+
+	// Use content-type-specific filtering pipeline (same as pre-caching) for consistency
+	var filteredRecords []appmodel.CachedStreamRecord
+	var result FilteringResult
+
+	options := PreCachingOptions()
+	options.ContentID = imdbID
+	options.LogFiltering = true
+
+	switch contentType {
+	case "movie":
+		if s.moviePipeline == nil {
+			log.Debugf("Cache Request: No movie pipeline available, using fallback filtering (top 5)")
+			filteredRecords = s.fallbackTopRecords(validRecords, 5)
+		} else {
+			filteredRecords, result = s.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Debugf("Cache Request: Movie pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
+				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
 		}
-		log.Infof("CacheRequest: Applied top %d limiting to %s (reduced from %d)", pruneTopN, title, len(cachedRecords))
+	case "series":
+		if s.seriesPipeline == nil {
+			log.Debugf("Cache Request: No series pipeline available, using fallback filtering (top 5)")
+			filteredRecords = s.fallbackTopRecords(validRecords, 5)
+		} else {
+			filteredRecords, result = s.seriesPipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Debugf("Cache Request: Series pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
+				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
+		}
+	default:
+		log.Warnf("Cache Request: Unknown content type %s, using fallback filtering", contentType)
+		filteredRecords = s.fallbackTopRecords(validRecords, 5)
+	}
+
+	if len(filteredRecords) == 0 {
+		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
+	}
+
+	// Convert back to StreamRecord format for persistence
+	filtered := make([]*StreamRecord, 0, len(filteredRecords))
+
+	// IMDB ID is required (validated earlier) - use it directly
+	// No fallback to torrent extraction - IMDB ID must be provided in request
+	finalIMDBID := imdbID
+	if finalIMDBID == "" {
+		log.Warnf("Cache Request: IMDB ID is required but was empty for %s - this should have been caught earlier", title)
+		return 0, fmt.Errorf("IMDB ID required but was empty")
+	}
+
+	for _, cached := range filteredRecords {
+		record := &StreamRecord{
+			ContentType: cached.ContentType,
+			ID:          cached.ID,
+			Season:      cached.Season,
+			Episode:     cached.Episode,
+			MetaInfo:    cached.MetaInfo,
+			Torrent:     cached.Torrent,
+			TitleInfo:   cached.TitleInfo,
+		}
+		filtered = append(filtered, record)
 	}
 
 	// Persist per-entry prune config if provided in userData (validate and store in metadata)
@@ -468,11 +595,11 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 
 	// Persist grouped results (episodes aggregated for series)
 	if contentType == "series" {
-		if err := s.torrentService.PersistResultsByEpisode("series", imdbID, filtered); err != nil {
+		if err := s.torrentService.PersistResultsByEpisode("series", finalIMDBID, filtered); err != nil {
 			log.Warnf("Cache Request: Persist by episode failed: %v", err)
 		}
 	} else {
-		if err := s.torrentService.PersistResults("movie", imdbID, 0, 0, filtered); err != nil {
+		if err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered); err != nil {
 			log.Warnf("Cache Request: Persist movie failed: %v", err)
 		}
 	}
@@ -489,6 +616,12 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	if s.prowlarr == nil {
 		log.Warnf("Cache Request: no Prowlarr client configured for force refreshing %s (%s) - aborting cache request", title, imdbID)
 		return 0, fmt.Errorf("prowlarr client unavailable")
+	}
+
+	// Cache keys must use IMDB ID only - validate
+	if imdbID == "" || !strings.HasPrefix(imdbID, "tt") {
+		log.Warnf("Cache Request: Skipping force refresh for %s %s - IMDB ID required for cache key (got: '%s')", contentType, title, imdbID)
+		return 0, fmt.Errorf("IMDB ID required for cache key")
 	}
 
 	// Normalize cache key
@@ -542,113 +675,103 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		parsedRecords = append(parsedRecords, rec)
 	}
 
-	// Acceptance rules: only persist torrents with correct information
-	valid := make([]*StreamRecord, 0, len(parsedRecords))
-	reqIMDB := parseIMDBID(imdbID)
+	// Convert to CachedStreamRecord format early for unified processing (same pattern as pre-caching)
+	allRecords := make([]appmodel.CachedStreamRecord, 0, len(parsedRecords))
 	for _, r := range parsedRecords {
 		if r == nil || r.Torrent == nil {
 			continue
 		}
-		// Accept if torrent carries imdb id that matches
-		if r.Torrent.Imdb != 0 && r.Torrent.Imdb == reqIMDB {
-			valid = append(valid, r)
-			continue
+		// Extract season/episode from TitleInfo if not already set in StreamRecord
+		season := r.Season
+		episode := r.Episode
+		if season == 0 && r.TitleInfo != nil {
+			season = r.TitleInfo.FromSeason
 		}
-		if contentType == "series" {
-			// Require parsed season and episode for series
-			if r.TitleInfo != nil && r.TitleInfo.FromSeason > 0 && r.TitleInfo.Episode > 0 {
-				valid = append(valid, r)
-			}
-		} else {
-			// Movies: accept if title similar
-			if r.TitleInfo != nil && s.titleMatches(r.TitleInfo.Title, title) {
-				valid = append(valid, r)
-			}
+		if episode == 0 && r.TitleInfo != nil {
+			episode = r.TitleInfo.Episode
 		}
-	}
-
-	if len(valid) == 0 {
-		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
-	}
-
-	// Apply user-defined filtering preferences at cache time using a single source of truth (userData)
-	// If userData is not set, skip this step (or set it via handler to defaults)
-	excludeFilter := func(r *StreamRecord) bool { return false }
-	if s.userData != nil {
-		// Use centralized FilteringService for cache-time filtering
-		fs := getFilteringService()
-		f := fs.CreateExcludeFilter(s.userData)
-		excludeFilter = func(r *StreamRecord) bool {
-			adapter := &streamRecordFilterAdapter{r}
-			return f(adapter)
-		}
-	}
-	filtered := make([]*StreamRecord, 0, len(valid))
-	for _, r := range valid {
-		if !excludeFilter(r) {
-			filtered = append(filtered, r)
-		}
-	}
-	
-	// Apply minSeeders gating before persisting: use only global CacheService default
-	filtered = s.applyMinSeedersFilter(filtered, cacheKey)
-
-	// For series, ensure only records with explicit season & episode are persisted
-	complete, err := s.filterCompleteSeriesEntries(filtered, contentType, cacheKey)
-	if err != nil {
-		return 0, err
-	}
-	filtered = complete
-	
-	if len(filtered) == 0 {
-		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
-	}
-
-	// Apply top N limiting using unified filtering pipeline for consistency with other caching strategies
-	pruneTopN := 5 // Default fallback
-	if s.userData != nil {
-		if v := s.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			} else {
-				log.Warnf("CacheRequest: invalid pruneTopN provided: %s", v)
-			}
-		}
-	}
-
-	// Convert to CachedStreamRecord format for pipeline processing
-	cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(filtered))
-	for _, r := range filtered {
 		cachedRecord := appmodel.CachedStreamRecord{
 			ContentType: r.ContentType,
 			ID:          r.ID,
-			Season:      r.Season,
-			Episode:     r.Episode,
+			Season:      season,
+			Episode:     episode,
 			MetaInfo:    r.MetaInfo,
 			Torrent:     r.Torrent,
 			TitleInfo:   r.TitleInfo,
 		}
-		cachedRecords = append(cachedRecords, cachedRecord)
+		allRecords = append(allRecords, cachedRecord)
 	}
 
-	// Apply top N limiting using quality-based sorting (consistent with other caching strategies)
-	if len(filtered) > pruneTopN {
-		// Convert to interface expected by sorting functions
-		typed := make([]utils.StreamRecordForSorting, 0, len(filtered))
-		for _, r := range filtered {
-			adapter := &cacheRequestStreamRecordAdapter{r}
-			typed = append(typed, adapter)
-		}
-		sorted := utils.SortByQualityScore(typed)
+	if len(allRecords) == 0 {
+		return 0, fmt.Errorf("no usable torrents parsed for %s", title)
+	}
 
-		// Take top N
-		filtered = make([]*StreamRecord, 0, pruneTopN)
-		for i := 0; i < pruneTopN && i < len(sorted); i++ {
-			if adapter, ok := sorted[i].(*cacheRequestStreamRecordAdapter); ok {
-				filtered = append(filtered, adapter.StreamRecord)
-			}
+	// Apply smart validation: IMDB match (most reliable) + less strict title matching
+	// Same pattern as pre-caching for consistency
+	validRecords := s.validateRecordsWithSmartMatching(allRecords, title, imdbID, contentType)
+
+	if len(validRecords) == 0 {
+		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
+	}
+
+	// Use content-type-specific filtering pipeline (same as pre-caching) for consistency
+	var filteredRecords []appmodel.CachedStreamRecord
+	var result FilteringResult
+
+	options := PreCachingOptions()
+	options.ContentID = imdbID
+	options.LogFiltering = true
+
+	switch contentType {
+	case "movie":
+		if s.moviePipeline == nil {
+			log.Debugf("Cache Request: No movie pipeline available, using fallback filtering (top 5)")
+			filteredRecords = s.fallbackTopRecords(validRecords, 5)
+		} else {
+			filteredRecords, result = s.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Debugf("Cache Request: Movie pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
+				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
 		}
-		log.Infof("CacheRequest: Applied top %d limiting to %s (reduced from %d)", pruneTopN, title, len(cachedRecords))
+	case "series":
+		if s.seriesPipeline == nil {
+			log.Debugf("Cache Request: No series pipeline available, using fallback filtering (top 5)")
+			filteredRecords = s.fallbackTopRecords(validRecords, 5)
+		} else {
+			filteredRecords, result = s.seriesPipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Debugf("Cache Request: Series pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
+				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
+		}
+	default:
+		log.Warnf("Cache Request: Unknown content type %s, using fallback filtering", contentType)
+		filteredRecords = s.fallbackTopRecords(validRecords, 5)
+	}
+
+	if len(filteredRecords) == 0 {
+		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
+	}
+
+	// Convert back to StreamRecord format for persistence
+	filtered := make([]*StreamRecord, 0, len(filteredRecords))
+
+	// IMDB ID is required (validated earlier) - use it directly
+	// No fallback to torrent extraction - IMDB ID must be provided in request
+	finalIMDBID := imdbID
+	if finalIMDBID == "" {
+		log.Warnf("Cache Request: IMDB ID is required but was empty for %s - this should have been caught earlier", title)
+		return 0, fmt.Errorf("IMDB ID required but was empty")
+	}
+
+	for _, cached := range filteredRecords {
+		record := &StreamRecord{
+			ContentType: cached.ContentType,
+			ID:          cached.ID,
+			Season:      cached.Season,
+			Episode:     cached.Episode,
+			MetaInfo:    cached.MetaInfo,
+			Torrent:     cached.Torrent,
+			TitleInfo:   cached.TitleInfo,
+		}
+		filtered = append(filtered, record)
 	}
 
 	// Persist per-entry prune config if provided in userData (validate and store in metadata)
@@ -685,109 +808,17 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 
 	// Persist grouped results (episodes aggregated for series)
 	if contentType == "series" {
-		if err := s.torrentService.PersistResultsByEpisode("series", imdbID, filtered); err != nil {
+		if err := s.torrentService.PersistResultsByEpisode("series", finalIMDBID, filtered); err != nil {
 			log.Warnf("Cache Request: Persist by episode failed: %v", err)
 		}
 	} else {
-		if err := s.torrentService.PersistResults("movie", imdbID, 0, 0, filtered); err != nil {
+		if err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered); err != nil {
 			log.Warnf("Cache Request: Persist movie failed: %v", err)
 		}
 	}
 
 	log.Infof("Cache Request: Successfully force refreshed %d torrents for %s (after filters)", len(filtered), title)
 	return len(filtered), nil
-}
-
-// titleMatches performs stricter title matching using token-based logic
-func (s *CacheRequestService) titleMatches(torrentTitle, requestTitle string) bool {
-	// Extract year from both titles for additional validation
-	torrentYear := s.extractYear(torrentTitle)
-	requestYear := s.extractYear(requestTitle)
-
-	// If both have years, they must match (within 1 year tolerance for different releases)
-	if torrentYear > 0 && requestYear > 0 {
-		yearDiff := torrentYear - requestYear
-		if yearDiff < 0 {
-			yearDiff = -yearDiff
-		}
-		if yearDiff > 1 {
-			return false
-		}
-	}
-
-	// Use token-based matching for better accuracy
-	return s.tokenMatch(requestTitle, torrentTitle)
-}
-
-// extractYear extracts year from title string
-func (s *CacheRequestService) extractYear(title string) int {
-	// Look for 4-digit year patterns
-	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	matches := yearPattern.FindStringSubmatch(title)
-	if len(matches) > 1 {
-		if year, err := strconv.Atoi(matches[1]); err == nil {
-			return year
-		}
-	}
-	return 0
-}
-
-// tokenMatch returns true if significant tokens from request appear in torrent title
-func (s *CacheRequestService) tokenMatch(requestTitle, torrentTitle string) bool {
-	requestTokens := s.normalizeTokens(requestTitle)
-	torrentTokens := s.normalizeTokens(torrentTitle)
-
-	if len(requestTokens) == 0 || len(torrentTokens) == 0 {
-		return false
-	}
-
-	// Create set of torrent tokens for fast lookup
-	torrentSet := make(map[string]struct{}, len(torrentTokens))
-	for _, t := range torrentTokens {
-		torrentSet[t] = struct{}{}
-	}
-
-	// Count how many request tokens match torrent tokens
-	matchedTokens := 0
-	totalRelevantTokens := 0
-
-	for _, token := range requestTokens {
-		// Skip very short tokens (<3 chars) as they're usually not meaningful
-		if len(token) < 3 {
-			continue
-		}
-		totalRelevantTokens++
-
-		if _, ok := torrentSet[token]; ok {
-			matchedTokens++
-		}
-	}
-
-	// Require at least 50% of relevant tokens to match, or at least 2 tokens
-	if totalRelevantTokens == 0 {
-		return false
-	}
-
-	matchRatio := float64(matchedTokens) / float64(totalRelevantTokens)
-	return matchRatio >= 0.5 || matchedTokens >= 2
-}
-
-// normalizeTokens splits title into normalized tokens
-func (s *CacheRequestService) normalizeTokens(title string) []string {
-	// Remove common punctuation and split into words
-	normalized := strings.ToLower(title)
-	normalized = regexp.MustCompile(`[^\w\s]`).ReplaceAllString(normalized, " ")
-	normalized = regexp.MustCompile(`\s+`).ReplaceAllString(normalized, " ")
-
-	tokens := strings.Fields(normalized)
-	var result []string
-	for _, token := range tokens {
-		token = strings.TrimSpace(token)
-		if len(token) > 0 {
-			result = append(result, token)
-		}
-	}
-	return result
 }
 
 // parseIMDBID converts IMDB ID string to uint

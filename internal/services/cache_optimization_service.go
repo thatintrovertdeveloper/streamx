@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gitlab.com/dx616b/streamx/internal/config"
@@ -83,9 +84,24 @@ func (cos *CacheOptimizationService) OptimizeCacheWithTopN(topN int) {
 	log.Info("Cache Optimization: Step 1/3 - Fixing corrupted IMDB IDs")
 	cos.FixCorruptedIMDBIDs()
 
+	// Also fix malformed IMDB IDs (non tt+digits) before proceeding
+	log.Info("Cache Optimization: Step 1b - Fixing malformed IMDB IDs")
+	cos.FixMalformedIMDBIDs()
+
+	// Normalize legacy cache keys that used colons to underscores
+	log.Info("Cache Optimization: Step 1c - Normalizing legacy cache keys (':' -> '_')")
+	cos.NormalizeLegacyCacheKeys()
+
 	// Second, clean up ambiguous series-level entries
 	log.Info("Cache Optimization: Step 2/3 - Cleaning up ambiguous series entries")
 	cos.CleanupAmbiguousSeriesEntries()
+
+	// 2b. Remove zero-torrent and orphan series/season rows
+	log.Info("Cache Optimization: Step 2b - Removing zero-torrent/orphan entries")
+	cos.CleanupZeroTorrentEntries()
+
+	// Step 0: Clean up legacy title-based cache keys (before optimization)
+	cos.CleanupTitleBasedCacheKeys()
 
 	// Third, optimize torrent entries
 	log.Info("Cache Optimization: Step 3/3 - Optimizing torrent quality")
@@ -97,32 +113,59 @@ func (cos *CacheOptimizationService) OptimizeCacheWithTopN(topN int) {
 		return
 	}
 
-	log.Debugf("Cache Optimization: Found %d torrent cache entries to optimize", len(entries))
+	log.Infof("Cache Optimization: Found %d torrent cache entries to optimize", len(entries))
+
+	// Process in parallel with limited concurrency for better performance
+	const maxWorkers = 10
+	semaphore := make(chan struct{}, maxWorkers)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
 
 	optimizedCount := 0
 	totalTorrentsBefore := 0
 	totalTorrentsAfter := 0
+	processedCount := 0
+
+	// Log progress every 100 entries
+	logProgress := func() {
+		mu.Lock()
+		current := processedCount
+		mu.Unlock()
+		if current%100 == 0 && current > 0 {
+			log.Infof("Cache Optimization: Progress - processed %d/%d entries (%d optimized)", current, len(entries), optimizedCount)
+		}
+	}
 
 	for _, entry := range entries {
-		// Skip migration logic - we don't modify IMDB IDs as they come from external services
-		// Only optimize entries without migrating cache keys
+		wg.Add(1)
+		go func(e TorrentCacheEntry) {
+			defer wg.Done()
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
 
-		beforeCount, afterCount, err := cos.optimizeEntry(entry)
-		if err != nil {
-			log.Errorf("Cache Optimization: Failed to optimize entry %s: %v", entry.CacheKey, err)
-			continue
-		}
+			beforeCount, afterCount, err := cos.optimizeEntry(e)
+			if err != nil {
+				log.Errorf("Cache Optimization: Failed to optimize entry %s: %v", e.CacheKey, err)
+				mu.Lock()
+				processedCount++
+				mu.Unlock()
+				logProgress()
+				return
+			}
 
-		// Only count entries that were actually processed (beforeCount > 0)
-		if beforeCount > 0 {
-			totalTorrentsBefore += beforeCount
-			totalTorrentsAfter += afterCount
-			optimizedCount++
-		}
-
-		// Small delay to avoid overwhelming the database
-		time.Sleep(100 * time.Millisecond)
+			mu.Lock()
+			processedCount++
+			if beforeCount > 0 {
+				totalTorrentsBefore += beforeCount
+				totalTorrentsAfter += afterCount
+				optimizedCount++
+			}
+			mu.Unlock()
+			logProgress()
+		}(entry)
 	}
+
+	wg.Wait()
 
 	duration := time.Since(startTime)
 	reduction := 0.0
@@ -131,6 +174,216 @@ func (cos *CacheOptimizationService) OptimizeCacheWithTopN(topN int) {
 	}
 	log.Infof("Cache Optimization: Completed in %v - optimized %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
 		duration, optimizedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+}
+
+// NormalizeLegacyCacheKeys converts legacy cache_key formats using colons to underscores while preserving season/episode
+func (cos *CacheOptimizationService) NormalizeLegacyCacheKeys() {
+	if cos.database == nil {
+		return
+	}
+
+	rows, err := cos.database.Query(`
+        SELECT cache_key 
+        FROM torrent_cache 
+        WHERE scope = 'global' 
+          AND (cache_key LIKE 'series_tt%:%' OR cache_key LIKE 'movie_tt%:%')
+    `)
+	if err != nil {
+		log.Warnf("Cache Optimization: Failed to query legacy cache keys: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	type rec struct{ Old string }
+	var list []rec
+	for rows.Next() {
+		var r rec
+		if err := rows.Scan(&r.Old); err == nil {
+			list = append(list, r)
+		}
+	}
+
+	for _, r := range list {
+		newKey := strings.ReplaceAll(r.Old, ":", "_")
+		if newKey == r.Old || newKey == "" {
+			continue
+		}
+		
+		// Check if new key already exists (migration already done or duplicate)
+		var exists int
+		checkErr := cos.database.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = ? AND scope = 'global' LIMIT 1`, newKey).Scan(&exists)
+		if checkErr == nil {
+			// New key already exists - delete legacy entry to avoid duplicates
+			log.Debugf("Cache Optimization: New key %s already exists, removing legacy key %s", newKey, r.Old)
+			if _, delErr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, r.Old); delErr != nil {
+				log.Errorf("Cache Optimization: Failed to delete legacy key %s (new key %s exists): %v", r.Old, newKey, delErr)
+			} else {
+				log.Infof("Cache Optimization: Removed legacy key %s (migrated key %s already exists)", r.Old, newKey)
+			}
+			continue
+		}
+		
+		// New key doesn't exist - try to migrate
+		if _, err := cos.database.Exec(`UPDATE torrent_cache SET cache_key = ? WHERE cache_key = ? AND scope = 'global'`, newKey, r.Old); err != nil {
+			// Migration failed - drop the legacy row to avoid duplicates
+			log.Warnf("Cache Optimization: Failed to migrate key %s -> %s (%v). Attempting to remove legacy row.", r.Old, newKey, err)
+			if _, delErr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, r.Old); delErr != nil {
+				log.Errorf("Cache Optimization: Failed to delete legacy key %s after migration failure: %v", r.Old, delErr)
+			} else {
+				log.Infof("Cache Optimization: Removed legacy key %s after migration failure", r.Old)
+			}
+		} else {
+			log.Infof("Cache Optimization: Migrated cache key %s -> %s", r.Old, newKey)
+		}
+	}
+}
+
+// CleanupTitleBasedCacheKeys removes legacy cache keys that use title_year format instead of IMDB ID
+// These are problematic because they don't have valid IMDB IDs and cause cache key mismatches
+func (cos *CacheOptimizationService) CleanupTitleBasedCacheKeys() {
+	if cos.database == nil {
+		log.Error("Cache Optimization: Database unavailable for title-based cache key cleanup")
+		return
+	}
+
+	log.Info("Cache Optimization: Step 0 - Cleaning up legacy title-based cache keys")
+
+	// Find cache keys that match title-based pattern (movie_Title_Year or series_Title_Year)
+	// Valid cache keys must be: movie_tt1234567 or series_tt1234567_season_episode
+	// Title-based keys violate this standard by using title/year instead of IMDB ID
+	// Pattern: movie_Title_Year or series_Title_Year (contains underscores but doesn't start with tt)
+	query := `
+		SELECT cache_key, imdb_id, title, content_type
+		FROM torrent_cache 
+		WHERE scope = 'global'
+		  AND (
+			-- Movies: must be movie_tt1234567 format, anything else is title-based
+			(cache_key LIKE 'movie_%' AND cache_key NOT GLOB 'movie_tt[0-9]*')
+			OR
+			-- Series: must be series_tt1234567 or series_tt1234567_N_N, anything else is title-based
+			(cache_key LIKE 'series_%' AND cache_key NOT GLOB 'series_tt[0-9]*' AND cache_key NOT GLOB 'series_tt[0-9]*_*')
+		  )
+	`
+
+	rows, err := cos.database.Query(query)
+	if err != nil {
+		log.Errorf("Cache Optimization: Failed to query title-based cache keys: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	type TitleBasedEntry struct {
+		CacheKey    string
+		IMDBID      string
+		Title       string
+		ContentType string
+	}
+
+	var entries []TitleBasedEntry
+	for rows.Next() {
+		var entry TitleBasedEntry
+		if err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title, &entry.ContentType); err != nil {
+			log.Errorf("Cache Optimization: Failed to scan row: %v", err)
+			continue
+		}
+		entries = append(entries, entry)
+	}
+
+	if len(entries) == 0 {
+		log.Debug("Cache Optimization: No title-based cache keys found")
+		return
+	}
+
+	log.Infof("Cache Optimization: Found %d title-based cache keys to clean up", len(entries))
+
+	deletedCount := 0
+	for _, entry := range entries {
+		// Delete the entry - these are legacy and should be re-cached with proper IMDB ID-based keys
+		if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, entry.CacheKey); err != nil {
+			log.Errorf("Cache Optimization: Failed to delete title-based cache key %s: %v", entry.CacheKey, err)
+		} else {
+			log.Infof("Cache Optimization: Deleted title-based cache key: %s (content_type: %s, imdb_id: %s)", 
+				entry.CacheKey, entry.ContentType, entry.IMDBID)
+			deletedCount++
+		}
+	}
+
+	if deletedCount > 0 {
+		log.Infof("Cache Optimization: Cleaned up %d title-based cache keys", deletedCount)
+	}
+}
+
+// CleanupZeroTorrentEntries removes cache rows with zero torrents and prunes series/season orphans
+func (cos *CacheOptimizationService) CleanupZeroTorrentEntries() {
+	if cos.database == nil {
+		log.Error("Cache Optimization: Database unavailable for zero-torrent cleanup")
+		return
+	}
+
+	// Remove any entries with torrent_count = 0
+	if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE torrent_count = 0 AND scope = 'global'`); err != nil {
+		log.Warnf("Cache Optimization: Failed to delete zero-torrent entries: %v", err)
+	} else {
+		log.Debug("Cache Optimization: Removed zero-torrent entries")
+	}
+
+	// Remove series-level rows where episodes exist (safety duplicate of ambiguous cleanup)
+	if _, err := cos.database.Exec(`
+        DELETE FROM torrent_cache 
+        WHERE scope = 'global' 
+          AND content_type = 'series' 
+          AND dimension = 'series' 
+          AND EXISTS (
+            SELECT 1 FROM torrent_cache t2 
+            WHERE t2.imdb_id = torrent_cache.imdb_id 
+              AND t2.scope = 'global' 
+              AND t2.dimension = 'episode'
+          )
+    `); err != nil {
+		log.Warnf("Cache Optimization: Failed to remove series-level rows where episodes exist: %v", err)
+	}
+
+	// Remove series-level rows where no episodes exist (orphans without any season/episode rows)
+	if _, err := cos.database.Exec(`
+        DELETE FROM torrent_cache 
+        WHERE scope = 'global' 
+          AND content_type = 'series' 
+          AND dimension = 'series' 
+          AND NOT EXISTS (
+            SELECT 1 FROM torrent_cache t2 
+            WHERE t2.imdb_id = torrent_cache.imdb_id 
+              AND t2.scope = 'global' 
+              AND (t2.dimension = 'episode' OR t2.dimension = 'season')
+          )
+    `); err != nil {
+		log.Warnf("Cache Optimization: Failed to remove orphan series-level rows without seasons/episodes: %v", err)
+	}
+
+	// Remove season-level rows (dimension='season') with zero torrents (common orphan)
+	if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE scope = 'global' AND dimension = 'season' AND torrent_count = 0`); err != nil {
+		log.Warnf("Cache Optimization: Failed to delete zero-torrent season rows: %v", err)
+	}
+
+	// Remove season-level rows that have no episodes for the same imdb_id + season
+	if _, err := cos.database.Exec(`
+        DELETE FROM torrent_cache 
+        WHERE scope = 'global' 
+          AND dimension = 'season' 
+          AND NOT EXISTS (
+            SELECT 1 FROM torrent_cache t2 
+            WHERE t2.imdb_id = torrent_cache.imdb_id 
+              AND t2.scope = 'global' 
+              AND t2.dimension = 'episode'
+              AND t2.season = torrent_cache.season
+          )
+    `); err != nil {
+		log.Warnf("Cache Optimization: Failed to remove orphan season-level rows without episodes: %v", err)
+	}
+
+    // Remove series-level rows with zero torrents (regardless of episodes)
+    if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE scope = 'global' AND content_type = 'series' AND dimension = 'series' AND torrent_count = 0`); err != nil {
+        log.Warnf("Cache Optimization: Failed to delete zero-torrent series rows: %v", err)
+    }
 }
 
 // TorrentCacheEntry represents a torrent cache entry from the database
@@ -402,6 +655,18 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 			continue
 		}
 
+		// Strictly validate imdb_id column itself first: delete invalid instead of normalizing
+		if !utils.IsValidIMDBID(imdbID) {
+			if _, derr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey); derr != nil {
+				log.Errorf("Cache optimization: Failed to delete entry with invalid IMDB '%s' (%s): %v", imdbID, cacheKey, derr)
+				stats["failed_fixes"]++
+			} else {
+				log.Infof("Cache optimization: Deleted entry %s due to invalid IMDB '%s'", cacheKey, imdbID)
+				stats["deleted_entries"]++
+			}
+			continue
+		}
+
 		// Check if this entry has a malformed IMDB ID
 		if fs.IsMalformedIMDBEntry(cacheKey) {
 			stats["malformed_found"]++
@@ -414,45 +679,46 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 				continue
 			}
 
-			// Check if the IMDB ID contains letters or other invalid characters
-			if fs.IsUnfixableIMDBID(extractedIMDBID) {
-				// Delete the entire cache entry as it's unfixable
-				deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
-				_, err := cos.database.Exec(deleteQuery, cacheKey)
-				if err != nil {
-					log.Errorf("Cache optimization: Failed to delete unfixable cache entry %s: %v", cacheKey, err)
-					stats["failed_fixes"]++
+			// Handle legacy series keys that used colons (tt1234567:1:1) by normalizing IMDB only
+			if strings.Contains(extractedIMDBID, ":") {
+				base := strings.Split(extractedIMDBID, ":")[0]
+				if fixed, err := utils.NormalizeIMDBID(base); err == nil {
+					// Update imdb_id to normalized base
+					if _, err := cos.database.Exec(`UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`, fixed, cacheKey); err != nil {
+						log.Errorf("Cache optimization: Failed to normalize (colon) IMDB for %s: %v", cacheKey, err)
+						stats["failed_fixes"]++
+						continue
+					}
+					// Also migrate cache_key colons to underscores to preserve season/episode
+					newKey := strings.ReplaceAll(cacheKey, ":", "_")
+					if newKey != cacheKey {
+						if _, err := cos.database.Exec(`UPDATE torrent_cache SET cache_key = ? WHERE cache_key = ? AND scope = 'global'`, newKey, cacheKey); err != nil {
+							log.Warnf("Cache optimization: Failed to migrate legacy key %s -> %s: %v", cacheKey, newKey, err)
+						} else {
+							cacheKey = newKey
+						}
+					}
+					log.Infof("Cache optimization: Normalized legacy colon IMDB for %s: %s -> %s", title, extractedIMDBID, fixed)
+					stats["fixed_entries"]++
 					continue
 				}
-
-				log.Infof("Cache optimization: Deleted unfixable cache entry %s (malformed IMDB ID: %s)", title, extractedIMDBID)
-				stats["deleted_entries"]++
-			} else {
-				// Attempt to fix the malformed IMDB ID (only for fixable cases)
-				fixedIMDBID, err := fs.FixMalformedIMDBID(extractedIMDBID)
-				if err != nil {
-					log.Errorf("Cache optimization: Cannot fix malformed IMDB ID %s for %s: %v", extractedIMDBID, title, err)
-					stats["failed_fixes"]++
-					continue
-				}
-
-				// Update the database with the fixed IMDB ID
-				updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
-				_, err = cos.database.Exec(updateQuery, fixedIMDBID, cacheKey)
-				if err != nil {
-					log.Errorf("Cache optimization: Failed to update IMDB ID for %s: %v", cacheKey, err)
-					stats["failed_fixes"]++
-					continue
-				}
-
-				log.Infof("Cache optimization: Fixed malformed IMDB ID for %s: %s -> %s", title, extractedIMDBID, fixedIMDBID)
-				stats["fixed_entries"]++
 			}
+
+			// Otherwise delete truly malformed entries
+			deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+			_, err := cos.database.Exec(deleteQuery, cacheKey)
+			if err != nil {
+				log.Errorf("Cache optimization: Failed to delete malformed cache entry %s: %v", cacheKey, err)
+				stats["failed_fixes"]++
+				continue
+			}
+			log.Infof("Cache optimization: Deleted malformed cache entry %s (IMDB from key: %s)", title, extractedIMDBID)
+			stats["deleted_entries"]++
 		}
 	}
 
-	log.Infof("Cache optimization: Malformed IMDB ID cleanup completed - scanned: %d, found: %d, fixed: %d, deleted: %d, failed: %d",
-		stats["scanned_entries"], stats["malformed_found"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"])
+	log.Infof("Cache optimization: Malformed IMDB ID cleanup completed - scanned: %d, found: %d, deleted: %d, failed: %d",
+		stats["scanned_entries"], stats["malformed_found"], stats["deleted_entries"], stats["failed_fixes"])
 
 	return stats
 }

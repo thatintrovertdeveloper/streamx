@@ -4,11 +4,16 @@ import react from '@vitejs/plugin-react'
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
-  base: '/new/', // Set base path for production build
+  base: '/',
   server: {
     port: 5174, // Different port from original UI
     proxy: {
       '/api': {
+        target: 'http://localhost:7000',
+        changeOrigin: true,
+        secure: false
+      },
+      '/trakt': {
         target: 'http://localhost:7000',
         changeOrigin: true,
         secure: false
@@ -17,6 +22,6 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    sourcemap: true
+    sourcemap: false
   }
 })

@@ -1,11 +1,6 @@
-// @ts-ignore - axios types not available in this environment
-import axios from 'axios'
+import axios, { AxiosResponse } from 'axios'
 
-interface AxiosResponse<T = any> {
-  data: T
-  status: number
-  headers: Record<string, string>
-}
+// Using Axios' built-in types
 
 class ApiClient {
   private instance = axios.create({
@@ -84,14 +79,6 @@ class ApiClient {
     }
   }
 
-  // Cache management
-  async getCacheStats(): Promise<{ data: any }> {
-    return this.get('/cache-stats')
-  }
-
-  async getCacheStatsByType(): Promise<{ data: any }> {
-    return this.get('/cache-stats/by-type')
-  }
 }
 
 const api = new ApiClient()

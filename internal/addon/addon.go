@@ -273,6 +273,10 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 	// Initialize TMDB service if not already done
 	if add.tmdbService == nil {
 		add.tmdbService = services.NewTMDBService(add.tmdbAPIKey, add.database, add.prowlarrClient)
+		if add.tmdbService != nil && add.cinemetaClient != nil {
+			add.tmdbService.SetCinemetaClient(add.cinemetaClient)
+			log.Infof("Addon: Set Cinemeta client on TMDB service for IMDB ID lookups")
+		}
 		log.Infof("Addon: TMDB service initialized with API key")
 		// Set TMDB service in cache service for smart pre-cache
 		if add.cacheService != nil {
@@ -1043,15 +1047,12 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 					}
 
 					candidates := []string{
-						// Correct numeric format (season/episode as numbers, not padded strings)
+						// Current format: underscore-separated numbers (series_tt1234567_1_5)
 						fmt.Sprintf("series_%s_%d_%d", idWith, season, episode),
 						fmt.Sprintf("series_%s_%d_%d", idNo, season, episode),
-						// Legacy precaching format (padded strings like s01e01)
+						// Legacy precache format (for reading old entries only)
 						fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
 						fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
-						// Incorrect padded format (shouldn't exist but checking for compatibility)
-						fmt.Sprintf("series_%s_s%02de%02d", idWith, season, episode),
-						fmt.Sprintf("series_%s_s%02de%02d", idNo, season, episode),
 					}
 					for _, episodeCacheKey := range candidates {
 						episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
@@ -1186,6 +1187,10 @@ func New(opts ...Option) *Addon {
 	// TMDB service is initialized in SetTmdbAPIKey when API key is set
 	if addon.tmdbService == nil && addon.tmdbAPIKey != "" {
 		addon.tmdbService = services.NewTMDBService(addon.tmdbAPIKey, addon.database, addon.prowlarrClient)
+		if addon.tmdbService != nil && addon.cinemetaClient != nil {
+			addon.tmdbService.SetCinemetaClient(addon.cinemetaClient)
+			log.Infof("Addon: Set Cinemeta client on TMDB service for IMDB ID lookups")
+		}
 		log.Infof("Addon: TMDB service initialized in ApplyConfig")
 	}
 
@@ -1195,6 +1200,16 @@ func New(opts ...Option) *Addon {
 		log.Infof("Addon: Updated TMDB service with YAML user data for background filtering")
 	}
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
+
+	// Set torrentService on TMDB and Trakt services for optimized persistence
+	if addon.tmdbService != nil && addon.torrentService != nil {
+		addon.tmdbService.SetTorrentService(addon.torrentService)
+		log.Debugf("Addon: Set torrentService on TMDB service for optimized persistence")
+	}
+	if addon.traktService != nil && addon.torrentService != nil {
+		addon.traktService.SetTorrentService(addon.torrentService)
+		log.Debugf("Addon: Set torrentService on Trakt service for optimized persistence")
+	}
 
 	// Cache request service for full caching pipeline (uses existing services)
 	addon.cacheRequestService = services.NewCacheRequestService(addon.database, addon.prowlarrClient, addon.cacheService, addon.torrentService)
@@ -1644,35 +1659,13 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 
 		log.Infof("Admin: Starting comprehensive Full DB Prune (background)")
 
-		// Run all cache fixes first before pruning
-		if add.cacheOptimizationService != nil {
-			log.Infof("Admin: Running cache fixes...")
-
-			// 1. Fix corrupted IMDB IDs
-			log.Infof("Admin: Fixing corrupted IMDB IDs...")
-			add.cacheOptimizationService.FixCorruptedIMDBIDs()
-
-			// 2. Fix malformed IMDB IDs
-			log.Infof("Admin: Fixing malformed IMDB IDs...")
-			stats := add.cacheOptimizationService.FixMalformedIMDBIDs()
-			if stats != nil {
-				log.Infof("Admin: Malformed IMDB fix - scanned: %d, fixed: %d, deleted: %d, failed: %d",
-					stats["scanned_entries"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"])
-			}
-
-			// 3. Cleanup ambiguous series entries
-			log.Infof("Admin: Cleaning up ambiguous series entries...")
-			add.cacheOptimizationService.CleanupAmbiguousSeriesEntries()
-		} else {
-			log.Warnf("Admin: Cache optimization service unavailable, skipping fixes")
-		}
-
-		// Finally, run the prune to keep top N torrents per entry
+		// Run optimization which includes all cache fixes (Step 1/3, 1b, 2/3) plus pruning (Step 3/3)
+		// No need to call fixes separately - OptimizeCacheWithTopN does everything
 		topN := add.cacheService.GetDefaultPruneTopN()
-		log.Infof("Admin: Starting prune with topN=%d (background)", topN)
+		log.Infof("Admin: Starting prune with topN=%d (includes all cache fixes)", topN)
 
 		if add.cacheOptimizationService != nil {
-			// Run optimization with topN (includes cleanup)
+			// Run optimization with topN (includes all fixes: corrupted/malformed IMDB IDs, ambiguous series, normalization, and pruning)
 			add.cacheOptimizationService.OptimizeCacheWithTopN(topN)
 			// Also run unrelated torrent cleanup
 			log.Infof("Admin: Running unrelated torrent cleanup...")
@@ -2150,13 +2143,16 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		records = utils.GroupByResolution(records, 3)
 		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
 	}
-	log.Infof("Pipeline: Generating stream items from %d filtered records", len(records))
 
-	// OPTIMIZATION: Fetch InfoHash ONLY for filtered records that will be cached
-	// Phase 1: Top 10 for Stremio response (blocking)
-	// Phase 2: Remaining filtered records in background (non-blocking)
-	// Rejected records are never fetched (saving API calls)
-	maxStreamsWithBuffer := maxStreamsResult + 5 // Fetch 5 extra in case some fail
+	// Get pruneTopN configuration
+	pruneTopN := 5 // Default fallback
+	if v := userData.GetPruneTopN(); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			pruneTopN = n
+		}
+	}
+
+	log.Infof("Pipeline: Processing %d filtered and sorted records (target: %d with InfoHash for storage)", len(records), pruneTopN)
 
 	// Helper function to fetch InfoHash for a record
 	fetchInfoHash := func(r *streamRecord, idx int) bool {
@@ -2192,29 +2188,91 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		return false
 	}
 
-	// PHASE 1: Fetch InfoHash for top candidates ONLY (what we'll send to Stremio)
-	// Do this in parallel for speed
-	log.Infof("Pipeline: Fetching InfoHash for top %d candidates (needed for Stremio response)", utils.Min(maxStreamsWithBuffer, len(records)))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 5) // Max 5 concurrent fetches
+	// OPTIMIZATION: Fetch InfoHash ONLY for records that will be stored (pruneTopN)
+	// Phase 1: Parallel fetch for top records needed for Stremio response (fast)
+	// Phase 2: Sequential fetch for remaining records up to pruneTopN (if needed)
+	recordsWithInfoHash := make([]*streamRecord, 0, pruneTopN)
+	maxStreamsForResponse := utils.Min(maxStreamsResult, pruneTopN)
 
-	for i := 0; i < len(records) && i < maxStreamsWithBuffer; i++ {
-		wg.Add(1)
-		go func(record *streamRecord, idx int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			fetchInfoHash(record, idx)
-		}(records[i], i)
+	log.Infof("Pipeline: Fetching InfoHash for %d records that will be stored (pruneTopN=%d, parallel fetch for top %d)", pruneTopN, pruneTopN, maxStreamsForResponse)
+
+	// Phase 1: Parallel fetch for top records needed for immediate Stremio response
+	if maxStreamsForResponse > 0 {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 5) // Max 5 concurrent fetches
+
+		for i := 0; i < len(records) && i < maxStreamsForResponse; i++ {
+			// Skip if already has InfoHash
+			if records[i].Torrent.InfoHash != "" {
+				recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+				continue
+			}
+
+			// Fetch InfoHash in parallel
+			wg.Add(1)
+			go func(record *streamRecord, idx int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				fetchInfoHash(record, idx)
+			}(records[i], i)
+		}
+
+		// Wait for parallel fetches to complete
+		wg.Wait()
+
+		// Collect top records that now have InfoHash
+		for i := 0; i < len(records) && i < maxStreamsForResponse; i++ {
+			if records[i].Torrent.InfoHash != "" {
+				// Check if not already added
+				alreadyAdded := false
+				for _, existing := range recordsWithInfoHash {
+					if existing == records[i] {
+						alreadyAdded = true
+						break
+					}
+				}
+				if !alreadyAdded {
+					recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+				}
+			}
+		}
 	}
 
-	// Wait for top candidates to complete (needed for Stremio response)
-	wg.Wait()
-	log.Infof("Pipeline: InfoHash fetching completed for top candidates")
+	// Phase 2: Sequential fetch for remaining records up to pruneTopN (if needed)
+	// This ensures we store exactly pruneTopN records, but without blocking the response
+	for i := 0; i < len(records) && len(recordsWithInfoHash) < pruneTopN; i++ {
+		// Skip if already has InfoHash
+		if records[i].Torrent.InfoHash != "" {
+			// Check if not already added
+			alreadyAdded := false
+			for _, existing := range recordsWithInfoHash {
+				if existing == records[i] {
+					alreadyAdded = true
+					break
+				}
+			}
+			if !alreadyAdded {
+				recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+			}
+			continue
+		}
 
-	// Build results for Stremio response
+		// Fetch InfoHash for this record
+		if fetchInfoHash(records[i], i) {
+			recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+		}
+		// If fetch failed, continue to next record
+	}
+
+	log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
+
+	// recordsWithInfoHash now contains up to pruneTopN records that have InfoHash (best ones first)
+	recordsToStore := recordsWithInfoHash
+
+	// Build results for Stremio response from recordsWithInfoHash (only records with InfoHash)
 	results := make([]StreamItem, 0, maxStreamsResult)
-	for i, r := range records {
+	for i, r := range recordsWithInfoHash {
 		// Skip records with missing essential data
 		if r == nil || r.Torrent == nil || r.TitleInfo == nil {
 			log.Debugf("Pipeline: Skipping torrent %d - missing essential data", i+1)
@@ -2405,39 +2463,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Final result - returning %d streams to Stremio", len(results))
 	}
 
-	// PHASE 2: Background - Fetch InfoHash for remaining records and cache everything
-	// This happens AFTER we've already responded to Stremio for maximum speed
-	if len(records) > maxStreamsWithBuffer {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Errorf("Pipeline: Panic in background InfoHash fetching: %v", r)
-				}
-			}()
-
-			log.Infof("Pipeline: Starting background InfoHash fetching for remaining %d records", len(records)-maxStreamsWithBuffer)
-
-			// Fetch InfoHash for remaining records (for cache completeness)
-			var bgWg sync.WaitGroup
-			bgSem := make(chan struct{}, 5)
-
-			for i := maxStreamsWithBuffer; i < len(records); i++ {
-				bgWg.Add(1)
-				go func(record *streamRecord, idx int) {
-					defer bgWg.Done()
-					bgSem <- struct{}{}
-					defer func() { <-bgSem }()
-					fetchInfoHash(record, idx)
-				}(records[i], i)
-			}
-
-			bgWg.Wait()
-			log.Infof("Pipeline: Background InfoHash fetching completed")
-		}()
-	}
-
-	// PHASE 3: Cache all results asynchronously (don't block response)
-	if len(records) > 0 {
+	// PHASE 3: Cache records with InfoHash asynchronously (don't block response)
+	if len(recordsToStore) > 0 {
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -2445,11 +2472,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				}
 			}()
 
-			// Small delay to allow background InfoHash fetching to complete
-			time.Sleep(2 * time.Second)
-
-			log.Debugf("Pipeline: Starting async cache storage for %d records", len(records))
-			add.cacheStreamRecords(cacheKey, records)
+			log.Infof("Pipeline: Storing %d records with InfoHash (target was %d, reduced from %d filtered)", len(recordsToStore), pruneTopN, len(records))
+			add.cacheStreamRecords(cacheKey, recordsToStore)
 
 			// For series: Also trigger full series pre-cache in background for future requests
 			if contentType == "series" && add.traktService != nil {
@@ -2459,8 +2483,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 					seriesIMDB := parts[0]
 					// Get series title from metadata
 					seriesTitle := ""
-					if records[0].MetaInfo != nil {
-						seriesTitle = records[0].MetaInfo.Name
+					if len(recordsToStore) > 0 && recordsToStore[0].MetaInfo != nil {
+						seriesTitle = recordsToStore[0].MetaInfo.Name
 					}
 					if seriesTitle != "" {
 						log.Infof("Pipeline: Triggering background full series cache for %s (%s)", seriesTitle, seriesIMDB)

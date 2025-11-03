@@ -42,6 +42,7 @@ function AppContent() {
     <div className="app-container">
       <header className="app-header">
         <div className="app-title">
+          <img src={`${(import.meta as any).env?.BASE_URL || '/'}logo.svg`} alt="StreamX" style={{ width: 28, height: 28, marginRight: 8 }} />
           <h1>StreamX</h1>
           <span className="app-subtitle">Media Cache Management</span>
         </div>
@@ -74,9 +75,11 @@ function AppContent() {
 }
 
 function App() {
+  const rawBase: string = (import.meta as any).env?.BASE_URL || '/'
+  const normalizedBase = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase
   return (
     <NotificationProvider>
-      <Router>
+      <Router basename={normalizedBase}>
         <AppContent />
       </Router>
     </NotificationProvider>

@@ -160,17 +160,41 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 			return true
 		}
 
-		// Resolution - reject torrents with unknown resolution
+		// Resolution - check if resolution is in range
+		// For unknown resolution (0), allow if other quality indicators are present
 		var res int
 		if titleInfo != nil {
 			res = titleInfo.Resolution
 		}
-		if res == 0 {
-			log.Debugf("FilteringService: Excluded torrent '%s' - unknown resolution (no resolution detected in title)",
-				torrent.Title)
-			return true
+		
+		// Check if we have quality indicators even without explicit resolution
+		hasQualityIndicator := false
+		if titleInfo != nil {
+			// Check for quality keywords in title (titleLower already declared above)
+			qualityKeywords := []string{"1080p", "720p", "480p", "4k", "2160p", "bluray", "blu-ray", "web-dl", "webdl", "remux", "hdtv"}
+			for _, keyword := range qualityKeywords {
+				if strings.Contains(titleLower, keyword) {
+					hasQualityIndicator = true
+					break
+				}
+			}
+			// Also check TitleInfo quality field
+			if titleInfo.Quality != "" {
+				hasQualityIndicator = true
+			}
 		}
-		if res < minRes || res > maxRes {
+		
+		if res == 0 {
+			// Unknown resolution - allow if we have quality indicators or good seeders
+			if !hasQualityIndicator && torrent.Seeders < 10 {
+				log.Debugf("FilteringService: Excluded torrent '%s' - unknown resolution and no quality indicators",
+					torrent.Title)
+				return true
+			}
+			// Allow unknown resolution if we have quality indicators or good seeders
+			log.Debugf("FilteringService: Allowing torrent '%s' with unknown resolution (has quality indicators or good seeders)",
+				torrent.Title)
+		} else if res < minRes || res > maxRes {
 			log.Debugf("FilteringService: Excluded torrent '%s' - resolution %d not in range [%d-%d]",
 				torrent.Title, res, minRes, maxRes)
 			return true
@@ -187,20 +211,27 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 
 		// Series-specific checks are handled elsewhere (SeriesService)
 
-		// Score-based filtering: allow configuration via env var FILTER_MIN_SCORE
-		// When set, records with quality score below this threshold are excluded.
-		// Prefer user-level MinScore if provided
-		minScore := 30.0
+		// Score-based filtering: only apply if explicitly configured (user config or env var)
+		// Don't apply default minScore here - let final gating handle score filtering
+		// This prevents valid records from being filtered out due to score
+		var minScore float64 = -1 // -1 means don't apply score filtering here
 		if udv, ok := userData.(interface{ GetMinScore() string }); ok {
 			if s := strings.TrimSpace(udv.GetMinScore()); s != "" {
 				if f, err := strconv.ParseFloat(s, 64); err == nil {
-					minScore = f
+					// Allow negative values or 0 to disable, positive values to enable
+					if f >= 0 {
+						minScore = f
+					} else {
+						// Negative value means disabled, keep minScore = -1
+						minScore = -1
+					}
 				}
 			}
 		} else if v := getenvFloat("FILTER_MIN_SCORE"); v >= 0 {
 			minScore = v
 		}
 
+		// Calculate score for logging (not for filtering unless explicitly configured)
 		var score float64
 		if r.GetContentType() == "series" {
 			season := r.GetRequestedSeason()
@@ -210,7 +241,8 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 			score = utils.CalculateQualityScore(r)
 		}
 
-		if score < minScore {
+		// Only apply score filtering if explicitly configured (minScore >= 0)
+		if minScore >= 0 && score < minScore {
 			log.Debugf("FilteringService: excluded by score (%f < %f): %s", score, minScore, torrent.Title)
 			return true
 		}

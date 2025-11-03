@@ -19,7 +19,7 @@ search:
     searchTimeout: "60"
 ssl:
     enabled: true
-    host_ip: 192.168.1.41
+    host_ip: 192.168.1.14
 tmdb:
     apiKey: 9765d4865b317e89e5d5d2b1493a8695
 trakt:

@@ -559,6 +559,10 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 	}
 
 	normalizedIMDBID := d.normalizeIMDBID(imdbID)
+	if normalizedIMDBID == "" {
+		log.Warnf("Database: Skipping SetTorrentResults due to invalid imdbID='%s' for cacheKey='%s', title='%s'", imdbID, cacheKey, title)
+		return nil
+	}
 	season, episode := d.extractSeasonEpisode(cacheKey, title)
 	dimension := "series"
 	if contentType == "movie" {
@@ -768,7 +772,7 @@ func (d *Database) ClearTorrentCache(cacheKey string) error {
 	return nil
 }
 
-// normalizeIMDBID ensures consistent IMDB ID format with "tt" prefix and proper padding
+// normalizeIMDBID ensures consistent IMDB ID format and validates strictly as tt+digits
 func (d *Database) normalizeIMDBID(imdbID string) string {
 	if imdbID == "" {
 		return ""
@@ -782,20 +786,28 @@ func (d *Database) normalizeIMDBID(imdbID string) string {
 		return ""
 	}
 
-	if strings.HasPrefix(imdbID, "tt") {
-		// Ensure proper 7-digit format with leading zeros
-		idPart := strings.TrimPrefix(imdbID, "tt")
-		if len(idPart) < 7 {
-			idPart = strings.Repeat("0", 7-len(idPart)) + idPart
-		}
-		return "tt" + idPart
-	}
+    if strings.HasPrefix(imdbID, "tt") {
+        idPart := strings.TrimPrefix(imdbID, "tt")
+        // Must be all digits
+        if !regexp.MustCompile(`^\d+$`).MatchString(idPart) {
+            return ""
+        }
+        // Ensure proper 7+ digit format with leading zeros
+        if len(idPart) < 7 {
+            idPart = strings.Repeat("0", 7-len(idPart)) + idPart
+        }
+        return "tt" + idPart
+    }
 
-	// Add "tt" prefix and ensure 7-digit format with leading zeros
-	if len(imdbID) < 7 {
-		imdbID = strings.Repeat("0", 7-len(imdbID)) + imdbID
-	}
-	return "tt" + imdbID
+    // Without prefix, only accept pure digits
+    if !regexp.MustCompile(`^\d+$`).MatchString(imdbID) {
+        return ""
+    }
+    // Add "tt" prefix and ensure 7+ digits with leading zeros
+    if len(imdbID) < 7 {
+        imdbID = strings.Repeat("0", 7-len(imdbID)) + imdbID
+    }
+    return "tt" + imdbID
 }
 
 // summarizeTorrents parses torrent JSON and extracts summary fields
@@ -847,8 +859,34 @@ func (d *Database) summarizeTorrents(torrents []byte) (count int, bestQuality st
 	return
 }
 
-// extractSeasonEpisode tries to parse SxxEyy from cacheKey or title
+// extractSeasonEpisode tries to parse season/episode from cacheKey or title
 func (d *Database) extractSeasonEpisode(cacheKey, title string) (int, int) {
+	// First try to parse underscore format from cacheKey: series_tt1234567_1_5 or series_tt1234567_s01e05
+	// Pattern: series_ttXXXXXXX_season_episode or series_ttXXXXXXX_s01e05
+	if strings.HasPrefix(cacheKey, "series_") {
+		// Extract the part after series_ttXXXXXXX_
+		parts := strings.Split(cacheKey, "_")
+		if len(parts) >= 4 {
+			// Format: series_tt1234567_season_episode
+			if season, err := strconv.Atoi(parts[len(parts)-2]); err == nil {
+				if episode, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
+					return season, episode
+				}
+			}
+			// Try parsing s01e05 format from last part
+			lastPart := parts[len(parts)-1]
+			re := regexp.MustCompile(`(?i)s(\d{1,2})e(\d{1,2})`)
+			if m := re.FindStringSubmatch(lastPart); len(m) == 3 {
+				if sn, err := strconv.Atoi(m[1]); err == nil {
+					if ep, err := strconv.Atoi(m[2]); err == nil {
+						return sn, ep
+					}
+				}
+			}
+		}
+	}
+	
+	// Fallback to parsing SxxEyy format from cacheKey or title
 	parse := func(s string) (int, int) {
 		re := regexp.MustCompile(`(?i)S(\d{1,2})E(\d{1,2})`)
 		if m := re.FindStringSubmatch(s); len(m) == 3 {

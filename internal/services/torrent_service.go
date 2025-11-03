@@ -262,7 +262,11 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 	if ts.database != nil {
 		switch r.ContentType {
 		case "movie":
-			// Movies use single cache key
+			// Movies use single cache key - validate ID format
+			// r.ID should be IMDB ID (tt1234567), not title-based
+			if !strings.HasPrefix(r.ID, "tt") && strings.Contains(r.ID, "_") {
+				log.Warnf("Pipeline: Movie %s has title-based ID '%s' (expected IMDB ID). This may be legacy data.", r.MetaInfo.Name, r.ID)
+			}
 			cacheKey := fmt.Sprintf("movie_%s", r.ID)
 			if cachedData, err := ts.database.GetTorrentResults(cacheKey); err == nil {
 				log.Debugf("Pipeline: Movie %s already cached, returning cached results", r.MetaInfo.Name)
@@ -710,9 +714,9 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	if contentType == "movie" {
 		cacheKey = fmt.Sprintf("movie_%s", imdbID)
 	} else if season > 0 && episode > 0 {
-		cacheKey = fmt.Sprintf("series_%s_s%02de%02d", imdbID, season, episode)
+		cacheKey = fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
 	} else if season > 0 {
-		cacheKey = fmt.Sprintf("series_%s_s%02d", imdbID, season)
+		cacheKey = fmt.Sprintf("series_%s_%d", imdbID, season)
 	} else {
 		// For series without season/episode info, skip persistence
 		// Episode-specific entries should be used instead via PersistResultsByEpisode
@@ -721,15 +725,27 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	}
 	// Determine per-entry prune config (allow cache-level gating)
 	var entryMinSeeders int
+	var pruneTopN int
 	if ts.cacheService != nil {
 		// Use same cacheKey to resolve per-entry config
 		// NOTE: getPruneConfigForCacheKey returns (top, minScore, minSeeders)
-		_, _, ms := ts.cacheService.getPruneConfigForCacheKey(cacheKey)
-		entryMinSeeders = ms
+		top, _, ms := ts.cacheService.getPruneConfigForCacheKey(cacheKey)
+		pruneTopN = top
+		if ms < 0 {
+			entryMinSeeders = ts.cacheService.defaultMinSeeders
+		} else {
+			entryMinSeeders = ms
+		}
+	}
+	if pruneTopN <= 0 {
+		pruneTopN = 5 // Default fallback
+		if ts.cacheService != nil {
+			pruneTopN = ts.cacheService.GetDefaultPruneTopN()
+		}
 	}
 
-	// Convert to canonical while applying gating (minSeeders)
-	canonical := make([]appmodel.CachedStreamRecord, 0, len(records))
+	// Filter records by minSeeders first
+	validRecs := make([]*StreamRecord, 0, len(records))
 	for _, r := range records {
 		if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
 			continue
@@ -738,6 +754,125 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			// skip entries below min seeders
 			continue
 		}
+		validRecs = append(validRecs, r)
+	}
+
+	if len(validRecs) == 0 {
+		return nil
+	}
+
+	// For movies, apply same optimization as series: sort by quality, fetch InfoHash top-to-bottom until pruneTopN
+	if contentType == "movie" {
+		// Sort movie records by quality (best first)
+		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
+		for _, r := range validRecs {
+			adapters = append(adapters, &streamRecordAdapter{r})
+		}
+		sorted := utils.SortByQualityScore(adapters)
+
+		// Convert back to StreamRecord slice
+		sortedRecs := make([]*StreamRecord, 0, len(sorted))
+		for _, adapter := range sorted {
+			if sa, ok := adapter.(*streamRecordAdapter); ok {
+				sortedRecs = append(sortedRecs, sa.r)
+			}
+		}
+
+		// OPTIMIZATION: Fetch InfoHash for movies until we have pruneTopN records WITH InfoHash
+		// Process in order (best first) and stop once we have enough
+		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
+
+		// Helper function to fetch InfoHash for a record
+		fetchInfoHash := func(r *StreamRecord) bool {
+			if r == nil || r.Torrent == nil {
+				return false
+			}
+			// Skip if already has InfoHash
+			if r.Torrent.InfoHash != "" {
+				return true
+			}
+			// Try cached InfoHash first (fast)
+			if ts.database != nil {
+				if cachedInfoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+					r.Torrent.InfoHash = cachedInfoHash
+					return true
+				}
+			}
+			// Fetch from Prowlarr if available
+			prowlarrClient := r.Prowlarr
+			if prowlarrClient == nil {
+				prowlarrClient = ts.prowlarrClient
+			}
+			if prowlarrClient != nil {
+				enrichedTorrent, err := prowlarrClient.FetchInfoHash(r.Torrent)
+				if err == nil && enrichedTorrent.InfoHash != "" {
+					r.Torrent.InfoHash = enrichedTorrent.InfoHash
+					// Cache for future use
+					if ts.database != nil {
+						ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+					}
+					return true
+				}
+			}
+			return false
+		}
+
+		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
+			// Skip if already has InfoHash (from normalization or cache)
+			if sortedRecs[i].Torrent.InfoHash != "" {
+				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+				continue
+			}
+
+			// Fetch InfoHash for this record
+			if fetchInfoHash(sortedRecs[i]) {
+				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+			}
+			// If fetch failed, continue to next record
+		}
+
+		if len(recordsWithInfoHash) == 0 {
+			log.Debugf("PersistResults: No records with InfoHash for movie %s, skipping", imdbID)
+			return nil
+		}
+
+		// Build canonical records from records WITH InfoHash
+		canonical := make([]appmodel.CachedStreamRecord, 0, len(recordsWithInfoHash))
+		for _, r := range recordsWithInfoHash {
+			canonical = append(canonical, appmodel.CachedStreamRecord{
+				ContentType:    contentType,
+				ID:             imdbID,
+				Season:         season,
+				Episode:        episode,
+				BaseURL:        "",
+				RemoteAddress:  "",
+				MetaInfo:       r.MetaInfo,
+				TitleInfo:      r.TitleInfo,
+				Indexer:        r.Indexer,
+				Torrent:        r.Torrent,
+				SearchBySeason: r.SearchBySeason,
+			})
+		}
+
+		data, err := json.Marshal(canonical)
+		if err != nil {
+			return err
+		}
+		title := canonical[0].MetaInfo.Name
+		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data); err != nil {
+			log.Warnf("PersistResults: failed to persist %s: %v", cacheKey, err)
+			return err
+		}
+		log.Infof("PersistResults: stored %d torrents with InfoHash under %s (target was %d, had %d total)",
+			len(canonical), cacheKey, pruneTopN, len(sortedRecs))
+
+		// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
+		return nil
+	}
+
+	// For non-movie content (series with season/episode), use original behavior
+	canonical := make([]appmodel.CachedStreamRecord, 0, len(validRecs))
+	for _, r := range validRecs {
 		cr := appmodel.CachedStreamRecord{
 			ContentType:    contentType,
 			ID:             imdbID,
@@ -812,31 +947,125 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		return nil
 	}
 
+	// Get pruneTopN configuration (applies per episode)
+	pruneTopN := 5 // Default fallback
+	if ts.cacheService != nil {
+		pruneTopN = ts.cacheService.GetDefaultPruneTopN()
+	}
+
 	// Track whether we persisted any episode-specific rows
 	var persistedAny bool
 
+	// Helper function to fetch InfoHash for a record
+	fetchInfoHash := func(r *StreamRecord) bool {
+		if r == nil || r.Torrent == nil {
+			return false
+		}
+		// Skip if already has InfoHash
+		if r.Torrent.InfoHash != "" {
+			return true
+		}
+		// Try cached InfoHash first (fast)
+		if ts.database != nil {
+			if cachedInfoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+				r.Torrent.InfoHash = cachedInfoHash
+				return true
+			}
+		}
+		// Fetch from Prowlarr if available
+		prowlarrClient := r.Prowlarr
+		if prowlarrClient == nil {
+			prowlarrClient = ts.prowlarrClient
+		}
+		if prowlarrClient != nil {
+			enrichedTorrent, err := prowlarrClient.FetchInfoHash(r.Torrent)
+			if err == nil && enrichedTorrent.InfoHash != "" {
+				r.Torrent.InfoHash = enrichedTorrent.InfoHash
+				// Cache for future use
+				if ts.database != nil {
+					ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+				}
+				return true
+			}
+		}
+		return false
+	}
+
 	for k, recs := range groups {
-		// Build canonical for this group
-		canonical := make([]appmodel.CachedStreamRecord, 0, len(recs))
+		// Skip ambiguous groups without explicit season+episode
+		if k.s <= 0 || k.e <= 0 {
+			continue
+		}
+
+		// Filter records for this episode (apply minSeeders)
+		validRecs := make([]*StreamRecord, 0, len(recs))
+		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, k.s, k.e)
+		
+		// Get per-entry minSeeders
+		_, _, entryMinSeeders := 0, -1.0, -1
+		if ts.cacheService != nil {
+			_, _, entryMinSeeders = ts.cacheService.getPruneConfigForCacheKey(cacheKey)
+			if entryMinSeeders < 0 {
+				entryMinSeeders = ts.cacheService.defaultMinSeeders
+			}
+		}
+
 		for _, r := range recs {
 			if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
 				continue
 			}
-			// Skip ambiguous groups without explicit season+episode
-			if k.s <= 0 || k.e <= 0 {
-				continue
-			}
-		// Apply per-entry minSeeders gating if configured
-		_, _, entryMinSeeders := 0, -1.0, -1
-		if ts.cacheService != nil {
-			_, _, entryMinSeeders = ts.cacheService.getPruneConfigForCacheKey(fmt.Sprintf("series_%s_s%02de%02d", imdbID, k.s, k.e))
-		}
-			if entryMinSeeders < 0 && ts.cacheService != nil {
-				entryMinSeeders = ts.cacheService.defaultMinSeeders
-			}
+			// Apply minSeeders gating
 			if entryMinSeeders > 0 && int(r.Torrent.Seeders) < entryMinSeeders {
 				continue
 			}
+			validRecs = append(validRecs, r)
+		}
+
+		if len(validRecs) == 0 {
+			continue
+		}
+
+		// Sort episode records by quality (best first)
+		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
+		for _, r := range validRecs {
+			adapters = append(adapters, &episodeStreamRecordAdapter{r})
+		}
+		sorted := utils.SortByQualityScore(adapters)
+		
+		// Convert back to StreamRecord slice
+		sortedRecs := make([]*StreamRecord, 0, len(sorted))
+		for _, adapter := range sorted {
+			if sa, ok := adapter.(*episodeStreamRecordAdapter); ok {
+				sortedRecs = append(sortedRecs, sa.r)
+			}
+		}
+
+		// OPTIMIZATION: Fetch InfoHash for this episode until we have pruneTopN records WITH InfoHash
+		// Process in order (best first) and stop once we have enough
+		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
+		
+		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
+			// Skip if already has InfoHash (from normalization or cache)
+			if sortedRecs[i].Torrent.InfoHash != "" {
+				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+				continue
+			}
+			
+			// Fetch InfoHash for this record
+			if fetchInfoHash(sortedRecs[i]) {
+				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+			}
+			// If fetch failed, continue to next record
+		}
+
+		if len(recordsWithInfoHash) == 0 {
+			log.Debugf("PersistResultsByEpisode: No records with InfoHash for %s S%02dE%02d, skipping", imdbID, k.s, k.e)
+			continue
+		}
+
+		// Build canonical records from records WITH InfoHash
+		canonical := make([]appmodel.CachedStreamRecord, 0, len(recordsWithInfoHash))
+		for _, r := range recordsWithInfoHash {
 			canonical = append(canonical, appmodel.CachedStreamRecord{
 				ContentType:    "series",
 				ID:             imdbID,
@@ -849,39 +1078,35 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				SearchBySeason: r.SearchBySeason,
 			})
 		}
-		if len(canonical) == 0 {
-			continue
-		}
+
 		data, err := json.Marshal(canonical)
 		if err != nil {
+			log.Warnf("PersistResultsByEpisode: failed to marshal %s: %v", cacheKey, err)
 			continue
 		}
+
 		// Build an episode-specific title so DB and UI can recognize episode rows
 		seriesTitle := canonical[0].MetaInfo.Name
 		if seriesTitle == "" {
 			seriesTitle = imdbID
 		}
 		title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, k.s, k.e)
-	// Determine key based on group
-	var cacheKey string
-	if k.s > 0 && k.e > 0 {
-		cacheKey = fmt.Sprintf("series_%s_s%02de%02d", imdbID, k.s, k.e)
-	} else if k.s > 0 {
-		cacheKey = fmt.Sprintf("series_%s_s%02d", imdbID, k.s)
-	} else {
-		// Skip ambiguous series-level entries
-		log.Debugf("PersistResultsByEpisode: Skipping ambiguous series-level group for %s", imdbID)
-		continue
-	}
+
 		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {
-			log.Infof("PersistResultsByEpisode: stored %d torrents under %s", len(canonical), cacheKey)
+			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d, had %d total)", 
+				len(canonical), cacheKey, pruneTopN, len(sortedRecs))
 			persistedAny = true
 		}
 	}
 	if !persistedAny {
-		log.Debugf("PersistResultsByEpisode: no episode-specific rows were persisted for %s", imdbID)
+		if len(records) > 0 {
+			log.Warnf("PersistResultsByEpisode: no episode-specific rows were persisted for %s (had %d input records)", imdbID, len(records))
+			// Return error if we had records but nothing was persisted
+			return fmt.Errorf("no records persisted for %s (all filtered out or missing InfoHash)", imdbID)
+		}
+		log.Debugf("PersistResultsByEpisode: no episode-specific rows were persisted for %s (no input records)", imdbID)
 	}
 	return nil
 }
@@ -951,22 +1176,21 @@ func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, err
 	return []*StreamRecord{r}, nil
 }
 
-// Adapter to implement FilterRecord for StreamRecord
-type streamRecordFilterAdapter struct {
+// streamRecordAdapter adapts StreamRecord for sorting in PersistResults (for movies)
+type streamRecordAdapter struct {
 	r *StreamRecord
 }
 
-func (a *streamRecordFilterAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
-func (a *streamRecordFilterAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
-func (a *streamRecordFilterAdapter) GetContentType() string              { return a.r.ContentType }
-func (a *streamRecordFilterAdapter) GetMetaInfoIMDB() uint {
-	if a.r.MetaInfo == nil {
-		return 0
-	}
-	return a.r.MetaInfo.IMDBID
+func (a *streamRecordAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
+func (a *streamRecordAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
+
+// episodeStreamRecordAdapter adapts StreamRecord for sorting in PersistResultsByEpisode
+type episodeStreamRecordAdapter struct {
+	r *StreamRecord
 }
-func (a *streamRecordFilterAdapter) GetRequestedSeason() int  { return a.r.Season }
-func (a *streamRecordFilterAdapter) GetRequestedEpisode() int { return a.r.Episode }
+
+func (a *episodeStreamRecordAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
+func (a *episodeStreamRecordAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
 
 // DownloadBestTorrent sends the best torrent to Transmission for downloading
 func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
@@ -1380,3 +1604,4 @@ func (ts *TorrentService) buildImprovedSearchQuery(title string, year int) strin
 
 	return query
 }
+

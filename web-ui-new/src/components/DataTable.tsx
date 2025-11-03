@@ -10,12 +10,14 @@ interface DataTableProps {
   onSelectAll: (checked: boolean) => void
   onToggleSelection: (row: CombinedRow, checked: boolean) => void
   onSort: (column: 'title' | 'type') => void
+  disableInteractions?: boolean
 }
 
 interface TorrentRowProps {
   row: CombinedRow
   isSelected: boolean
   onToggleSelection: (row: CombinedRow, checked: boolean) => void
+  disableInteractions?: boolean
 }
 
 interface EpisodeRowProps {
@@ -241,7 +243,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
   )
 }
 
-function TorrentRow({ row, isSelected, onToggleSelection }: TorrentRowProps) {
+function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }: TorrentRowProps) {
   const { showNotification } = useNotifications()
   const [expanded, setExpanded] = useState(false)
   const [showEpisodes, setShowEpisodes] = useState(false)
@@ -313,8 +315,22 @@ function TorrentRow({ row, isSelected, onToggleSelection }: TorrentRowProps) {
     try {
       // Use episode endpoint for series episodes, item endpoint for movies
       const endpoint = row.content_type === 'series' ? '/api/cache/episode' : '/api/cache/item'
-      const response = await api.get(`${endpoint}/${encodeURIComponent(row.cache_key || '')}/torrents`)
-      const data = response.data?.data || response.data
+      let response = await api.get(`${endpoint}/${encodeURIComponent(row.cache_key || '')}/torrents`)
+      let data = response.data?.data || response.data
+
+      // If backend returned mismatched imdb/title, resolve by imdb_id -> content -> cache_key
+      if (row.imdb_id && data?.imdb_id && data.imdb_id !== row.imdb_id) {
+        try {
+          const lookup = await api.get('/api/cache/content', { search: row.imdb_id, type: row.content_type, page: 1, limit: 50 })
+          const payload = lookup.data?.data || lookup.data
+          const entries = payload?.content || []
+          const match = entries.find((e: any) => e?.imdb_id === row.imdb_id && e?.content_type === row.content_type)
+          if (match?.cache_key) {
+            response = await api.get(`${endpoint}/${encodeURIComponent(match.cache_key)}/torrents`)
+            data = response.data?.data || response.data
+          }
+        } catch {}
+      }
       const rawTorrents = data.torrents || []
       
       // Transform raw torrents to TorrentDetail format
@@ -364,7 +380,7 @@ function TorrentRow({ row, isSelected, onToggleSelection }: TorrentRowProps) {
             <div style={{ flex: 1 }}>
             <button
                 onClick={handleExpand}
-                disabled={loadingTorrents}
+                disabled={loadingTorrents || !!disableInteractions}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -372,7 +388,7 @@ function TorrentRow({ row, isSelected, onToggleSelection }: TorrentRowProps) {
                   cursor: 'pointer',
                   textAlign: 'left',
                   width: '100%',
-                  opacity: loadingTorrents ? 0.5 : 1
+                  opacity: (loadingTorrents || !!disableInteractions) ? 0.5 : 1
                 }}
               >
                 <div style={{ 
@@ -546,7 +562,8 @@ export default function DataTable({
   selected,
   onSelectAll,
   onToggleSelection,
-  onSort
+  onSort,
+  disableInteractions
 }: DataTableProps) {
   const selectedCount = Object.keys(selected).length
   const allSelected = rows.length > 0 && selectedCount === rows.length
@@ -660,6 +677,7 @@ export default function DataTable({
                   row={row}
                   isSelected={!!selected[row.key]}
                   onToggleSelection={onToggleSelection}
+                  disableInteractions={disableInteractions}
                 />
               ))}
         </tbody>

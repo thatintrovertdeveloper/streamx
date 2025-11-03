@@ -2201,12 +2201,12 @@ func (h *CacheUIHandler) HandleFixMalformedIMDBIDs(c *fiber.Ctx) error {
 	// Run the malformed IMDB ID fix
 	stats := h.cacheOptimizationService.FixMalformedIMDBIDs()
 
-	return c.JSON(fiber.Map{
-		"status": "success",
-		"message": fmt.Sprintf("Malformed IMDB ID cleanup completed - scanned: %d, found: %d, fixed: %d, deleted: %d, failed: %d",
-			stats["scanned_entries"], stats["malformed_found"], stats["fixed_entries"], stats["deleted_entries"], stats["failed_fixes"]),
-		"stats": stats,
-	})
+    return c.JSON(fiber.Map{
+        "status": "success",
+        "message": fmt.Sprintf("Malformed IMDB ID cleanup completed - scanned: %d, found: %d, deleted: %d, failed: %d",
+            stats["scanned_entries"], stats["malformed_found"], stats["deleted_entries"], stats["failed_fixes"]),
+        "stats": stats,
+    })
 }
 
 // HandleFixAllCacheIssues runs all cache cleanup operations in sequence

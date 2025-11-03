@@ -1,8 +1,9 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
 import StatsGrid from '../components/StatsGrid'
+import './DatabaseTab.css'
 import DataTable from '../components/DataTable'
 import Pagination from '../components/Pagination'
 import ConfirmationDialog from '../components/ConfirmationDialog'
@@ -18,8 +19,10 @@ export default function DatabaseTab() {
   const [page, setPage] = useState(1)
   const [limit] = useState(50)
   const [useInternalScroll, setUseInternalScroll] = useState<boolean | undefined>(undefined)
+  const [useClientSidePagination, setUseClientSidePagination] = useState<boolean>(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
+  const [isDebouncing, setIsDebouncing] = useState(false)
   const [contentType, setContentType] = useState<string>('')
   const [selected, setSelected] = useState<Record<string, SelectedItem>>({})
   const [working, setWorking] = useState(false)
@@ -39,8 +42,137 @@ export default function DatabaseTab() {
   })
 
   const statsQuery = useCacheStats()
-  const listQuery = useCacheContent({ page, limit, submittedQuery, contentType, useClientSidePagination: true })
+  const listQuery = useCacheContent({ page, limit, submittedQuery, contentType, useClientSidePagination })
   useCacheSSE(queryClient)
+
+  // Debug panel flag (set VITE_ENABLE_DEBUG_UI=true to enable)
+  const debugEnabled = (import.meta as any).env?.VITE_ENABLE_DEBUG_UI === 'true'
+
+  // Limit concurrency for bulk operations to avoid overloading backend
+  const runWithConcurrency = async <T,>(items: T[], worker: (item: T) => Promise<void>, maxConcurrent = 5) => {
+    const queue = [...items]
+    const runners: Promise<void>[] = []
+    const runNext = async (): Promise<void> => {
+      const next = queue.shift()
+      if (next === undefined) return
+      await worker(next)
+      if (queue.length > 0) {
+        return runNext()
+      }
+    }
+    for (let i = 0; i < Math.min(maxConcurrent, queue.length); i++) {
+      runners.push(runNext())
+    }
+    await Promise.allSettled(runners)
+  }
+
+  // Resolve a single canonical cache_key for the selected entry (no broad imdb search)
+  const resolveCanonicalKey = async (candidateKey: string | undefined): Promise<string | null> => {
+    const safeKey = candidateKey || ''
+    if (!safeKey) return null
+    try {
+      const resp = await api.get<any>(`/api/cache/item/${encodeURIComponent(safeKey)}/torrents`)
+      const data = (resp.data && resp.data.data) ? resp.data.data : resp.data
+      const canonicalFromPayload = data?.cache_key
+      if (canonicalFromPayload && canonicalFromPayload !== safeKey) {
+        return canonicalFromPayload
+      }
+      return safeKey
+    } catch {
+      // If lookup fails, fallback to the candidate key
+      return safeKey
+    }
+  }
+
+  // Expand a key for deletion: if group key, fetch underlying keys; else return the key itself
+  const expandKeysForDeletion = async (candidateKey: string): Promise<string[]> => {
+    const safe = candidateKey || ''
+    if (!safe) return []
+    if (safe.startsWith('series_') || safe.startsWith('movie_')) {
+      // Guard against malformed IMDB IDs (avoid accidental cross-deletes)
+      const parts = safe.split('_')
+      const imdbPart = parts[1] || ''
+      const validImdb = /^tt\d{7,}$/.test(imdbPart)
+      if (!validImdb) {
+        // Do not expand if IMDB looks invalid; let backend no-op on group key
+        return [safe]
+      }
+      try {
+        const endpoint = safe.startsWith('series_') ? `/api/cache/series/${encodeURIComponent(safe)}` : `/api/cache/movies/${encodeURIComponent(safe)}`
+        const details = await api.get<any>(endpoint)
+        const data = details.data || {}
+        const fromEpisodes = Array.isArray(data.episodes) ? data.episodes : []
+        const fromItems = Array.isArray(data.items) ? data.items : []
+        const fromKeys = Array.isArray(data.keys) ? data.keys : []
+        const keys: string[] = []
+        for (const e of fromEpisodes) { if (e?.cache_key) keys.push(e.cache_key) }
+        for (const it of fromItems) { if (it?.cache_key) keys.push(it.cache_key) }
+        for (const k of fromKeys) { if (k?.cache_key) keys.push(k.cache_key) }
+        
+        // Also query debug endpoint to ensure we get ALL cache keys for this series IMDB
+        if (safe.startsWith('series_')) {
+          try {
+            const debugResp = await api.get<any>(`/api/cache/debug/series?imdbId=${encodeURIComponent(imdbPart)}`)
+            if (debugResp.data?.keys && Array.isArray(debugResp.data.keys)) {
+              for (const k32 of debugResp.data.keys) {
+                if (k32?.cache_key) keys.push(k32.cache_key)
+              }
+            }
+          } catch {}
+        }
+        
+        // Always include the root group key so the series/movie group row is removed too
+        keys.push(safe)
+        const unique = Array.from(new Set(keys))
+        if (unique.length > 0) return unique
+      } catch {}
+      // Fallback to attempt direct deletion of group key (backend may handle it in future)
+      return [safe]
+    }
+    // Not a group key: keep as-is
+    return [safe]
+  }
+
+  // Load persisted preferences on mount
+  useEffect(() => {
+    try {
+      const savedType = localStorage.getItem('dbtab.contentType')
+      const savedScroll = localStorage.getItem('dbtab.internalScroll')
+      const savedPagination = localStorage.getItem('dbtab.clientPagination')
+      if (savedType) setContentType(savedType)
+      if (savedScroll != null) setUseInternalScroll(savedScroll === '1' ? true : undefined)
+      if (savedPagination != null) setUseClientSidePagination(savedPagination === '1')
+    } catch {}
+  }, [])
+
+  // Persist preferences on change
+  useEffect(() => {
+    try {
+      localStorage.setItem('dbtab.contentType', contentType)
+      localStorage.setItem('dbtab.internalScroll', useInternalScroll ? '1' : '0')
+      localStorage.setItem('dbtab.clientPagination', useClientSidePagination ? '1' : '0')
+    } catch {}
+  }, [contentType, useInternalScroll, useClientSidePagination])
+
+  // Debounce search input and submit automatically
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setPage(1)
+      setSubmittedQuery(searchQuery.trim())
+      queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+      setIsDebouncing(false)
+    }, 350)
+    return () => clearTimeout(id)
+  }, [searchQuery])
+
+  // Auto-switch to server-side pagination when backend doesn't provide total or indicates more pages
+  useEffect(() => {
+    const total = (listQuery.data as any)?.total ?? null
+    const hasMore = (listQuery.data as any)?.hasMore ?? false
+    if ((total == null || hasMore) && useClientSidePagination) {
+      setUseClientSidePagination(false)
+    }
+  }, [listQuery.data])
 
   const cachedContent = (listQuery.data as any)?.content ?? []
   const totalCached = (listQuery.data as any)?.total ?? null
@@ -187,19 +319,28 @@ export default function DatabaseTab() {
 
 
   const handleDeleteSelected = async () => {
-        try {
-          setWorking(true)
-          for (const item of Object.values(selected)) {
-            if (item.source === 'cache' && item.cache_key) {
-          await api.delete(`/api/cache/content/${item.cache_key}`).then(r => r.data)
-            }
-          }
-          setSelected({})
-          await listQuery.refetch()
-        } finally {
-          setWorking(false)
+    try {
+      setWorking(true)
+      const items = Object.values(selected).filter(i => i.source === 'cache')
+      await runWithConcurrency(items, async (item) => {
+        const candidateKey = item.key || item.cache_key
+        if (!candidateKey) return
+        const keys = await expandKeysForDeletion(candidateKey)
+        for (const k of keys) {
+          const keyToDelete = await resolveCanonicalKey(k)
+          if (!keyToDelete) continue
+          await api.delete(`/api/cache/content/${encodeURIComponent(keyToDelete)}`)
         }
-      }
+      })
+      setSelected({})
+      // Give backend a moment to finalize before refetch to reduce flicker
+      await new Promise(r => setTimeout(r, 200))
+      await listQuery.refetch()
+      await statsQuery.refetch()
+    } finally {
+      setWorking(false)
+    }
+  }
 
 
   const handleFullPrune = async () => {
@@ -236,18 +377,16 @@ export default function DatabaseTab() {
       
       // Refresh each selected item individually
       // This queries indexers for each specific IMDB ID and adds new torrents
-      for (const item of Object.values(selected)) {
-        if (item.imdb_id) {
-          // Find the corresponding row to get the year
-          const row = combinedRows.find(r => r.key === item.key)
-          await api.post('/api/cache/refresh', {
-            imdb_id: item.imdb_id,
-            title: item.title,
-            content_type: item.content_type,
-            year: row?.year
-          })
-        }
-      }
+      await runWithConcurrency(Object.values(selected), async (item) => {
+        if (!item.imdb_id) return
+        const row = combinedRows.find(r => r.key === item.key)
+        await api.post('/api/cache/refresh', {
+          imdb_id: item.imdb_id,
+          title: item.title,
+          content_type: item.content_type,
+          year: row?.year
+        })
+      })
       
       showNotification('success', `Refreshed torrents for ${Object.keys(selected).length} items from indexers.`)
       setSelected({})
@@ -272,23 +411,18 @@ export default function DatabaseTab() {
       let successCount = 0
       let errorCount = 0
       
-      for (const item of Object.values(selected)) {
+      await runWithConcurrency(Object.values(selected), async (item) => {
         if (item.cache_key) {
           try {
-            // Use the new targeted refresh endpoint for specific cache keys
             const response = await api.post(`/api/cache/refresh/${encodeURIComponent(item.cache_key)}`)
-            
-            if (response.data?.status === 'success') {
-              successCount++
-            } else {
-              errorCount++
-            }
+            if (response.data?.status === 'success') successCount++; else errorCount++
           } catch (itemError) {
             console.error(`Failed to refresh ${item.title}:`, itemError)
             errorCount++
           }
-        } else if (item.imdb_id) {
-          // Fallback to full refresh if no cache key available
+          return
+        }
+        if (item.imdb_id) {
           try {
             const row = combinedRows.find(r => r.key === item.key)
             const response = await api.post('/api/cache/refresh', {
@@ -297,18 +431,13 @@ export default function DatabaseTab() {
               content_type: item.content_type,
               year: row?.year
             })
-            
-            if (response.data?.status === 'success') {
-              successCount++
-            } else {
-              errorCount++
-            }
+            if (response.data?.status === 'success') successCount++; else errorCount++
           } catch (itemError) {
             console.error(`Failed to refresh ${item.title}:`, itemError)
             errorCount++
           }
         }
-      }
+      })
       
       if (successCount > 0) {
         showNotification('success', `Force refreshed ${successCount} items. ${errorCount > 0 ? `${errorCount} failed.` : ''}`)
@@ -333,12 +462,10 @@ export default function DatabaseTab() {
     
     try {
       setWorking(true)
-      for (const item of seriesItems) {
-        if (item.imdb_id) {
-          // Use the correct endpoint for requesting missing episodes
-          await api.post(`/api/cache/series/${item.imdb_id}/request-missing`)
-        }
-      }
+      await runWithConcurrency(seriesItems, async (item) => {
+        if (!item.imdb_id) return
+        await api.post(`/api/cache/series/${item.imdb_id}/request-missing`)
+      })
       showNotification('success', `Finding missing episodes for ${seriesItems.length} series.`)
       setSelected({})
       await listQuery.refetch()
@@ -351,8 +478,8 @@ export default function DatabaseTab() {
 
 
   return (
-    <div>
-      <h2>Dashboard</h2>
+    <div className={useInternalScroll ? 'dbtab-container scroll-internal' : 'dbtab-container'}>
+      <h2>Database</h2>
 
       <StatsGrid
         movies={statsQuery.data?.total_movies ?? 0}
@@ -361,40 +488,65 @@ export default function DatabaseTab() {
         dbSize={statsQuery.data?.database_size_mb ?? 0}
       />
 
+      {/* Debug Panel - optional */}
+      {debugEnabled && (
+      <div className="dbtab-debug">
+        <h4 style={{ margin: '0 0 8px 0' }}>Debug Info</h4>
+        <pre className="dbtab-debug-pre">{JSON.stringify(statsQuery.data, null, 2)}</pre>
+        <div className="dbtab-debug-actions">
+          <button 
+            className="btn btn-sm btn-secondary" 
+            onClick={async () => {
+              try {
+                const response = await api.get('/api/cache/debug')
+                console.log('Debug response:', response.data)
+                alert('Debug info logged to console')
+              } catch (error) {
+                console.error('Debug error:', error)
+                alert('Debug failed: ' + error)
+              }
+            }}
+          >
+            Debug Database
+          </button>
+          <button 
+            className="btn btn-sm btn-secondary" 
+            onClick={async () => {
+              try {
+                console.log('Testing pagination...')
+                const page1 = await api.get('/api/cache/content', { page: 1, limit: 5 })
+                const page2 = await api.get('/api/cache/content', { page: 2, limit: 5 })
+                console.log('Page 1:', page1.data)
+                console.log('Page 2:', page2.data)
+                alert('Pagination test logged to console')
+              } catch (error) {
+                console.error('Pagination test error:', error)
+                alert('Pagination test failed: ' + error)
+              }
+            }}
+          >
+            Test Pagination
+          </button>
+        </div>
+      </div>
+      )}
+
       {/* Simple Search Form */}
-      <form onSubmit={handleSubmit} style={{ 
-        marginBottom: '20px', 
-        display: 'flex', 
-        gap: '10px', 
-        alignItems: 'center',
-        width: '100%'
-      }}>
+      <form onSubmit={handleSubmit} className="dbtab-search-form">
         <input
           type="search"
           placeholder="Search cached content..."
           value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-          style={{ 
-            padding: '8px 12px', 
-            border: '1px solid #374151', 
-            borderRadius: '4px', 
-            backgroundColor: '#1f2937', 
-            color: '#f9fafb',
-            flex: '1',
-            minWidth: '200px'
-          }}
+          onChange={e => { setSearchQuery(e.target.value); setIsDebouncing(true) }}
+          className="dbtab-input"
         />
+        {(isDebouncing || listQuery.isFetching) && (
+          <span className="dbtab-loading" aria-live="polite">Loading…</span>
+        )}
         <select
           value={contentType}
           onChange={e => setContentType(e.target.value)}
-          style={{ 
-            padding: '8px 12px', 
-            border: '1px solid #374151', 
-            borderRadius: '4px', 
-            backgroundColor: '#1f2937', 
-            color: '#f9fafb',
-            minWidth: '120px'
-          }}
+          className="dbtab-select"
         >
           <option value="">All types</option>
           <option value="movie">Movies</option>
@@ -402,48 +554,22 @@ export default function DatabaseTab() {
         </select>
         <button 
           type="submit" 
-          style={{ 
-            padding: '8px 16px', 
-            backgroundColor: '#3b82f6', 
-            color: 'white', 
-            border: 'none', 
-            borderRadius: '4px',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap'
-          }}
+          className="dbtab-primary-btn"
         >
           Search Cache
         </button>
       </form>
 
       {/* Simple Bulk Actions */}
-      <div style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        marginBottom: '20px',
-        padding: '15px',
-        backgroundColor: '#1f2937',
-        borderRadius: '8px',
-        border: '1px solid #374151'
-      }}>
-        <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
+      <div className="dbtab-toolbar">
+        <div className="dbtab-toolbar-left">
           {/* Action buttons */}
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <div className="dbtab-actions">
               <button
                 disabled={Object.keys(selected).length === 0 || working}
                 onClick={handleRenewTorrents}
                 title="Renew torrents for selected items - adds new torrents without removing existing ones"
-                style={{ 
-                  padding: '6px 12px', 
-                  backgroundColor: '#3b82f6', 
-                  color: 'white', 
-                  border: 'none', 
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
-                }}
+                className={"dbtab-btn btn-blue" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
               >
                 Renew Torrents
               </button>
@@ -452,16 +578,7 @@ export default function DatabaseTab() {
               disabled={Object.keys(selected).length === 0 || working}
               onClick={handleForceRefresh}
               title="Force refresh selected items - bypasses existing cache and queries indexers again for new torrents"
-              style={{ 
-                padding: '6px 12px', 
-                backgroundColor: '#f59e0b', 
-                color: 'white', 
-                border: 'none', 
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontSize: '14px',
-                opacity: (Object.keys(selected).length === 0 || working) ? 0.5 : 1
-              }}
+              className={"dbtab-btn btn-amber" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
             >
               Force Refresh
             </button>
@@ -469,16 +586,7 @@ export default function DatabaseTab() {
             <button
               disabled={Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working}
               onClick={handleFindMissing}
-              style={{ 
-                padding: '6px 12px', 
-                backgroundColor: '#8b5cf6', 
-                color: 'white', 
-                border: 'none', 
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontSize: '14px',
-                opacity: (Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working) ? 0.5 : 1
-              }}
+              className={"dbtab-btn btn-purple" + ((Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working) ? ' disabled' : '')}
             >
               Find Missing
               </button>
@@ -486,16 +594,7 @@ export default function DatabaseTab() {
               <button
               disabled={Object.values(selected).filter(item => item.source === 'cache').length === 0 || working}
               onClick={handleDeleteSelected}
-              style={{ 
-                padding: '6px 12px', 
-                backgroundColor: '#dc2626', 
-                color: 'white', 
-                border: 'none', 
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontSize: '14px',
-                opacity: (Object.values(selected).filter(item => item.source === 'cache').length === 0 || working) ? 0.5 : 1
-              }}
+              className={"dbtab-btn btn-red" + ((Object.values(selected).filter(item => item.source === 'cache').length === 0 || working) ? ' disabled' : '')}
             >
               Delete selected
               </button>
@@ -503,36 +602,33 @@ export default function DatabaseTab() {
               <button
               disabled={working}
               onClick={handleFullPrune}
-              style={{ 
-                padding: '6px 12px', 
-                backgroundColor: '#ea580c', 
-                color: 'white', 
-                border: 'none', 
-                borderRadius: '4px',
-                cursor: 'pointer',
-                fontSize: '14px',
-                opacity: working ? 0.5 : 1
-              }}
+              className={"dbtab-btn btn-orange" + (working ? ' disabled' : '')}
             >
               Full DB Prune
               </button>
           </div>
 
           {working && (
-            <div style={{ color: '#fbbf24', fontSize: '14px' }}>
-              Working…
-            </div>
+            <div className="dbtab-working">Working…</div>
           )}
             </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <label style={{ color: '#d1d5db', fontSize: '14px' }}>Internal table scroll</label>
+        <div className="dbtab-toolbar-right">
+          <label className="dbtab-label">Internal table scroll</label>
                 <input
                   type="checkbox"
                   checked={!!useInternalScroll}
             onChange={e => setUseInternalScroll(e.currentTarget.checked ? true : undefined)}
-            style={{ transform: 'scale(1.2)' }}
+            className="dbtab-checkbox"
                 />
+          <div className="dbtab-divider" />
+          <label className="dbtab-label">Client-side pagination</label>
+          <input
+            type="checkbox"
+            checked={useClientSidePagination}
+            onChange={e => setUseClientSidePagination(e.currentTarget.checked)}
+            className="dbtab-checkbox"
+          />
             </div>
           </div>
 
@@ -544,6 +640,7 @@ export default function DatabaseTab() {
                 onSelectAll={handleSelectAll}
                 onToggleSelection={toggleSelection}
                 onSort={handleHeaderSort}
+                disableInteractions={working}
               />
 
       {/* Simple Pagination */}
@@ -556,17 +653,8 @@ export default function DatabaseTab() {
               totalPages = page + (hasMoreCached ? 1 : 0)
             }
             return (
-          <div style={{ 
-            display: 'flex', 
-            justifyContent: 'space-between', 
-            alignItems: 'center', 
-            marginTop: '20px',
-            padding: '15px',
-            backgroundColor: '#1f2937',
-            borderRadius: '8px',
-            border: '1px solid #374151'
-          }}>
-            <div style={{ color: '#d1d5db', fontSize: '14px' }}>
+          <div className="dbtab-pagination">
+            <div className="dbtab-pageinfo">
               Showing {visibleRows.length} of {totalCached || 'unknown'} entries
                 </div>
                 <Pagination

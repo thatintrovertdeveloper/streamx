@@ -5,33 +5,56 @@ export function useCacheSSE(queryClient: QueryClient) {
   useEffect(() => {
     if (typeof window === 'undefined') return
     let es: EventSource | null = null
-    try {
-      es = new EventSource('/api/events')
-    } catch (err) {
-      return
-    }
+    let retries = 0
+    let closed = false
 
-    const handleUpdate = (ev: MessageEvent) => {
+    const connect = () => {
+      if (closed) return
       try {
-        const payload = JSON.parse((ev as any).data || '{}')
-        if (payload.action === 'upsert' || payload.action === 'delete') {
-          queryClient.invalidateQueries({ queryKey: ['cache-content'] })
-          queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
-        }
+        es = new EventSource('/api/events')
       } catch (err) {
-        // ignore
+        scheduleReconnect()
+        return
+      }
+
+      const handleUpdate = (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse((ev as any).data || '{}')
+          if (payload.action === 'upsert' || payload.action === 'delete') {
+            queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+            queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      es.addEventListener('cache_updated', handleUpdate)
+      es.addEventListener('cache_deleted', handleUpdate)
+
+      es.onerror = () => {
+        try { es?.close() } catch {}
+        es = null
+        scheduleReconnect()
       }
     }
 
-    es.addEventListener('cache_updated', handleUpdate)
-    es.addEventListener('cache_deleted', handleUpdate)
-
-    es.onerror = () => {
-      if (es) { try { es.close() } catch {} }
-      es = null
+    const scheduleReconnect = () => {
+      if (closed) return
+      const delay = Math.min(30000, 1000 * Math.pow(2, retries))
+      retries += 1
+      setTimeout(() => {
+        connect()
+      }, delay)
     }
 
-    return () => { if (es) { try { es.close() } catch {} } }
+    connect()
+
+    return () => {
+      closed = true
+      try { es?.close() } catch {}
+      es = null
+    }
   }, [queryClient])
 }
 

@@ -192,9 +192,8 @@ func (cs *CacheService) SetPruneConfig(cacheKey string, topN int) error {
 // getPruneConfigForCacheKey returns per-entry pruneTopN, minScore and minSeeders.
 // minScore returns user's MinScore setting if unset. minSeeders returns -1 if unset.
 func (cs *CacheService) getPruneConfigForCacheKey(cacheKey string) (int, float64, int) {
-	// Use user's MinScore setting as default instead of -1
-	defaultUserConfig := config.DefaultUserConfig()
-	defaultMin := defaultUserConfig.MinScore
+	// Use 30.0 as default MinScore (DefaultUserConfig uses -999 as sentinel, so use actual default)
+	defaultMin := 30.0
 	if cs.database == nil {
 		return cs.defaultPruneTopNOrDefault(), defaultMin, -1
 	}
@@ -613,9 +612,7 @@ func (cs *CacheService) WarmCache(prowlarrClient *prowlarr.Prowlarr) {
 
 	log.Debug("Cache warming: Starting background cache warming process")
 	go cs.WarmProwlarrCache(prowlarrClient)
-	if cs.traktService != nil {
-		go cs.traktService.WarmTraktCache()
-	}
+	// Trakt cache warming moved to run before nightly precache instead of at startup
 
 	// Smart startup pre-cache: Only run full pre-cache if database is empty/new
 	if cs.database != nil {
@@ -840,20 +837,7 @@ func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
 func (cs *CacheService) StartCacheCleanup() {
 	log.Info("Cache maintenance: Starting cache maintenance service (keeping all cache forever, refresh-only strategy)")
 
-	// Perform maintenance immediately on startup
-	go func() {
-		time.Sleep(30 * time.Second) // Wait for startup to complete
-		cs.CleanupCaches()
-	}()
-
-	// Set up daily maintenance (performs refresh operations, no deletion)
-	// All cache types are kept forever under new refresh-only strategy
-	ticker := time.NewTicker(24 * time.Hour) // Daily maintenance checks
-	go func() {
-		for range ticker.C {
-			cs.CleanupCaches()
-		}
-	}()
+	// Cleanup is triggered after nightly pre-cache; no cron ticker.
 }
 
 // CleanupCaches performs cache cleanup operations

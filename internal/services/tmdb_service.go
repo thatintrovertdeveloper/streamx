@@ -3,10 +3,12 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
 
+	"gitlab.com/dx616b/streamx/internal/cinemeta"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
@@ -18,13 +20,16 @@ import (
 
 // TMDBService handles TMDB-related operations
 type TMDBService struct {
-	tmdbClient        *tmdb.TMDB
-	tmdbCache         *tmdb.TMDBCache
-	database          *database.Database
-	prowlarrClient    *prowlarr.Prowlarr
-	userData          UserDataInterface
-	filteringService  *FilteringService
-	filteringPipeline *FilteringPipeline
+	tmdbClient       *tmdb.TMDB
+	tmdbCache        *tmdb.TMDBCache
+	database         *database.Database
+	prowlarrClient   *prowlarr.Prowlarr
+	cinemetaClient   *cinemeta.CineMeta
+	userData         UserDataInterface
+	filteringService *FilteringService
+	moviePipeline    *MovieFilteringPipeline
+	seriesPipeline   *SeriesFilteringPipeline
+	torrentService   *TorrentService
 }
 
 // NewTMDBService creates a new TMDB service instance
@@ -39,12 +44,14 @@ func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClie
 	}
 
 	return &TMDBService{
-		tmdbClient:        tmdbClient,
-		tmdbCache:         tmdbCache,
-		database:          database,
-		prowlarrClient:    prowlarrClient,
-		filteringService:  GetFilteringService(),
-		filteringPipeline: nil, // Will be set when user data is available
+		tmdbClient:       tmdbClient,
+		tmdbCache:        tmdbCache,
+		database:         database,
+		prowlarrClient:   prowlarrClient,
+		filteringService: GetFilteringService(),
+		moviePipeline:    nil, // Will be set when user data is available
+		seriesPipeline:   nil, // Will be set when user data is available
+		torrentService:   nil, // Will be set via SetTorrentService
 	}
 }
 
@@ -61,16 +68,32 @@ func (ts *TMDBService) SetUserData(ud UserDataInterface) {
 // setUserDataInternal is the internal implementation (implements userDataSetter interface)
 func (ts *TMDBService) setUserDataInternal(ud UserDataInterface) {
 	ts.userData = ud
-	// Create pipeline adapter for the user data
+	// Create movie and series pipelines for the user data
 	if ud != nil {
-		// Convert UserDataInterface to PipelineUserDataInterface
+		var pipelineUserData PipelineUserDataInterface
 		if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
-			ts.filteringPipeline = NewFilteringPipeline(adapter)
+			pipelineUserData = adapter
 		} else {
 			// Create a wrapper adapter
-			ts.filteringPipeline = NewFilteringPipeline(&UserDataToPipelineAdapter{ud})
+			pipelineUserData = &UserDataToPipelineAdapter{ud}
 		}
+		// Create movie and series pipelines
+		ts.moviePipeline = NewMovieFilteringPipeline(pipelineUserData)
+		ts.seriesPipeline = NewSeriesFilteringPipeline(pipelineUserData)
+	} else {
+		ts.moviePipeline = nil
+		ts.seriesPipeline = nil
 	}
+}
+
+// SetTorrentService sets the torrent service for persistence operations
+func (ts *TMDBService) SetTorrentService(torrentService *TorrentService) {
+	ts.torrentService = torrentService
+}
+
+// SetCinemetaClient sets the Cinemeta client for IMDB ID lookups
+func (ts *TMDBService) SetCinemetaClient(cinemetaClient *cinemeta.CineMeta) {
+	ts.cinemetaClient = cinemetaClient
 }
 
 // StartNightlyPreCaching starts the nightly TMDB pre-caching routine
@@ -315,12 +338,26 @@ func (ts *TMDBService) preCacheTMDBMoviesFromList(movies []tmdb.TMDBMovie, sourc
 			},
 		}
 
+		// Try to get IMDB ID from Cinemeta using TMDB ID
+		imdbID := uint(0)
+		if ts.cinemetaClient != nil {
+			tmdbIDStr := strconv.Itoa(movie.ID)
+			if metaInfoFromCine, err := ts.cinemetaClient.GetMovieById(tmdbIDStr); err == nil && metaInfoFromCine != nil {
+				imdbID = metaInfoFromCine.IMDBID
+				log.Debugf("TMDB Service: Got IMDB ID %s for TMDB movie %d (%s) from Cinemeta",
+					fmt.Sprintf("tt%d", imdbID), movie.ID, movie.Title)
+			} else {
+				log.Debugf("TMDB Service: Failed to get IMDB ID from Cinemeta for TMDB movie %d (%s): %v",
+					movie.ID, movie.Title, err)
+			}
+		}
+
 		// Create MetaInfo for torrent search
 		metaInfo := &appmodel.MetaInfo{
 			Name:     movie.Title,
 			FromYear: traktMovie.Year,
 			ToYear:   traktMovie.Year,
-			IMDBID:   0, // TMDB doesn't provide IMDB ID directly
+			IMDBID:   imdbID,
 		}
 
 		// Pre-cache torrents for this movie
@@ -366,12 +403,26 @@ func (ts *TMDBService) preCacheTMDBShowsFromList(shows []tmdb.TMDBTVShow, source
 			},
 		}
 
+		// Try to get IMDB ID from Cinemeta using TMDB ID
+		imdbID := uint(0)
+		if ts.cinemetaClient != nil {
+			tmdbIDStr := strconv.Itoa(show.ID)
+			if metaInfoFromCine, err := ts.cinemetaClient.GetSeriesById(tmdbIDStr); err == nil && metaInfoFromCine != nil {
+				imdbID = metaInfoFromCine.IMDBID
+				log.Debugf("TMDB Service: Got IMDB ID %s for TMDB series %d (%s) from Cinemeta",
+					fmt.Sprintf("tt%d", imdbID), show.ID, show.Name)
+			} else {
+				log.Debugf("TMDB Service: Failed to get IMDB ID from Cinemeta for TMDB series %d (%s): %v",
+					show.ID, show.Name, err)
+			}
+		}
+
 		// Create MetaInfo for torrent search
 		metaInfo := &appmodel.MetaInfo{
 			Name:     show.Name,
 			FromYear: traktShow.Year,
 			ToYear:   traktShow.Year,
-			IMDBID:   0, // TMDB doesn't provide IMDB ID directly
+			IMDBID:   imdbID,
 		}
 
 		// Pre-cache torrents for this TV show
@@ -390,18 +441,27 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		return
 	}
 
-	// Create cache key for TV show
-	cacheKey := fmt.Sprintf("series_%s_%d", metaInfo.Name, metaInfo.FromYear)
+	// Cache keys must use IMDB ID only - skip if not available
+	if metaInfo.IMDBID == 0 {
+		log.Debugf("TMDB Service: Skipping TV show %s (%d) - no IMDB ID available (required for cache key)", metaInfo.Name, metaInfo.FromYear)
+		return
+	}
 
-	// Check if already cached (unless force refresh)
-	if !forceRefresh && ts.database != nil {
-		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
-			log.Debugf("TMDB Service: TV show %s (%d) already cached, skipping", metaInfo.Name, metaInfo.FromYear)
-			return
+	// Check if entire series is already cached and FRESH
+	cacheKey := fmt.Sprintf("series_tt%d", metaInfo.IMDBID)
+	if ts.database != nil {
+		// Check cache age - refresh if older than 30 days to capture new torrents/episodes
+		// GetTorrentCacheAge handles series by checking episode entries
+		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+			if cacheAge < 30*24 { // Less than 30 days old
+				log.Debugf("TMDB Service: TV show %s (%d) cached %.1f hours ago, skipping (fresh)", metaInfo.Name, metaInfo.FromYear, cacheAge)
+				return
+			}
+			log.Infof("TMDB Service: TV show %s (%d) cached %.1f days ago, refreshing to get new episodes/torrents", metaInfo.Name, metaInfo.FromYear, cacheAge/24)
 		}
 	}
 
-	log.Debugf("TMDB Service: Pre-caching torrents for TV show %s (%d) from %s", metaInfo.Name, metaInfo.FromYear, source)
+	log.Infof("TMDB Service: Pre-caching entire series %s (%d) - storing all episodes", metaInfo.Name, metaInfo.FromYear)
 
 	// Search for torrents with improved search terms
 	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
@@ -427,9 +487,15 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		// Parse torrent title to get metadata
 		titleInfo := titleparser.Parse(torrent.Title)
 
+		// ID field must use IMDB ID only
+		if metaInfo.IMDBID == 0 {
+			log.Debugf("TMDB Service: Skipping torrent record for TV show %s - no IMDB ID", metaInfo.Name)
+			continue
+		}
+		recordID := fmt.Sprintf("series_tt%d", metaInfo.IMDBID)
 		record := appmodel.CachedStreamRecord{
 			ContentType: "series",
-			ID:          fmt.Sprintf("series_%s_%d", metaInfo.Name, metaInfo.FromYear),
+			ID:          recordID,
 			MetaInfo:    metaInfo,
 			Torrent:     torrent,
 			TitleInfo:   titleInfo,
@@ -437,36 +503,107 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		allRecords = append(allRecords, record)
 	}
 
-	// Use unified filtering pipeline
+	// Use series-specific filtering pipeline
 	var filteredRecords []appmodel.CachedStreamRecord
-	if ts.filteringPipeline != nil {
+	var result FilteringResult
+	if ts.seriesPipeline != nil {
 		options := PreCachingOptions()
 		options.ContentType = "series"
-		options.ContentID = "" // TMDB doesn't provide IMDB ID
+		// Use IMDB ID from metaInfo if available (from Cinemeta lookup)
+		if metaInfo.IMDBID != 0 {
+			options.ContentID = fmt.Sprintf("tt%d", metaInfo.IMDBID)
+		} else {
+			options.ContentID = "" // No IMDB ID available
+		}
 		options.LogFiltering = true
 
-		// Process through unified pipeline
-		filteredRecords, result := ts.filteringPipeline.ProcessCachedStreamRecords(allRecords, options)
+		// Process through series pipeline (it will group by episode internally)
+		filteredRecords, result = ts.seriesPipeline.ProcessCachedStreamRecords(allRecords, options)
 
-		log.Infof("TMDB Service: Pipeline processed %d → %d torrents for TV show %s (filtered: %d, final: %d)",
+		log.Infof("TMDB Service: Series pipeline processed %d → %d torrents for TV show %s (filtered: %d, final: %d)",
 			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
+
+		// If all filtered out, apply fallback for pre-cache (should always cache something)
+		if len(filteredRecords) == 0 && len(allRecords) > 0 {
+			log.Warnf("TMDB Service: All %d torrents filtered out for %s, applying fallback (top 10)", len(allRecords), metaInfo.Name)
+			// Sort by seeders and take top N as fallback
+			sort.Slice(allRecords, func(i, j int) bool {
+				if allRecords[i].Torrent != nil && allRecords[j].Torrent != nil {
+					return allRecords[i].Torrent.Seeders > allRecords[j].Torrent.Seeders
+				}
+				return false
+			})
+			topN := 10
+			if len(allRecords) < topN {
+				topN = len(allRecords)
+			}
+			filteredRecords = allRecords[:topN]
+			log.Debugf("TMDB Service: Fallback returned %d records for %s", len(filteredRecords), metaInfo.Name)
+		}
 	} else {
 		// No filtering pipeline available, use all records
 		filteredRecords = allRecords
-		log.Debugf("TMDB Service: No filtering pipeline available, caching all %d torrents for TV show %s", len(allRecords), metaInfo.Name)
+		log.Debugf("TMDB Service: No series pipeline available, caching all %d torrents for TV show %s", len(allRecords), metaInfo.Name)
 	}
 
-	// Cache the filtered results
-	if ts.database != nil && len(filteredRecords) > 0 {
+	// Convert to StreamRecord format for persistence
+	if ts.torrentService != nil && len(filteredRecords) > 0 {
+		filtered := make([]*StreamRecord, 0, len(filteredRecords))
+
+		// IMDB ID must come from Cinemeta (already in metaInfo from TMDB->Cinemeta lookup)
+		// No fallback to torrent extraction - Cinemeta is the authoritative source
+		if metaInfo.IMDBID == 0 {
+			log.Warnf("TMDB Service: Skipping persistence for TV show %s - no IMDB ID from Cinemeta (required for cache key)", metaInfo.Name)
+			return
+		}
+		extractedIMDBID := fmt.Sprintf("tt%d", metaInfo.IMDBID)
+		log.Debugf("TMDB Service: Using IMDB ID %s from Cinemeta for TV show %s", extractedIMDBID, metaInfo.Name)
+
+		for _, cached := range filteredRecords {
+			record := &StreamRecord{
+				ContentType: cached.ContentType,
+				ID:          cached.ID,
+				Season:      cached.Season,
+				Episode:     cached.Episode,
+				MetaInfo:    cached.MetaInfo,
+				Torrent:     cached.Torrent,
+				TitleInfo:   cached.TitleInfo,
+				Prowlarr:    ts.prowlarrClient,
+			}
+			filtered = append(filtered, record)
+		}
+
+		// Use PersistResultsByEpisode for series (episode grouping + InfoHash optimization)
+		// Use extracted IMDB ID if found
+		if err := ts.torrentService.PersistResultsByEpisode("series", extractedIMDBID, filtered); err != nil {
+			log.Warnf("TMDB Service: Persist by episode failed: %v", err)
+		} else {
+			if extractedIMDBID != "" {
+				log.Infof("TMDB Service: Successfully cached torrents for TV show %s (%s) with IMDB ID %s", metaInfo.Name, source, extractedIMDBID)
+			} else {
+				log.Infof("TMDB Service: Successfully cached torrents for TV show %s (%s) (no IMDB ID found in torrents)", metaInfo.Name, source)
+			}
+		}
+	} else if len(filteredRecords) > 0 {
+		// Fallback to direct database persistence if torrentService not available
+		// IMDB ID must come from Cinemeta - no fallback to torrent extraction
+		if metaInfo.IMDBID == 0 {
+			log.Warnf("TMDB Service: Skipping fallback persistence for TV show %s - no IMDB ID from Cinemeta", metaInfo.Name)
+			return
+		}
+		fallbackIMDBID := fmt.Sprintf("tt%d", metaInfo.IMDBID)
+
 		data, err := json.Marshal(filteredRecords)
 		if err != nil {
 			log.Errorf("TMDB Service: Failed to marshal torrent records for %s: %v", searchQuery, err)
 			return
 		}
 
+		// Use base cache key for fallback persistence (though episodes should be persisted via PersistResultsByEpisode)
+		fallbackCacheKey := fmt.Sprintf("series_tt%d", metaInfo.IMDBID)
 		err = ts.database.SetTorrentResults(
-			cacheKey,
-			"", // IMDB ID not available from TMDB
+			fallbackCacheKey,
+			fallbackIMDBID,
 			metaInfo.Name,
 			"series",
 			data,
@@ -492,16 +629,29 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		return
 	}
 
-	// Create cache key for movie
-	cacheKey := fmt.Sprintf("movie_%s_%d", metaInfo.Name, metaInfo.FromYear)
+	// Cache keys must use IMDB ID only - skip if not available
+	if metaInfo.IMDBID == 0 {
+		log.Debugf("TMDB Service: Skipping movie %s (%d) - no IMDB ID available (required for cache key)", metaInfo.Name, metaInfo.FromYear)
+		return
+	}
 
-	// Check if already cached (unless force refresh)
+	// Check if already cached and FRESH (unless force refresh)
+	cacheKey := fmt.Sprintf("movie_tt%d", metaInfo.IMDBID)
 	if !forceRefresh && ts.database != nil {
-		if _, err := ts.database.GetTorrentResults(cacheKey); err == nil {
-			log.Debugf("TMDB Service: Movie %s (%d) already cached, skipping", metaInfo.Name, metaInfo.FromYear)
-			return
+		// Check cache age - refresh if older than 30 days to capture new torrents
+		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+			if cacheAge < 30*24 { // Less than 30 days old
+				log.Debugf("TMDB Service: Movie %s (%d) cached %.1f hours ago, skipping (fresh)", metaInfo.Name, metaInfo.FromYear, cacheAge)
+				return
+			}
+			log.Infof("TMDB Service: Movie %s (%d) cached %.1f days ago, refreshing to get new torrents", metaInfo.Name, metaInfo.FromYear, cacheAge/24)
+		} else {
+			// Cache doesn't exist - need to create it
+			log.Debugf("TMDB Service: Movie %s (%d) not in cache, will create", metaInfo.Name, metaInfo.FromYear)
 		}
 	}
+
+	log.Infof("TMDB Service: Pre-caching torrents for %s (%d)%s", metaInfo.Name, metaInfo.FromYear, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	// Search for torrents with improved search query
 	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
@@ -551,9 +701,15 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		// Parse torrent title to get metadata
 		titleInfo := titleparser.Parse(torrent.Title)
 
+		// ID field must use IMDB ID only
+		if metaInfo.IMDBID == 0 {
+			log.Debugf("TMDB Service: Skipping torrent record for movie %s - no IMDB ID", metaInfo.Name)
+			continue
+		}
+		recordID := fmt.Sprintf("movie_tt%d", metaInfo.IMDBID)
 		record := appmodel.CachedStreamRecord{
 			ContentType: "movie",
-			ID:          fmt.Sprintf("movie_%s_%d", metaInfo.Name, metaInfo.FromYear),
+			ID:          recordID,
 			MetaInfo:    metaInfo,
 			Torrent:     torrent,
 			TitleInfo:   titleInfo,
@@ -561,27 +717,78 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		allRecords = append(allRecords, record)
 	}
 
-	// Use unified filtering pipeline
+	// Use movie-specific filtering pipeline
 	var filteredRecords []appmodel.CachedStreamRecord
-	if ts.filteringPipeline != nil {
+	var result FilteringResult
+	if ts.moviePipeline != nil {
 		options := PreCachingOptions()
 		options.ContentType = "movie"
-		options.ContentID = "" // TMDB doesn't provide IMDB ID
+		// Use IMDB ID from metaInfo if available (from Cinemeta lookup)
+		if metaInfo.IMDBID != 0 {
+			options.ContentID = fmt.Sprintf("tt%d", metaInfo.IMDBID)
+		} else {
+			options.ContentID = "" // No IMDB ID available
+		}
 		options.LogFiltering = true
 
-		// Process through unified pipeline
-		filteredRecords, result := ts.filteringPipeline.ProcessCachedStreamRecords(allRecords, options)
+		// Process through movie pipeline
+		filteredRecords, result = ts.moviePipeline.ProcessCachedStreamRecords(allRecords, options)
 
-		log.Infof("TMDB Service: Pipeline processed %d → %d torrents for %s (filtered: %d, final: %d)",
+		log.Infof("TMDB Service: Movie pipeline processed %d → %d torrents for %s (filtered: %d, final: %d)",
 			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
 	} else {
 		// No filtering pipeline available, use all records
 		filteredRecords = allRecords
-		log.Debugf("TMDB Service: No filtering pipeline available, caching all %d torrents for %s", len(allRecords), metaInfo.Name)
+		log.Debugf("TMDB Service: No movie pipeline available, caching all %d torrents for %s", len(allRecords), metaInfo.Name)
 	}
 
-	// Cache the filtered results
-	if ts.database != nil && len(filteredRecords) > 0 {
+	// Convert to StreamRecord format for persistence
+	if ts.torrentService != nil && len(filteredRecords) > 0 {
+		filtered := make([]*StreamRecord, 0, len(filteredRecords))
+
+		// IMDB ID must come from Cinemeta (already in metaInfo from TMDB->Cinemeta lookup)
+		// No fallback to torrent extraction - Cinemeta is the authoritative source
+		if metaInfo.IMDBID == 0 {
+			log.Warnf("TMDB Service: Skipping persistence for movie %s - no IMDB ID from Cinemeta (required for cache key)", metaInfo.Name)
+			return
+		}
+		extractedIMDBID := fmt.Sprintf("tt%d", metaInfo.IMDBID)
+		log.Debugf("TMDB Service: Using IMDB ID %s from Cinemeta for movie %s", extractedIMDBID, metaInfo.Name)
+
+		for _, cached := range filteredRecords {
+			record := &StreamRecord{
+				ContentType: cached.ContentType,
+				ID:          cached.ID,
+				Season:      cached.Season,
+				Episode:     cached.Episode,
+				MetaInfo:    cached.MetaInfo,
+				Torrent:     cached.Torrent,
+				TitleInfo:   cached.TitleInfo,
+				Prowlarr:    ts.prowlarrClient,
+			}
+			filtered = append(filtered, record)
+		}
+
+		// Use PersistResults for movies (with InfoHash optimization)
+		// Use extracted IMDB ID if found, otherwise empty string (will use cacheKey as fallback)
+		if err := ts.torrentService.PersistResults("movie", extractedIMDBID, 0, 0, filtered); err != nil {
+			log.Warnf("TMDB Service: Persist movie failed: %v", err)
+		} else {
+			if extractedIMDBID != "" {
+				log.Infof("TMDB Service: Successfully cached torrents for %s (%s) with IMDB ID %s", metaInfo.Name, source, extractedIMDBID)
+			} else {
+				log.Infof("TMDB Service: Successfully cached torrents for %s (%s) (no IMDB ID found in torrents)", metaInfo.Name, source)
+			}
+		}
+	} else if len(filteredRecords) > 0 {
+		// Fallback to direct database persistence if torrentService not available
+		// IMDB ID must come from Cinemeta - no fallback to torrent extraction
+		if metaInfo.IMDBID == 0 {
+			log.Warnf("TMDB Service: Skipping fallback persistence for movie %s - no IMDB ID from Cinemeta", metaInfo.Name)
+			return
+		}
+		fallbackIMDBID := fmt.Sprintf("tt%d", metaInfo.IMDBID)
+
 		data, err := json.Marshal(filteredRecords)
 		if err != nil {
 			log.Errorf("TMDB Service: Failed to marshal torrent records for %s: %v", searchQuery, err)
@@ -590,7 +797,7 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 
 		err = ts.database.SetTorrentResults(
 			cacheKey,
-			"", // IMDB ID not available from TMDB
+			fallbackIMDBID,
 			metaInfo.Name,
 			"movie",
 			data,

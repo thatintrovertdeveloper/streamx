@@ -47,7 +47,7 @@ func DefaultUserConfig() *UserConfig {
 		SearchTimeout:     60,        // 60 seconds for good balance
 		SortMethod:        "quality", // Quality score method
 		PruneTopN:         5,         // Keep top 5 torrents per cache entry
-		MinScore:          30.0,      // Minimum quality score
+		MinScore:          -999,      // Sentinel value: not set (will default to 30.0 in ApplyDefaults)
 		CacheMinSeeders:   10,        // Minimum seeders for cache optimization
 	}
 }
@@ -92,9 +92,13 @@ func (uc *UserConfig) ApplyDefaults() {
 	if uc.PruneTopN == 0 {
 		uc.PruneTopN = defaults.PruneTopN
 	}
-	if uc.MinScore == 0 {
-		uc.MinScore = defaults.MinScore
+	// MinScore: only apply default if not explicitly set
+	// Allow 0 or negative values to disable score filtering
+	// Use a sentinel value (-999) to track if it was never set
+	if uc.MinScore == -999 {
+		uc.MinScore = 30.0 // Default threshold
 	}
+	// If MinScore is 0 or negative (< 0), keep it as-is (means disabled)
 	if uc.CacheMinSeeders == 0 {
 		uc.CacheMinSeeders = defaults.CacheMinSeeders
 	}
@@ -102,7 +106,9 @@ func (uc *UserConfig) ApplyDefaults() {
 
 // FromYAMLConfig creates UserConfig from YAML configuration
 func FromYAMLConfig(yamlConfig Config) *UserConfig {
-	config := &UserConfig{}
+	config := &UserConfig{
+		MinScore: -999, // Sentinel: not set yet
+	}
 
 	// Prowlarr settings
 	if prowlarr, ok := yamlConfig["prowlarr"].(map[string]interface{}); ok {
@@ -172,7 +178,13 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 			config.PruneTopN = pruneTopN
 		}
 		if minScore, ok := cache["minScore"].(float64); ok {
+			// Allow 0 or negative values to disable score filtering
 			config.MinScore = minScore
+		} else if minScoreStr, ok := cache["minScore"].(string); ok {
+			// Also support string format in YAML
+			if val, err := strconv.ParseFloat(minScoreStr, 64); err == nil {
+				config.MinScore = val
+			}
 		}
 		if cacheMinSeeders, ok := cache["cacheMinSeeders"].(int); ok {
 			config.CacheMinSeeders = cacheMinSeeders
@@ -241,9 +253,8 @@ func (uc *UserConfig) Validate() error {
 	if uc.PruneTopN < 1 {
 		return fmt.Errorf("prune_top_n must be at least 1")
 	}
-	if uc.MinScore < 0 {
-		return fmt.Errorf("min_score cannot be negative")
-	}
+	// Allow negative values or 0 to disable score filtering
+	// No validation needed for MinScore - negative/0 = disabled, positive = enabled
 
 	validSortMethods := []string{"quality", "size", "seeders", "resolution", "date"}
 	if !contains(validSortMethods, uc.SortMethod) {

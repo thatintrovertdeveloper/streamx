@@ -233,7 +233,15 @@ func (s *EpisodeDiscoveryService) GetSeriesSearchResults(seriesID string) ([]*pr
 	}
 	s.seriesSearchCacheLock.Unlock()
 
-	log.Infof("EpisodeDiscovery: Cached %d series search results for %s (TTL: 48h)", len(allResults), seriesID)
+	// Log TTL in a human-readable format (dynamic based on actual TTL value)
+	// Note: This caches raw search results before filtering/pruning
+	ttlHours := int(s.seriesSearchCacheTTL.Hours())
+	if ttlHours >= 1 {
+		log.Infof("EpisodeDiscovery: Cached %d raw search results for series %s (TTL: %dh, before filtering/pruning)", len(allResults), seriesID, ttlHours)
+	} else {
+		ttlMinutes := int(s.seriesSearchCacheTTL.Minutes())
+		log.Infof("EpisodeDiscovery: Cached %d raw search results for series %s (TTL: %dm, before filtering/pruning)", len(allResults), seriesID, ttlMinutes)
+	}
 	return allResults, nil
 }
 

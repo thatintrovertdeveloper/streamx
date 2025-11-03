@@ -1,0 +1,117 @@
+.dbtab-container {
+  width: 100%;
+}
+.dbtab-container.scroll-internal {
+  overflow: auto;
+}
+
+.dbtab-search-form {
+  margin-bottom: 20px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+}
+.dbtab-input,
+.dbtab-select {
+  padding: 8px 12px;
+  border: 1px solid #374151;
+  border-radius: 4px;
+  background-color: #1f2937;
+  color: #f9fafb;
+}
+.dbtab-input { flex: 1; min-width: 200px; }
+.dbtab-select { min-width: 120px; }
+.dbtab-primary-btn {
+  padding: 8px 16px;
+  background-color: #3b82f6;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dbtab-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+  padding: 15px;
+  background-color: #1f2937;
+  border-radius: 8px;
+  border: 1px solid #374151;
+}
+.dbtab-toolbar-left { display: flex; gap: 15px; align-items: center; }
+.dbtab-actions { display: flex; gap: 10px; align-items: center; }
+.dbtab-working { color: #fbbf24; font-size: 14px; }
+.dbtab-toolbar-right { display: flex; align-items: center; gap: 8px; }
+.dbtab-label { color: #d1d5db; font-size: 14px; }
+.dbtab-checkbox { transform: scale(1.2); }
+.dbtab-divider { width: 1px; height: 20px; background-color: #374151; }
+
+.dbtab-btn {
+  padding: 6px 12px;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.dbtab-btn.disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-blue { background-color: #3b82f6; }
+.btn-amber { background-color: #f59e0b; }
+.btn-purple { background-color: #8b5cf6; }
+.btn-red { background-color: #dc2626; }
+.btn-orange { background-color: #ea580c; }
+
+.dbtab-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 20px;
+  padding: 15px;
+  background-color: #1f2937;
+  border-radius: 8px;
+  border: 1px solid #374151;
+}
+.dbtab-pageinfo { color: #d1d5db; font-size: 14px; }
+
+.dbtab-debug {
+  margin-top: 20px;
+  padding: 10px;
+  background-color: #1f2937;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid #374151;
+}
+.dbtab-debug-pre {
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+.dbtab-debug-actions { display: flex; gap: 8px; }
+
+/* Inline loading indicator next to search input */
+.dbtab-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #9ca3af;
+  font-size: 13px;
+}
+.dbtab-loading::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #9ca3af;
+  border-top-color: transparent;
+  animation: dbtab-spin 0.9s linear infinite;
+}
+
+@keyframes dbtab-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+
