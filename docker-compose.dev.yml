@@ -25,7 +25,6 @@ services:
       - prowlarr
       - transmission
     volumes:
-      - ./streamx-cache-new:/cache
       # Mount internal directory for real-time development
       - ./internal:/app/internal
       # Mount the main.go file for hot reloading
@@ -78,4 +77,3 @@ networks:
 volumes:
   prowlarr-config:
   transmission-config:
-  streamx-cache:

@@ -23,8 +23,6 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-streamx}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-streamx_password}
       - POSTGRES_DB=${POSTGRES_DB:-streamx}
-    volumes:
-      - ./streamx-cache:/cache                # Persistent cache storage (v3.0.0)
     ports:
       - 7000:7000   # HTTP for configuration
       - 443:7443    # HTTPS for Stremio (when SSL enabled)
@@ -98,5 +96,4 @@ networks:
 volumes:
   prowlarr-config:
   transmission-config:
-  streamx-cache:                          # Persistent cache storage (v3.0.0)
   postgres-data:                          # PostgreSQL data persistence

@@ -17,7 +17,6 @@ services:
       postgres:
         condition: service_healthy
     volumes:
-      - ./streamx-cache:/cache
       # Mount writable config directory for persistence
       - ./config:/etc/streamx
     networks:
@@ -86,5 +85,4 @@ networks:
 
 volumes:
   prowlarr-config:
-  streamx-cache:                          # Persistent cache storage
   postgres-data:                          # PostgreSQL data persistence

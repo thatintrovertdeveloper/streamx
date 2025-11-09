@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/dx616b/streamx/internal/cache"
 	"gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
@@ -26,7 +25,6 @@ const (
 
 // CacheService handles all caching operations for the addon
 type CacheService struct {
-	primaryCache             *cache.PersistentCache
 	database                 *database.Database
 	traktService             *TraktService
 	tmdbService              *TMDBService
@@ -93,19 +91,15 @@ type CacheStats struct {
 	MetadataCacheStats map[string]interface{} `json:"metadata_cache_stats"`
 	TraktCacheStats    map[string]interface{} `json:"trakt_cache_stats"`
 
-	// Legacy File Cache (still in use for primary torrents)
-	FileCacheStats map[string]interface{} `json:"file_cache_stats"`
-
 	// System Performance
 	CacheHitRates map[string]float64     `json:"cache_hit_rates"`
 	SystemHealth  map[string]interface{} `json:"system_health"`
 }
 
 // NewCacheService creates a new cache service
-func NewCacheService(primaryCache *cache.PersistentCache, database *database.Database) *CacheService {
+func NewCacheService(database *database.Database) *CacheService {
 	log.Info("services.NewCacheService called")
 	return &CacheService{
-		primaryCache:      primaryCache,
 		database:          database,
 		filteringPipeline: nil, // Will be set when user data is available
 	}
@@ -845,18 +839,10 @@ func (cs *CacheService) CleanupCaches() {
 	log.Info("CacheService.CleanupCaches called")
 	log.Info("Cache cleanup: Starting daily maintenance (keeping all cache forever)")
 
-	// Clean expired files from persistent file cache (only 30+ day old files)
-	err := cs.primaryCache.CleanExpiredFiles()
-	if err != nil {
-		log.Errorf("Cache cleanup: Failed to clean file cache: %v", err)
-	} else {
-		log.Info("Cache cleanup: File cache cleanup completed")
-	}
-
 	// Database cleanup disabled - keeping all cache entries forever (refresh-only strategy)
 	// All cache types (torrent, metadata, trakt) are now kept forever and only refreshed when needed
 	if cs.database != nil {
-		err = cs.database.Cleanup(30) // This now does nothing (all cleanup logic disabled)
+		err := cs.database.Cleanup(30) // This now does nothing (all cleanup logic disabled)
 		if err != nil {
 			log.Errorf("Cache cleanup: Database cleanup error: %v", err)
 		} else {
@@ -910,9 +896,6 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 		traktStats = traktCache.GetCacheStats()
 	}
 
-	// Get file cache stats (still used for primary torrents)
-	fileCacheStats := cs.primaryCache.GetStats()
-
 	// Calculate torrent cache specific stats
 	torrentStats := make(map[string]interface{})
 	if torrentEntries, ok := dbStats["torrent_cache_entries"].(int); ok {
@@ -944,7 +927,6 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 		TorrentCacheStats:  torrentStats,
 		MetadataCacheStats: metadataStats,
 		TraktCacheStats:    traktStats,
-		FileCacheStats:     fileCacheStats,
 		CacheHitRates:      hitRates,
 		SystemHealth:       systemHealth,
 	}

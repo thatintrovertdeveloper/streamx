@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"gitlab.com/dx616b/streamx/internal/cache"
 	"gitlab.com/dx616b/streamx/internal/cinemeta"
 	cfgfile "gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
@@ -27,9 +26,6 @@ import (
 )
 
 const (
-	// Cache sizes
-	primaryCacheSize = 500 * 1024 * 1024 // 500MB for torrent results (still using file cache)
-
 	// Stream processing constants
 	maxStreamsResult = 5
 )
@@ -50,8 +46,7 @@ type Addon struct {
 	tmdbAPIKey     string
 
 	// Multi-tier caching system (PostgreSQL)
-	primaryCache *cache.PersistentCache // Main results cache - migrated to PostgreSQL ✅
-	traktCache   *database.TraktCache   // Trakt cache - migrated to PostgreSQL ✅
+	traktCache *database.TraktCache // Trakt cache - migrated to PostgreSQL ✅
 
 	// PostgreSQL database (unified caching)
 	database *database.Database // PostgreSQL database for unified caching (metadata cache migrated ✅)
@@ -1154,20 +1149,16 @@ func New(opts ...Option) *Addon {
 		db = nil // Will use original caching methods
 	}
 
-	// Initialize primary cache first
-	primaryCache := cache.NewPersistentCache(primaryCacheSize, "/cache/primary")
-
 	addon := &Addon{
 		description:              "Advanced torrent streaming addon with Prowlarr integration",
 		cinemetaClient:           cinemeta.NewWithDatabase(db),
-		primaryCache:             primaryCache,
 		traktCache:               database.NewTraktCache(db, ""), // PostgreSQL-backed Trakt cache
 		database:                 db,
-		traktClient:              trakt.New(""),                              // Will be set via options if API key provided
-		transmissionService:      services.NewTransmissionService(),          // Transmission integration service
-		metadataService:          services.NewMetadataService(db),            // Metadata integration service
-		cacheService:             services.NewCacheService(primaryCache, db), // Cache management service
-		cacheOptimizationService: services.NewCacheOptimizationService(db),   // Cache optimization service
+		traktClient:              trakt.New(""),                            // Will be set via options if API key provided
+		transmissionService:      services.NewTransmissionService(),        // Transmission integration service
+		metadataService:          services.NewMetadataService(db),          // Metadata integration service
+		cacheService:             services.NewCacheService(db),             // Cache management service (PostgreSQL-only)
+		cacheOptimizationService: services.NewCacheOptimizationService(db), // Cache optimization service
 	}
 
 	log.Infof("Addon: Applying %d configuration options", len(opts))
@@ -1501,17 +1492,17 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 				"trakt_cache":    traktStats,
 			},
 			"migration_status": fiber.Map{
-			"torrent_cache":  "migrated_to_postgresql",
-			"trakt_cache":    "migrated_to_postgresql",
-			"metadata_cache": "migrated_to_postgresql",
+				"torrent_cache":  "migrated_to_postgresql",
+				"trakt_cache":    "migrated_to_postgresql",
+				"metadata_cache": "migrated_to_postgresql",
 				"file_cache":     "legacy_primary_cache_only",
 			},
-		"performance": fiber.Map{
-			"storage_engine":   "PostgreSQL",
-			"connection_pool":   "auto-configured",
-			"wal_management":    "automatic",
-			"vacuum_settings":   "automatic",
-		},
+			"performance": fiber.Map{
+				"storage_engine":  "PostgreSQL",
+				"connection_pool": "auto-configured",
+				"wal_management":  "automatic",
+				"vacuum_settings": "automatic",
+			},
 		},
 	}
 

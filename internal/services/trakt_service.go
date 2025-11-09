@@ -2333,7 +2333,7 @@ func (ts *TraktService) RunNightlyPreCaching() {
 			log.Info("Trakt Service: Cache optimization completed after nightly precache")
 			// Trigger cache cleanup (file/db maintenance) now that data is normalized
 			if ts.database != nil {
-				cs := NewCacheService(nil, ts.database)
+				cs := NewCacheService(ts.database)
 				cs.CleanupCaches()
 			}
 			return nil
