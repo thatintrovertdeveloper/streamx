@@ -131,9 +131,9 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 
 		// Create Prowlarr client with final configuration
 		if finalProwlarrURL != "" && finalProwlarrAPIKey != "" {
-		finalProwlarrClient = prowlarr.New(finalProwlarrURL, finalProwlarrAPIKey)
-		log.Debugf("Config: Using Prowlarr configuration - URL: %s, API Key: %s",
-			finalProwlarrURL, utils.ObscureAPIKey(finalProwlarrAPIKey))
+			finalProwlarrClient = prowlarr.New(finalProwlarrURL, finalProwlarrAPIKey)
+			log.Debugf("Config: Using Prowlarr configuration - URL: %s, API Key: %s",
+				finalProwlarrURL, utils.ObscureAPIKey(finalProwlarrAPIKey))
 		} else if prowlarrClient != nil {
 			finalProwlarrClient = prowlarrClient
 			log.Debugf("Config: Using environment Prowlarr client")
@@ -151,15 +151,17 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		baseContentID := contentID // Base content ID for metadata lookup
 
 		if contentType == "series" {
-			parts := strings.Split(contentID, ":")
-			if len(parts) >= 2 {
-				season, _ = strconv.Atoi(parts[1])
+			base, s, e, ok := utils.ParseContentID(contentID)
+			if base != "" {
+				baseContentID = base
+			}
+			if s > 0 {
+				season = s
 				searchBySeason = true
 			}
-			if len(parts) >= 3 {
-				episode, _ = strconv.Atoi(parts[2])
+			if ok {
+				episode = e
 			}
-			baseContentID = parts[0] // Use base IMDB ID for metadata lookup
 		}
 
 		record := &StreamRecord{
@@ -994,7 +996,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		// Filter records for this episode (apply minSeeders)
 		validRecs := make([]*StreamRecord, 0, len(recs))
 		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, k.s, k.e)
-		
+
 		// Get per-entry minSeeders
 		_, _, entryMinSeeders := 0, -1.0, -1
 		if ts.cacheService != nil {
@@ -1025,7 +1027,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			adapters = append(adapters, &episodeStreamRecordAdapter{r})
 		}
 		sorted := utils.SortByQualityScore(adapters)
-		
+
 		// Convert back to StreamRecord slice
 		sortedRecs := make([]*StreamRecord, 0, len(sorted))
 		for _, adapter := range sorted {
@@ -1037,14 +1039,14 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		// OPTIMIZATION: Fetch InfoHash for this episode until we have pruneTopN records WITH InfoHash
 		// Process in order (best first) and stop once we have enough
 		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
-		
+
 		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
 			// Skip if already has InfoHash (from normalization or cache)
 			if sortedRecs[i].Torrent.InfoHash != "" {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
 				continue
 			}
-			
+
 			// Fetch InfoHash for this record
 			if fetchInfoHash(sortedRecs[i]) {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
@@ -1089,7 +1091,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {
-			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d, had %d total)", 
+			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d, had %d total)",
 				len(canonical), cacheKey, pruneTopN, len(sortedRecs))
 			persistedAny = true
 		}
@@ -1568,7 +1570,6 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 	return fmt.Sprintf("%x", combined)[:16] // Use first 16 chars
 }
 
-
 // buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
 func (ts *TorrentService) buildImprovedSearchQuery(title string, year int) string {
 	// Start with the original title
@@ -1584,4 +1585,3 @@ func (ts *TorrentService) buildImprovedSearchQuery(title string, year int) strin
 
 	return query
 }
-

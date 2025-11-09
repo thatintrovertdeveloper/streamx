@@ -3,8 +3,9 @@ package services
 import (
 	"fmt"
 
-	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // SeriesFilteringPipeline provides series-specific filtering operations
@@ -32,12 +33,12 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 	// For series, we need to group by episode and process each episode separately
 	// This ensures we get the best torrents per episode
 	episodeGroups := make(map[string][]appmodel.CachedStreamRecord)
-	
+
 	for _, record := range records {
 		// Skip records without season/episode info
 		season := record.Season
 		episode := record.Episode
-		
+
 		// Try to extract from TitleInfo if not set
 		if season == 0 && record.TitleInfo != nil {
 			season = record.TitleInfo.FromSeason
@@ -45,16 +46,16 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 		if episode == 0 && record.TitleInfo != nil {
 			episode = record.TitleInfo.Episode
 		}
-		
+
 		// Skip if still no season/episode
 		if season == 0 || episode == 0 {
 			continue
 		}
-		
+
 		// Update record with extracted season/episode
 		record.Season = season
 		record.Episode = episode
-		
+
 		// Group by episode
 		episodeKey := fmt.Sprintf("S%02dE%02d", season, episode)
 		episodeGroups[episodeKey] = append(episodeGroups[episodeKey], record)
@@ -64,13 +65,13 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 	var allFilteredRecords []appmodel.CachedStreamRecord
 	var totalOriginalCount int
 	var totalFilteredCount int
-	
+
 	for episodeKey, episodeRecords := range episodeGroups {
 		// Build ContentID with season/episode for series-specific scoring
 		firstRecord := episodeRecords[0]
 		season := firstRecord.Season
 		episode := firstRecord.Episode
-		
+
 		// Extract IMDB ID from ContentID or record
 		imdbID := ""
 		if options.ContentID != "" {
@@ -78,31 +79,35 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 		} else if firstRecord.ID != "" {
 			imdbID = firstRecord.ID
 		}
-		
-		// Build series ContentID format: "tt1234567:season:episode"
+
+		// Build series ContentID format: "tt1234567_season_episode"
 		if imdbID != "" {
-			options.ContentID = fmt.Sprintf("%s:%d:%d", imdbID, season, episode)
+			options.ContentID = fmt.Sprintf("%s_%d_%d", imdbID, season, episode)
 		} else {
-			options.ContentID = fmt.Sprintf("%d:%d", season, episode)
+			options.ContentID = fmt.Sprintf("%d_%d", season, episode)
 		}
-		
+
 		totalOriginalCount += len(episodeRecords)
-		
+
 		// Process this episode through pipeline
 		filtered, result := sfp.basePipeline.ProcessCachedStreamRecords(episodeRecords, options)
-		
+
 		totalFilteredCount += result.FilteredCount
 		allFilteredRecords = append(allFilteredRecords, filtered...)
-		
-		log.Debugf("SeriesFilteringPipeline: %s processed %d → %d records", episodeKey, len(episodeRecords), len(filtered))
+
+		if _, s, e, ok := utils.ParseContentID(options.ContentID); ok {
+			log.Debugf("SeriesFilteringPipeline: %s processed %d → %d records (S%02dE%02d)", episodeKey, len(episodeRecords), len(filtered), s, e)
+		} else {
+			log.Debugf("SeriesFilteringPipeline: %s processed %d → %d records", episodeKey, len(episodeRecords), len(filtered))
+		}
 	}
 
 	finalResult := FilteringResult{
-		OriginalCount:       totalOriginalCount,
-		FilteredCount:       totalFilteredCount,
-		FinalCount:          len(allFilteredRecords),
+		OriginalCount:        totalOriginalCount,
+		FilteredCount:        totalFilteredCount,
+		FinalCount:           len(allFilteredRecords),
 		AppliedUserFiltering: true,
-		AppliedFallback:     false,
+		AppliedFallback:      false,
 	}
 
 	if options.LogFiltering {
@@ -119,4 +124,3 @@ func (sfp *SeriesFilteringPipeline) SetUserData(userData PipelineUserDataInterfa
 		sfp.basePipeline.SetUserData(userData)
 	}
 }
-

@@ -1852,7 +1852,7 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 			options := PreCachingOptions()
 			options.ContentType = "series"
 			if imdbID != "" && season > 0 && episode > 0 {
-				options.ContentID = fmt.Sprintf("%s:%d:%d", imdbID, season, episode)
+				options.ContentID = fmt.Sprintf("%s_%d_%d", imdbID, season, episode)
 			} else {
 				options.ContentID = imdbID
 			}

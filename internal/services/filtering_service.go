@@ -269,7 +269,7 @@ func getenvFloat(key string) float64 {
 
 // FallbackTop returns up to `max` best records from the provided list when filters
 // would otherwise yield no results. For series requests it prioritizes exact
-// season/episode matches when `contentID` encodes them as "ttXXXX:season:episode".
+// season/episode matches when `contentID` encodes them as "ttXXXX_season_episode".
 // Always drops 0-seeder entries even in fallback mode.
 func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, contentID string, max int) []FilterRecord {
 	if max <= 0 {
@@ -292,22 +292,18 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 	}
 
 	if contentType == "series" {
-		parts := strings.Split(contentID, ":")
-		if len(parts) >= 3 {
-			if season, err := strconv.Atoi(parts[1]); err == nil {
-				if episode, err := strconv.Atoi(parts[2]); err == nil {
-					// Convert to interface expected by utils.SortBySeriesQualityScore
-					typed := make([]utils.StreamRecordForSorting, 0, len(filteredRecords))
-					for _, r := range filteredRecords {
-						typed = append(typed, r)
-					}
-					sorted := utils.SortBySeriesQualityScore(typed, season, episode)
-					if len(sorted) > max {
-						return convertBack(sorted[:max])
-					}
-					return convertBack(sorted)
-				}
+		_, season, episode, ok := utils.ParseContentID(contentID)
+		if ok {
+			// Convert to interface expected by utils.SortBySeriesQualityScore
+			typed := make([]utils.StreamRecordForSorting, 0, len(filteredRecords))
+			for _, r := range filteredRecords {
+				typed = append(typed, r)
 			}
+			sorted := utils.SortBySeriesQualityScore(typed, season, episode)
+			if len(sorted) > max {
+				return convertBack(sorted[:max])
+			}
+			return convertBack(sorted)
 		}
 	}
 

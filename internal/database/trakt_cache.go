@@ -311,6 +311,10 @@ func (tc *TraktCache) GetMostWatchedShows(period string, limit int) ([]*trakt.Tr
 // ClearCache removes all Trakt cache entries (for manual refresh operations)
 func (tc *TraktCache) ClearCache() error {
 	log.Info("Trakt Cache: Clearing all cached data for manual refresh (will be repopulated automatically)")
+	if tc.database == nil {
+		log.Warn("Trakt Cache: Database unavailable, skipping cache clear")
+		return nil
+	}
 	return tc.database.ClearTraktCache()
 }
 

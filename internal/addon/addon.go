@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,12 @@ import (
 const (
 	// Stream processing constants
 	maxStreamsResult = 5
+)
+
+var (
+	imdbKeyPattern    = regexp.MustCompile(`tt\d+`)
+	numericIDPattern  = regexp.MustCompile(`\d+`)
+	cacheKeyDelimiter = regexp.MustCompile(`[_:]`)
 )
 
 // Addon implements a Stremio addon
@@ -930,19 +937,19 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 			}
 			if out, err3 := json.Marshal(wrapped); err3 == nil {
 				// Derive metadata from first record if available
-				imdbID := "unknown"
+				imdbID := deriveIMDBIDFromCacheContext(cacheKey, legacy)
 				title := "unknown"
 				contentType := "series"
 				if len(legacy) > 0 {
-					if legacy[0].MetaInfo != nil {
-						imdbID = fmt.Sprintf("%d", legacy[0].MetaInfo.IMDBID)
-						if legacy[0].MetaInfo.Name != "" {
-							title = legacy[0].MetaInfo.Name
-						}
+					if legacy[0].MetaInfo != nil && legacy[0].MetaInfo.Name != "" {
+						title = legacy[0].MetaInfo.Name
 					}
 					if legacy[0].ContentType == ContentTypeMovie {
 						contentType = "movie"
 					}
+				}
+				if imdbID == "" {
+					imdbID = "unknown"
 				}
 
 				if errSet := add.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); errSet != nil {
@@ -1023,41 +1030,31 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 
 	// For series, also check for episode-specific cache keys
 	if contentType == "series" {
-		// Extract season and episode from contentID (format: tt123456:season:episode)
-		parts := strings.Split(contentID, ":")
-		if len(parts) >= 3 {
-			if season, err := strconv.Atoi(parts[1]); err == nil {
-				if episode, err := strconv.Atoi(parts[2]); err == nil {
-					// Try episode-specific cache keys. We support both legacy precache
-					// naming and the canonical persistent keys used by PersistResultsByEpisode.
-					imdbID := parts[0]
-					// Support both tt-prefixed and numeric-only IMDB IDs because
-					// persisted cache keys may use either form depending on
-					// where they were created. Try both variants when looking up
-					// episode-specific cache rows.
-					idNo := strings.TrimPrefix(imdbID, "tt")
-					idWith := imdbID
-					if !strings.HasPrefix(imdbID, "tt") {
-						idWith = "tt" + imdbID
-					}
+		baseID, season, episode, ok := utils.ParseContentID(contentID)
+		if ok && baseID != "" {
+			// Try episode-specific cache keys. We support both legacy precache
+			// naming and the canonical persistent keys used by PersistResultsByEpisode.
+			idNo := strings.TrimPrefix(baseID, "tt")
+			idWith := baseID
+			if !strings.HasPrefix(baseID, "tt") {
+				idWith = "tt" + baseID
+			}
 
-					candidates := []string{
-						// Current format: underscore-separated numbers (series_tt1234567_1_5)
-						fmt.Sprintf("series_%s_%d_%d", idWith, season, episode),
-						fmt.Sprintf("series_%s_%d_%d", idNo, season, episode),
-						// Legacy precache format (for reading old entries only)
-						fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
-						fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
-					}
-					for _, episodeCacheKey := range candidates {
-						episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
-						if len(episodeRecords) > 0 {
-							log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
-							return episodeRecords
-						}
-						log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
-					}
+			candidates := []string{
+				// Current format: underscore-separated numbers (series_tt1234567_1_5)
+				fmt.Sprintf("series_%s_%d_%d", idWith, season, episode),
+				fmt.Sprintf("series_%s_%d_%d", idNo, season, episode),
+				// Legacy precache format (for reading old entries only)
+				fmt.Sprintf("precache_series_%s_s%02de%02d", idWith, season, episode),
+				fmt.Sprintf("precache_series_%s_s%02de%02d", idNo, season, episode),
+			}
+			for _, episodeCacheKey := range candidates {
+				episodeRecords := add.getCachedStreamRecords(episodeCacheKey)
+				if len(episodeRecords) > 0 {
+					log.Infof("Cache: Found %d records using episode-specific cache key: %s", len(episodeRecords), episodeCacheKey)
+					return episodeRecords
 				}
+				log.Debugf("Cache: No episode-specific cache found for key: %s", episodeCacheKey)
 			}
 		}
 	}
@@ -1081,26 +1078,11 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	// Cache all results, even single results (user requested change)
 	// Previously skipped results < 3 to avoid partial failures, but user wants all results cached
 
-	// Store raw records array (same format as precache system)
-	data, err := json.Marshal(records)
-	if err != nil {
-		log.Errorf("Failed to marshal stream records: %v", err)
-		return
-	}
-
 	// Extract metadata from first record for database storage
-	imdbID := "unknown"
+	imdbID := deriveIMDBIDFromCacheContext(cacheKey, records)
 	title := "unknown"
 	contentType := "unknown"
 	if len(records) > 0 {
-		// Extract base IMDB ID from the ID field (remove season_episode suffix if present)
-		baseID := records[0].ID
-		if strings.Contains(baseID, "_") {
-			parts := strings.Split(baseID, "_")
-			baseID = parts[0] // Only use the IMDB ID part (tt0108778)
-		}
-		imdbID = baseID
-
 		if records[0].MetaInfo != nil {
 			title = records[0].MetaInfo.Name
 		}
@@ -1109,6 +1091,24 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 		} else {
 			contentType = "series"
 		}
+	}
+
+	if imdbID == "" {
+		imdbID = "unknown"
+	}
+
+	// Store wrapped records for canonical cache format
+	wrapped := struct {
+		Records   []*streamRecord `json:"records"`
+		Timestamp int64           `json:"timestamp"`
+	}{
+		Records:   records,
+		Timestamp: time.Now().Unix(),
+	}
+	data, err := json.Marshal(wrapped)
+	if err != nil {
+		log.Errorf("Failed to marshal stream records: %v", err)
+		return
 	}
 
 	// Log what we're about to store for debugging
@@ -1139,14 +1139,61 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	}
 }
 
+func deriveIMDBIDFromCacheContext(cacheKey string, records []*streamRecord) string {
+	var candidates []string
+
+	if len(records) > 0 {
+		if first := records[0]; first != nil {
+			if first.ID != "" {
+				candidates = append(candidates, first.ID)
+			}
+			if first.MetaInfo != nil && first.MetaInfo.IMDBID > 0 {
+				candidates = append(candidates, fmt.Sprintf("tt%d", first.MetaInfo.IMDBID))
+			}
+		}
+	}
+
+	if cacheKey != "" {
+		candidates = append(candidates, cacheKey)
+		for _, part := range cacheKeyDelimiter.Split(cacheKey, -1) {
+			if part != "" {
+				candidates = append(candidates, part)
+			}
+		}
+	}
+
+	for _, candidate := range candidates {
+		normalized := strings.ToLower(strings.TrimSpace(candidate))
+		if normalized == "" || normalized == "unknown" || normalized == "0" {
+			continue
+		}
+
+		if match := imdbKeyPattern.FindString(normalized); match != "" {
+			digits := strings.TrimPrefix(match, "tt")
+			if len(digits) < 7 {
+				digits = strings.Repeat("0", 7-len(digits)) + digits
+			}
+			return "tt" + digits
+		}
+
+		if digits := numericIDPattern.FindString(normalized); digits != "" {
+			if len(digits) < 7 {
+				digits = strings.Repeat("0", 7-len(digits)) + digits
+			}
+			return "tt" + digits
+		}
+	}
+
+	return ""
+}
+
 func New(opts ...Option) *Addon {
 	log.Infof("Addon: Initializing StreamX addon")
 
-	// Initialize PostgreSQL database
+	// Initialize PostgreSQL database (required)
 	db, err := database.NewFromEnv()
 	if err != nil {
-		log.Warnf("Failed to initialize PostgreSQL database, falling back to original caching: %v", err)
-		db = nil // Will use original caching methods
+		log.Fatalf("Addon: Failed to initialize PostgreSQL database: %v", err)
 	}
 
 	addon := &Addon{
@@ -1618,7 +1665,7 @@ func (add *Addon) HandleWALCheckpoint(c *fiber.Ctx) error {
 	log.Infof("PostgreSQL handles %s WAL checkpoint automatically", checkpointType)
 	return c.JSON(fiber.Map{
 		"status":          "success",
-		"message":         fmt.Sprintf("PostgreSQL handles WAL checkpoints automatically"),
+		"message":         "PostgreSQL handles WAL checkpoints automatically",
 		"checkpoint_type": checkpointType,
 	})
 }
@@ -2043,11 +2090,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	//   only those (lower-quality variants of that same episode are allowed).
 	// - If none match the requested episode, return no results (no cross-episode fallback).
 	if contentType == "series" {
-		parts := strings.Split(contentID, ":")
-		if len(parts) >= 3 {
-			season, _ := strconv.Atoi(parts[1])
-			episode, _ := strconv.Atoi(parts[2])
-
+		_, season, episode, ok := utils.ParseContentID(contentID)
+		if ok {
 			sameEpisode := make([]*streamRecord, 0)
 			for _, r := range filteredRecords {
 				if r == nil || r.TitleInfo == nil {
@@ -2086,22 +2130,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	if sortMethod == "quality" {
 		// For series, prioritize exact episode matches over quality
 		if contentType == "series" {
-			// Extract season and episode from contentID (format: tt123456_season_episode)
-			parts := strings.Split(contentID, "_")
-			if len(parts) >= 3 {
-				if season, err := strconv.Atoi(parts[1]); err == nil {
-					if episode, err := strconv.Atoi(parts[2]); err == nil {
-						// Use series-specific sorting that prioritizes exact episode matches
-						records = utils.SortBySeriesQualityScore(records, season, episode)
-						log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
-					} else {
-						records = utils.SortByQualityScore(records)
-						log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
-					}
-				} else {
-					records = utils.SortByQualityScore(records)
-					log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
-				}
+			_, season, episode, ok := utils.ParseContentID(contentID)
+			if ok {
+				// Use series-specific sorting that prioritizes exact episode matches
+				records = utils.SortBySeriesQualityScore(records, season, episode)
+				log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
 			} else {
 				records = utils.SortByQualityScore(records)
 				log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
@@ -2275,14 +2308,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		// Calculate quality score for this stream
 		var qualityScore float64
 		if contentType == "series" {
-			// Extract season and episode from contentID for series quality scoring
-			parts := strings.Split(contentID, ":")
-			if len(parts) >= 3 {
-				if season, err := strconv.Atoi(parts[1]); err == nil {
-					if episode, err := strconv.Atoi(parts[2]); err == nil {
-						qualityScore = utils.CalculateSeriesQualityScore(r, season, episode)
-					}
-				}
+			_, season, episode, ok := utils.ParseContentID(contentID)
+			if ok {
+				qualityScore = utils.CalculateSeriesQualityScore(r, season, episode)
 			}
 		} else {
 			qualityScore = utils.CalculateQualityScore(r)
@@ -2400,15 +2428,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		requestedSeason := 0
 		requestedEpisode := 0
 		if contentType == "series" {
-			parts := strings.Split(contentID, ":")
-			if len(parts) >= 3 {
-				if s, err := strconv.Atoi(parts[1]); err == nil {
-					requestedSeason = s
-				}
-				if e, err := strconv.Atoi(parts[2]); err == nil {
-					requestedEpisode = e
-				}
-			}
+			_, requestedSeason, requestedEpisode, _ = utils.ParseContentID(contentID)
 		}
 		exactEpisode := false
 		if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 && behaviorHints.Season == requestedSeason && behaviorHints.Episode == requestedEpisode {
@@ -2448,10 +2468,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 			// For series: Also trigger full series pre-cache in background for future requests
 			if contentType == "series" && add.traktService != nil {
-				// Extract IMDB ID from contentID (format: tt123456_season_episode)
-				parts := strings.Split(contentID, "_")
-				if len(parts) >= 1 {
-					seriesIMDB := parts[0]
+				seriesIMDB, _, _, _ := utils.ParseContentID(contentID)
+				if seriesIMDB != "" {
 					// Get series title from metadata
 					seriesTitle := ""
 					if len(recordsToStore) > 0 && recordsToStore[0].MetaInfo != nil {
