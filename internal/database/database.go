@@ -4,19 +4,19 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/lib/pq"
 	log "gitlab.com/dx616b/streamx/internal/logging"
-	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
-	defaultDBPath = "/cache/streamx.db"
 	// Cache size constants
 	minCacheSize = 256
 	maxCacheSize = 4096
@@ -26,7 +26,7 @@ const (
 )
 
 type Database struct {
-	db   *utils.TrackedDB
+	db   *sql.DB
 	path string
 	// simple in-memory LRU-ish cache (fixed size ring)
 	memKeys   []string
@@ -34,17 +34,11 @@ type Database struct {
 	memPos    int
 }
 
-// New creates and initializes a new SQLite database
-func New(dbPath string) (*Database, error) {
-	log.Infof("database.New: dbPath=%s", dbPath)
-	if dbPath == "" {
-		dbPath = defaultDBPath
-	}
-
-	// SQLite connection with performance optimizations
-	dsn := fmt.Sprintf("%s?_journal_mode=WAL&_synchronous=NORMAL&_cache_size=10000&_temp_store=memory&_foreign_keys=on", dbPath)
-
-	db, err := sql.Open("sqlite3", dsn)
+// NewWithDSN creates and initializes a PostgreSQL database using a DSN (connection string)
+func NewWithDSN(dsn string) (*Database, error) {
+	log.Infof("database.NewWithDSN: dsn=%s", dsn)
+	
+	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %v", err)
 	}
@@ -58,8 +52,8 @@ func New(dbPath string) (*Database, error) {
 	cacheSize := getOptimalCacheSize()
 
 	database := &Database{
-		db:        utils.NewTrackedDB(db),
-		path:      dbPath,
+		db:        db,
+		path:      dsn,
 		memKeys:   make([]string, cacheSize),
 		memValues: make([][]byte, cacheSize),
 		memPos:    0,
@@ -69,11 +63,55 @@ func New(dbPath string) (*Database, error) {
 		return nil, fmt.Errorf("failed to initialize database: %v", err)
 	}
 
-	// Initialize global WAL checkpoint manager
-	utils.InitializeWALManager(db)
-
-	log.Debugf("Database: Initialized SQLite database at %s with cache size %d", dbPath, cacheSize)
+	log.Debugf("Database: Initialized PostgreSQL database with cache size %d", cacheSize)
 	return database, nil
+}
+
+// New creates and initializes a PostgreSQL database (using defaults if dbPath is not a DSN)
+func New(dbPath string) (*Database, error) {
+	// If dbPath is a PostgreSQL DSN, use it; otherwise use default connection
+	if dbPath == "" || strings.HasPrefix(dbPath, "postgres://") || strings.HasPrefix(dbPath, "postgresql://") {
+		return NewFromEnv()
+	}
+	
+	// For non-DSN paths, use environment defaults
+	return NewFromEnv()
+}
+
+// NewFromEnv creates a PostgreSQL database connection from environment variables
+func NewFromEnv() (*Database, error) {
+	// Check for PostgreSQL connection string
+	if postgresDSN := os.Getenv("DATABASE_URL"); postgresDSN != "" {
+		return NewWithDSN(postgresDSN)
+	}
+	
+	// Check for individual PostgreSQL settings
+	postgresHost := os.Getenv("POSTGRES_HOST")
+	postgresUser := os.Getenv("POSTGRES_USER")
+	postgresPassword := os.Getenv("POSTGRES_PASSWORD")
+	postgresDB := os.Getenv("POSTGRES_DB")
+	postgresPort := os.Getenv("POSTGRES_PORT")
+	
+	// Set defaults if not provided
+	if postgresHost == "" {
+		postgresHost = "postgres"
+	}
+	if postgresUser == "" {
+		postgresUser = "streamx"
+	}
+	if postgresPassword == "" {
+		postgresPassword = "streamx_password"
+	}
+	if postgresDB == "" {
+		postgresDB = "streamx"
+	}
+	if postgresPort == "" {
+		postgresPort = "5432"
+	}
+	
+	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
+		postgresHost, postgresPort, postgresUser, postgresPassword, postgresDB)
+	return NewWithDSN(dsn)
 }
 
 // getOptimalCacheSize calculates the optimal cache size based on available system memory
@@ -111,167 +149,11 @@ func getOptimalCacheSize() int {
 // initialize creates the database schema
 
 func (d *Database) initialize() error {
-	// Ensure torrent_cache schema is compatible; drop and recreate if not
-	if err := d.maybeRecreateTorrentCache(); err != nil {
-		return fmt.Errorf("failed to validate torrent_cache schema: %v", err)
-	}
-
-	// Create tables with optimized schema
-	schemas := []string{
-		// Torrent search results (normalized columns + payload)
-		`CREATE TABLE IF NOT EXISTS torrent_cache (
-            cache_key TEXT NOT NULL,
-            scope TEXT NOT NULL DEFAULT 'global',
-            dimension TEXT NOT NULL,
-            imdb_id TEXT NOT NULL,
-            season INTEGER NOT NULL DEFAULT 0,
-            episode INTEGER NOT NULL DEFAULT 0,
-            title TEXT NOT NULL,
-            content_type TEXT NOT NULL,
-            torrent_count INTEGER NOT NULL DEFAULT 0,
-            best_quality TEXT,
-            max_seeders INTEGER,
-            has_magnet INTEGER NOT NULL DEFAULT 0,
-            torrents BLOB NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            last_accessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (cache_key, scope)
-        )`,
-
-		// Trakt content (trending/popular movies/shows)
-		`CREATE TABLE IF NOT EXISTS trakt_cache (
-			category TEXT PRIMARY KEY,
-			content BLOB NOT NULL,
-			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-		)`,
-
-		// Metadata (CineMeta, indexers, tags)
-		`CREATE TABLE IF NOT EXISTS metadata_cache (
-			cache_key TEXT PRIMARY KEY,
-			cache_type TEXT NOT NULL,
-			content BLOB NOT NULL,
-			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-		)`,
-
-		// TMDB images cache
-		`CREATE TABLE IF NOT EXISTS tmdb_images_cache (
-			tmdb_id TEXT NOT NULL,
-			media_type TEXT NOT NULL,
-			images_data BLOB NOT NULL,
-			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (tmdb_id, media_type)
-		)`,
-
-		// Episode discovery tracking
-		`CREATE TABLE IF NOT EXISTS episode_discovery (
-            series_id TEXT NOT NULL,
-            season_number INTEGER NOT NULL,
-            episode_number INTEGER NOT NULL,
-            torrent_title TEXT NOT NULL,
-            quality TEXT,
-            indexer_name TEXT,
-            discovered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (series_id, season_number, episode_number, torrent_title)
-        )`,
-
-		// Conversion task queue for prioritized conversion of discoveries to torrent_cache
-		`CREATE TABLE IF NOT EXISTS conversion_tasks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            series_id TEXT NOT NULL,
-            season_number INTEGER NOT NULL,
-            episode_number INTEGER DEFAULT 0,
-            priority INTEGER NOT NULL DEFAULT 0,
-            state TEXT NOT NULL DEFAULT 'pending', -- pending, in_progress, done, failed
-            attempts INTEGER NOT NULL DEFAULT 0,
-            last_error TEXT,
-            run_after TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )`,
-
-		// Episode coverage reports
-		`CREATE TABLE IF NOT EXISTS episode_coverage (
-			series_id TEXT NOT NULL,
-			season_number INTEGER NOT NULL,
-			total_episodes INTEGER NOT NULL,
-			discovered_episodes INTEGER NOT NULL,
-			missing_episodes TEXT, -- JSON array of missing episode numbers
-			coverage_percentage REAL NOT NULL,
-			last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (series_id, season_number)
-		)`,
-
-		// Infohash cache
-		`CREATE TABLE IF NOT EXISTS infohash_cache (
-            gid TEXT PRIMARY KEY,
-            info_hash TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )`,
-	}
-
+	// Create tables with PostgreSQL-specific schema
+	schemas := getPostgreSQLSchemas()
+	
 	// Create performance indexes
-	indexes := []string{
-		// CRITICAL: Index on cache_key for O(1) lookups instead of O(n) table scans
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_torrent_cache_key ON torrent_cache(cache_key, scope, dimension)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_created_at ON torrent_cache(created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_last_accessed ON torrent_cache(last_accessed)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_imdb_id ON torrent_cache(imdb_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_dimension ON torrent_cache(dimension)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_counts ON torrent_cache(torrent_count)`,
-
-		// NEW: Composite indexes for common query patterns
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_content_type ON torrent_cache(content_type)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_imdb_id_content ON torrent_cache(imdb_id, content_type)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_created_at_desc ON torrent_cache(created_at DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_series_season_episode ON episode_discovery(series_id, season_number, episode_number)`,
-
-		// Existing indexes
-		`CREATE INDEX IF NOT EXISTS idx_trakt_created_at ON trakt_cache(created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_metadata_created_at ON metadata_cache(created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_metadata_type ON metadata_cache(cache_type)`,
-		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_series_season ON episode_discovery(series_id, season_number)`,
-		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_discovered_at ON episode_discovery(discovered_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_series ON episode_coverage(series_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_updated ON episode_coverage(last_updated)`,
-
-		// NEW: Additional performance indexes
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_scope_dimension ON torrent_cache(scope, dimension)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_season_episode ON torrent_cache(season, episode)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_has_magnet ON torrent_cache(has_magnet)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_best_quality ON torrent_cache(best_quality)`,
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_max_seeders ON torrent_cache(max_seeders)`,
-
-		// PERFORMANCE OPTIMIZATION: Indexes for frequently used query patterns
-		// 1. Cache key lookups with scope filtering
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_key_scope ON torrent_cache(cache_key, scope)`,
-
-		// 2. IMDB ID queries with scope filtering (most common pattern)
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_imdb_scope ON torrent_cache(imdb_id, scope)`,
-
-		// 3. Series-specific queries (season/episode filtering)
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_series_lookup ON torrent_cache(imdb_id, season, episode, scope)`,
-
-		// 4. Content type filtering with scope
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_content_scope ON torrent_cache(content_type, scope)`,
-
-		// 5. Cache key pattern matching (LIKE queries)
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_key_pattern ON torrent_cache(cache_key)`,
-
-		// 6. Dimension-based filtering
-		`CREATE INDEX IF NOT EXISTS idx_torrent_cache_dimension_scope ON torrent_cache(dimension, scope)`,
-
-		// 7. Metadata cache key lookups
-		`CREATE INDEX IF NOT EXISTS idx_metadata_cache_key ON metadata_cache(cache_key)`,
-
-		// 8. Trakt cache category lookups
-		`CREATE INDEX IF NOT EXISTS idx_trakt_cache_category ON trakt_cache(category)`,
-
-		// 9. Episode discovery series lookups
-		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_series ON episode_discovery(series_id)`,
-
-		// 10. Coverage series lookups
-		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_series_updated ON episode_coverage(series_id, last_updated)`,
-	}
+	indexes := getPostgreSQLIndexes()
 
 	// Execute schema creation
 	for _, schema := range schemas {
@@ -287,57 +169,7 @@ func (d *Database) initialize() error {
 		}
 	}
 
-	log.Debugf("Database: Schema initialized with 6 tables and %d indexes", len(indexes))
-	return nil
-}
-
-// CheckpointWAL performs a WAL checkpoint to reduce WAL file size
-func (d *Database) CheckpointWAL() error {
-	return utils.CheckpointWAL()
-}
-
-// ForceWALCheckpoint performs an aggressive WAL checkpoint that will block until complete
-func (d *Database) ForceWALCheckpoint() error {
-	return utils.ForceWALCheckpoint()
-}
-
-// maybeRecreateTorrentCache drops torrent_cache if existing schema is incompatible with required columns
-func (d *Database) maybeRecreateTorrentCache() error {
-	// Check if table exists
-	rows, err := d.db.Query(`PRAGMA table_info(torrent_cache)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	cols := map[string]bool{}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull, pk int
-		var dfltValue sql.NullString
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
-			return err
-		}
-		cols[strings.ToLower(name)] = true
-	}
-	// If no rows, table doesn't exist yet
-	if len(cols) == 0 {
-		return nil
-	}
-	required := []string{"cache_key", "scope", "dimension", "imdb_id", "season", "episode", "title", "content_type", "torrent_count", "best_quality", "max_seeders", "has_magnet", "torrents", "created_at", "last_accessed"}
-	compatible := true
-	for _, c := range required {
-		if !cols[c] {
-			compatible = false
-			break
-		}
-	}
-	if !compatible {
-		log.Warn("Database: Existing torrent_cache schema incompatible; dropping and recreating (fresh start)")
-		if _, err := d.db.Exec(`DROP TABLE IF EXISTS torrent_cache`); err != nil {
-			return fmt.Errorf("failed to drop old torrent_cache: %v", err)
-		}
-	}
+	log.Debugf("Database: Schema initialized with %d tables and %d indexes", len(schemas), len(indexes))
 	return nil
 }
 
@@ -350,8 +182,10 @@ func (d *Database) Set(table, key string, data []byte, metadata map[string]strin
 
 	switch table {
 	case "torrent_cache":
-		query = `INSERT OR REPLACE INTO torrent_cache (cache_key, imdb_id, title, content_type, torrents, created_at) 
-				 VALUES (?, ?, ?, ?, ?, ?)`
+		query = `INSERT INTO torrent_cache (cache_key, scope, imdb_id, title, content_type, torrents, created_at) 
+				 VALUES ($1, 'global', $2, $3, $4, $5, $6)
+				 ON CONFLICT (cache_key, scope) DO UPDATE SET
+				 imdb_id = $2, title = $3, content_type = $4, torrents = $5, created_at = $6`
 		args = []interface{}{
 			key,
 			metadata["imdb_id"],
@@ -361,10 +195,12 @@ func (d *Database) Set(table, key string, data []byte, metadata map[string]strin
 			time.Now(),
 		}
 	case "trakt_cache":
-		query = `INSERT OR REPLACE INTO trakt_cache (category, content, created_at) VALUES (?, ?, ?)`
+		query = `INSERT INTO trakt_cache (category, content, created_at) VALUES ($1, $2, $3)
+				 ON CONFLICT (category) DO UPDATE SET content = $2, created_at = $3`
 		args = []interface{}{key, data, time.Now()}
 	case "metadata_cache":
-		query = `INSERT OR REPLACE INTO metadata_cache (cache_key, cache_type, content, created_at) VALUES (?, ?, ?, ?)`
+		query = `INSERT INTO metadata_cache (cache_key, cache_type, content, created_at) VALUES ($1, $2, $3, $4)
+				 ON CONFLICT (cache_key) DO UPDATE SET cache_type = $2, content = $3, created_at = $4`
 		args = []interface{}{key, metadata["cache_type"], data, time.Now()}
 	default:
 		return fmt.Errorf("unknown table: %s", table)
@@ -389,11 +225,11 @@ func (d *Database) Get(table, key string) ([]byte, error) {
 		if v := d.memGet(key); v != nil {
 			return v, nil
 		}
-		query = `SELECT torrents FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+		query = `SELECT torrents FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`
 	case "trakt_cache":
-		query = `SELECT content FROM trakt_cache WHERE category = ?`
+		query = `SELECT content FROM trakt_cache WHERE category = $1`
 	case "metadata_cache":
-		query = `SELECT content FROM metadata_cache WHERE cache_key = ?`
+		query = `SELECT content FROM metadata_cache WHERE cache_key = $1`
 	default:
 		return nil, fmt.Errorf("unknown table: %s", table)
 	}
@@ -525,15 +361,6 @@ func (d *Database) ClearAll() error {
 // Close closes the database connection
 func (d *Database) Close() error {
 	if d.db != nil {
-		// Stop global WAL checkpoint manager
-		utils.StopWALManager()
-
-		// Perform final WAL checkpoint before closing
-		if err := d.CheckpointWAL(); err != nil {
-			log.Warnf("Database: Final WAL checkpoint failed during close: %v", err)
-		} else {
-			log.Debug("Database: Final WAL checkpoint completed during close")
-		}
 		return d.db.Close()
 	}
 	return nil
@@ -583,7 +410,7 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 	scope := "global"
 	// First check if record exists to preserve created_at
 	var existingCreatedAt sql.NullString
-	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = ? AND scope = ?`, cacheKey, scope).Scan(&existingCreatedAt)
+	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = $1 AND scope = $2`, cacheKey, scope).Scan(&existingCreatedAt)
 
 	var createdAt string
 	if err == nil && existingCreatedAt.Valid {
@@ -592,12 +419,16 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 		createdAt = time.Now().Format("2006-01-02 15:04:05")
 	}
 
-	query := `INSERT OR REPLACE INTO torrent_cache (
+	query := `INSERT INTO torrent_cache (
         cache_key, scope, dimension, imdb_id, season, episode, title, content_type,
         torrent_count, best_quality, max_seeders, has_magnet, torrents, created_at, last_accessed
     ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
-    )`
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP
+    )
+    ON CONFLICT (cache_key, scope) DO UPDATE SET
+        dimension = $3, imdb_id = $4, season = $5, episode = $6, title = $7, content_type = $8,
+        torrent_count = $9, best_quality = $10, max_seeders = $11, has_magnet = $12,
+        torrents = $13, created_at = $14, last_accessed = CURRENT_TIMESTAMP`
 	_, err = d.db.Exec(query,
 		cacheKey, scope, dimension, normalizedIMDBID, season, episode, title, contentType,
 		count, bestQuality, maxSeeders, boolToInt(hasMagnet), torrents, createdAt,
@@ -619,7 +450,7 @@ func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
 		return v, nil
 	}
 	var data []byte
-	err := d.db.QueryRow(`SELECT torrents FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&data)
+	err := d.db.QueryRow(`SELECT torrents FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, cacheKey).Scan(&data)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("cache miss")
@@ -629,7 +460,7 @@ func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
 	// Update last accessed time asynchronously with proper error handling
 	go func() {
 		if d.db != nil {
-			_, updateErr := d.db.Exec(`UPDATE torrent_cache SET last_accessed = CURRENT_TIMESTAMP WHERE cache_key = ? AND scope = 'global'`, cacheKey)
+			_, updateErr := d.db.Exec(`UPDATE torrent_cache SET last_accessed = CURRENT_TIMESTAMP WHERE cache_key = $1 AND scope = 'global'`, cacheKey)
 			if updateErr != nil {
 				log.Debugf("Database: Failed to update last_accessed for %s: %v", cacheKey, updateErr)
 			}
@@ -647,7 +478,7 @@ func (d *Database) GetTorrentCacheAge(cacheKey string) (float64, error) {
 
 	// First check for exact cache key match
 	var createdAt time.Time
-	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&createdAt)
+	err := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, cacheKey).Scan(&createdAt)
 	if err == nil {
 		ageHours := time.Since(createdAt).Hours()
 		return ageHours, nil
@@ -663,7 +494,7 @@ func (d *Database) GetTorrentCacheAge(cacheKey string) (float64, error) {
 
 		// Get the most recent episode cache entry for this series
 		var recentCreatedAt time.Time
-		seriesErr := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ? ORDER BY created_at DESC LIMIT 1`,
+		seriesErr := d.db.QueryRow(`SELECT created_at FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' AND cache_key LIKE $2 ORDER BY created_at DESC LIMIT 1`,
 			seriesIMDB, "series_"+seriesIMDB+"_%").Scan(&recentCreatedAt)
 		if seriesErr == nil {
 			ageHours := time.Since(recentCreatedAt).Hours()
@@ -686,7 +517,7 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 		return true
 	}
 	var exists int
-	err := d.db.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = ? AND scope = 'global' LIMIT 1`, cacheKey).Scan(&exists)
+	err := d.db.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = $1 AND scope = 'global' LIMIT 1`, cacheKey).Scan(&exists)
 	if err != nil {
 		log.Debugf("Database: HasTorrentResults - not found exact cache key: %s, error: %v", cacheKey, err)
 
@@ -696,7 +527,7 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 
 		// Check if there are any episodes cached for this series
 		var episodeCount int
-		countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?`,
+		countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' AND cache_key LIKE $2`,
 			seriesIMDB, "series_"+seriesIMDB+"_%").Scan(&episodeCount)
 			if countErr == nil && episodeCount > 0 {
 				log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
@@ -705,7 +536,7 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 
 			// Debug: Show what cache keys actually exist for this series
 			var sampleKeys []string
-			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, seriesIMDB)
+			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, seriesIMDB)
 			if rows != nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -728,7 +559,7 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 
 			// Debug: Show what cache keys actually exist for this movie
 			var sampleKeys []string
-			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, movieIMDB)
+			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, movieIMDB)
 			if rows != nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -756,7 +587,7 @@ func (d *Database) ClearTorrentCache(cacheKey string) error {
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
-	query := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+	query := `DELETE FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`
 	result, err := d.db.Exec(query, cacheKey)
 	if err != nil {
 		return fmt.Errorf("failed to clear cache: %v", err)
@@ -988,7 +819,8 @@ func (d *Database) SetInfoHash(gid, infoHash string) error {
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
-	_, err := d.db.Exec(`INSERT OR REPLACE INTO infohash_cache (gid, info_hash, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)`, gid, infoHash)
+	_, err := d.db.Exec(`INSERT INTO infohash_cache (gid, info_hash, created_at) VALUES ($1, $2, CURRENT_TIMESTAMP)
+		ON CONFLICT (gid) DO UPDATE SET info_hash = $2, created_at = CURRENT_TIMESTAMP`, gid, infoHash)
 	if err != nil {
 		return fmt.Errorf("failed to set infohash: %v", err)
 	}
@@ -1001,7 +833,7 @@ func (d *Database) GetInfoHash(gid string) (string, error) {
 		return "", fmt.Errorf("database unavailable")
 	}
 	var infoHash string
-	err := d.db.QueryRow(`SELECT info_hash FROM infohash_cache WHERE gid = ?`, gid).Scan(&infoHash)
+	err := d.db.QueryRow(`SELECT info_hash FROM infohash_cache WHERE gid = $1`, gid).Scan(&infoHash)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return "", fmt.Errorf("cache miss")
@@ -1034,7 +866,8 @@ func (d *Database) SetTmdbImages(tmdbId, mediaType string, imagesData []byte) er
 		return fmt.Errorf("database unavailable")
 	}
 
-	query := `INSERT OR REPLACE INTO tmdb_images_cache (tmdb_id, media_type, images_data, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`
+	query := `INSERT INTO tmdb_images_cache (tmdb_id, media_type, images_data, created_at) VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+		ON CONFLICT (tmdb_id, media_type) DO UPDATE SET images_data = $3, created_at = CURRENT_TIMESTAMP`
 	_, err := d.db.Exec(query, tmdbId, mediaType, imagesData)
 	if err != nil {
 		return fmt.Errorf("failed to set TMDB images: %v", err)
@@ -1051,7 +884,7 @@ func (d *Database) GetTmdbImages(tmdbId, mediaType string) ([]byte, error) {
 	}
 
 	var imagesData []byte
-	err := d.db.QueryRow(`SELECT images_data FROM tmdb_images_cache WHERE tmdb_id = ? AND media_type = ?`, tmdbId, mediaType).Scan(&imagesData)
+	err := d.db.QueryRow(`SELECT images_data FROM tmdb_images_cache WHERE tmdb_id = $1 AND media_type = $2`, tmdbId, mediaType).Scan(&imagesData)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("cache miss")
@@ -1070,7 +903,7 @@ func (d *Database) HasTmdbImages(tmdbId, mediaType string) bool {
 	}
 
 	var exists int
-	err := d.db.QueryRow(`SELECT 1 FROM tmdb_images_cache WHERE tmdb_id = ? AND media_type = ? LIMIT 1`, tmdbId, mediaType).Scan(&exists)
+	err := d.db.QueryRow(`SELECT 1 FROM tmdb_images_cache WHERE tmdb_id = $1 AND media_type = $2 LIMIT 1`, tmdbId, mediaType).Scan(&exists)
 	if err != nil {
 		return false
 	}
@@ -1083,7 +916,7 @@ func (d *Database) ClearTmdbImages(tmdbId, mediaType string) error {
 		return fmt.Errorf("database unavailable")
 	}
 
-	query := `DELETE FROM tmdb_images_cache WHERE tmdb_id = ? AND media_type = ?`
+	query := `DELETE FROM tmdb_images_cache WHERE tmdb_id = $1 AND media_type = $2`
 	result, err := d.db.Exec(query, tmdbId, mediaType)
 	if err != nil {
 		return fmt.Errorf("failed to clear TMDB images cache: %v", err)
@@ -1132,7 +965,7 @@ func (d *Database) GetTraktStats() (map[string]interface{}, error) {
 
 	for _, category := range categories {
 		var count int
-		query := `SELECT COUNT(*) FROM trakt_cache WHERE category = ?`
+		query := `SELECT COUNT(*) FROM trakt_cache WHERE category = $1`
 		err := d.db.QueryRow(query, category).Scan(&count)
 		if err != nil {
 			return nil, fmt.Errorf("failed to count %s: %v", category, err)
@@ -1168,7 +1001,7 @@ func (d *Database) GetMetadataWithTimestamp(cacheKey string) ([]byte, time.Time,
 	}
 	var content []byte
 	var createdAt time.Time
-	err := d.db.QueryRow(`SELECT content, created_at FROM metadata_cache WHERE cache_key = ?`, cacheKey).Scan(&content, &createdAt)
+	err := d.db.QueryRow(`SELECT content, created_at FROM metadata_cache WHERE cache_key = $1`, cacheKey).Scan(&content, &createdAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, time.Time{}, fmt.Errorf("cache miss")
@@ -1180,7 +1013,7 @@ func (d *Database) GetMetadataWithTimestamp(cacheKey string) ([]byte, time.Time,
 
 // DeleteMetadata removes a specific metadata entry
 func (d *Database) DeleteMetadata(cacheKey string) error {
-	query := `DELETE FROM metadata_cache WHERE cache_key = ?`
+	query := `DELETE FROM metadata_cache WHERE cache_key = $1`
 	_, err := d.db.Exec(query, cacheKey)
 	if err != nil {
 		return fmt.Errorf("failed to delete metadata %s: %v", cacheKey, err)
@@ -1225,7 +1058,7 @@ func (d *Database) memDelete(key string) {
 
 // ClearMetadataByType removes all metadata entries of a specific type
 func (d *Database) ClearMetadataByType(cacheType string) error {
-	query := `DELETE FROM metadata_cache WHERE cache_type = ?`
+	query := `DELETE FROM metadata_cache WHERE cache_type = $1`
 	result, err := d.db.Exec(query, cacheType)
 	if err != nil {
 		return fmt.Errorf("failed to clear metadata type %s: %v", cacheType, err)
@@ -1251,7 +1084,7 @@ func (d *Database) GetMetadataStats() (map[string]interface{}, error) {
 
 	for _, cacheType := range types {
 		var count int
-		query := `SELECT COUNT(*) FROM metadata_cache WHERE cache_type = ?`
+		query := `SELECT COUNT(*) FROM metadata_cache WHERE cache_type = $1`
 		err := d.db.QueryRow(query, cacheType).Scan(&count)
 		if err != nil {
 			return nil, fmt.Errorf("failed to count %s metadata: %v", cacheType, err)
@@ -1311,9 +1144,11 @@ func (d *Database) Exec(query string, args ...interface{}) (sql.Result, error) {
 
 // SetEpisodeDiscovery stores discovered episode information
 func (d *Database) SetEpisodeDiscovery(seriesID string, season, episode int, torrentTitle, quality, indexerName string) error {
-	query := `INSERT OR REPLACE INTO episode_discovery 
+	query := `INSERT INTO episode_discovery 
 		(series_id, season_number, episode_number, torrent_title, quality, indexer_name, discovered_at) 
-		VALUES (?, ?, ?, ?, ?, ?, ?)`
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (series_id, season_number, episode_number, torrent_title) DO UPDATE SET
+		quality = $5, indexer_name = $6, discovered_at = $7`
 
 	_, err := d.db.Exec(query, seriesID, season, episode, torrentTitle, quality, indexerName, time.Now())
 	if err != nil {
@@ -1327,7 +1162,7 @@ func (d *Database) SetEpisodeDiscovery(seriesID string, season, episode int, tor
 func (d *Database) GetDiscoveredEpisodes(seriesID string, season int) ([]EpisodeDiscovery, error) {
 	query := `SELECT series_id, season_number, episode_number, torrent_title, quality, indexer_name, discovered_at 
 		FROM episode_discovery 
-		WHERE series_id = ? AND season_number = ? 
+		WHERE series_id = $1 AND season_number = $2 
 		ORDER BY episode_number, discovered_at DESC`
 
 	rows, err := d.db.Query(query, seriesID, season)
@@ -1354,7 +1189,7 @@ func (d *Database) GetDiscoveredEpisodes(seriesID string, season int) ([]Episode
 func (d *Database) GetUniqueEpisodeNumbers(seriesID string, season int) ([]int, error) {
 	query := `SELECT DISTINCT episode_number 
 		FROM episode_discovery 
-		WHERE series_id = ? AND season_number = ? 
+		WHERE series_id = $1 AND season_number = $2 
 		ORDER BY episode_number`
 
 	rows, err := d.db.Query(query, seriesID, season)
@@ -1379,9 +1214,12 @@ func (d *Database) GetUniqueEpisodeNumbers(seriesID string, season int) ([]int, 
 func (d *Database) SetEpisodeCoverage(seriesID string, season, totalEpisodes, discoveredEpisodes int, missingEpisodes []int, coveragePercentage float64) error {
 	missingJSON, _ := json.Marshal(missingEpisodes)
 
-	query := `INSERT OR REPLACE INTO episode_coverage 
+	query := `INSERT INTO episode_coverage 
 		(series_id, season_number, total_episodes, discovered_episodes, missing_episodes, coverage_percentage, last_updated) 
-		VALUES (?, ?, ?, ?, ?, ?, ?)`
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (series_id, season_number) DO UPDATE SET
+		total_episodes = $3, discovered_episodes = $4, missing_episodes = $5,
+		coverage_percentage = $6, last_updated = $7`
 
 	_, err := d.db.Exec(query, seriesID, season, totalEpisodes, discoveredEpisodes,
 		string(missingJSON), coveragePercentage, time.Now())
@@ -1397,7 +1235,7 @@ func (d *Database) GetEpisodeCoverage(seriesID string, season int) (*EpisodeCove
 	query := `SELECT series_id, season_number, total_episodes, discovered_episodes, 
 		missing_episodes, coverage_percentage, last_updated 
 		FROM episode_coverage 
-		WHERE series_id = ? AND season_number = ?`
+		WHERE series_id = $1 AND season_number = $2`
 
 	var coverage EpisodeCoverage
 	var missingJSON string
@@ -1436,7 +1274,7 @@ func (d *Database) GetEpisodeCoverageCount() (int, error) {
 func (d *Database) GetSeriesCoverageStats(seriesID string) (map[string]interface{}, error) {
 	query := `SELECT season_number, total_episodes, discovered_episodes, coverage_percentage 
 		FROM episode_coverage 
-		WHERE series_id = ? 
+		WHERE series_id = $1 
 		ORDER BY season_number`
 
 	rows, err := d.db.Query(query, seriesID)
@@ -1532,7 +1370,7 @@ func (d *Database) CreateConversionTask(seriesID string, season, episode, priori
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
-	query := `INSERT INTO conversion_tasks (series_id, season_number, episode_number, priority, state, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+	query := `INSERT INTO conversion_tasks (series_id, season_number, episode_number, priority, state, attempts, created_at, updated_at) VALUES ($1, $2, $3, $4, 'pending', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
 	_, err := d.db.Exec(query, seriesID, season, episode, priority)
 	if err != nil {
 		return fmt.Errorf("failed to create conversion task: %v", err)
@@ -1557,7 +1395,7 @@ func (d *Database) ClaimNextConversionTask() (*ConversionTask, error) {
 	}
 
 	// Claim it by setting state=in_progress and increment attempts
-	if _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'in_progress', attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'pending'`, id); err != nil {
+	if _, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'in_progress', attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'pending'`, id); err != nil {
 		return nil, fmt.Errorf("failed to claim conversion task: %v", err)
 	}
 
@@ -1565,7 +1403,7 @@ func (d *Database) ClaimNextConversionTask() (*ConversionTask, error) {
 	var t ConversionTask
 	var lastError sql.NullString
 	var runAfterStr sql.NullString
-	err := d.db.QueryRow(`SELECT id, series_id, season_number, episode_number, priority, state, attempts, last_error, run_after, created_at, updated_at FROM conversion_tasks WHERE id = ?`, id).
+	err := d.db.QueryRow(`SELECT id, series_id, season_number, episode_number, priority, state, attempts, last_error, run_after, created_at, updated_at FROM conversion_tasks WHERE id = $1`, id).
 		Scan(&t.ID, &t.SeriesID, &t.SeasonNumber, &t.EpisodeNumber, &t.Priority, &t.State, &t.Attempts, &lastError, &runAfterStr, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch claimed task: %v", err)
@@ -1586,7 +1424,7 @@ func (d *Database) MarkConversionTaskDone(id int) error {
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
-	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
+	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("failed to mark conversion task done: %v", err)
 	}
@@ -1598,7 +1436,7 @@ func (d *Database) MarkConversionTaskFailed(id int, errMsg string, nextRunAfter 
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
-	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'failed', last_error = ?, run_after = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, errMsg, nextRunAfter, id)
+	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'failed', last_error = $1, run_after = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`, errMsg, nextRunAfter, id)
 	if err != nil {
 		return fmt.Errorf("failed to mark conversion task failed: %v", err)
 	}
@@ -1611,7 +1449,7 @@ func (d *Database) RequeueConversionTask(id int, delay time.Duration) error {
 		return fmt.Errorf("database unavailable")
 	}
 	runAfter := time.Now().Add(delay)
-	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'pending', run_after = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, runAfter, id)
+	_, err := d.db.Exec(`UPDATE conversion_tasks SET state = 'pending', run_after = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, runAfter, id)
 	if err != nil {
 		return fmt.Errorf("failed to requeue conversion task: %v", err)
 	}
@@ -1670,7 +1508,7 @@ func (d *Database) checkTableAccess() error {
 // testWriteAccess tests write access by attempting to update last_accessed
 func (d *Database) testWriteAccess() error {
 	// Use a lightweight test that doesn't require actual data
-	query := `UPDATE torrent_cache SET last_accessed = CURRENT_TIMESTAMP WHERE cache_key = ?`
+	query := `UPDATE torrent_cache SET last_accessed = CURRENT_TIMESTAMP WHERE cache_key = $1`
 	result, err := d.db.Exec(query, "health_check_test")
 	if err != nil {
 		return fmt.Errorf("write test failed: %w", err)
@@ -1809,7 +1647,7 @@ func (d *Database) GetSeriesCacheStats(seriesIMDBID string) (map[string]interfac
 
 	// Get cached seasons for this series
 	var cachedSeasons []int
-	seasonQuery := `SELECT DISTINCT season FROM torrent_cache WHERE imdb_id = ? AND season > 0 ORDER BY season`
+	seasonQuery := `SELECT DISTINCT season FROM torrent_cache WHERE imdb_id = $1 AND season > 0 ORDER BY season`
 	rows, err := d.db.Query(seasonQuery, normalizedIMDBID)
 	if err != nil {
 		log.Warnf("Failed to get cached seasons for series %s: %v", seriesIMDBID, err)
@@ -1828,7 +1666,7 @@ func (d *Database) GetSeriesCacheStats(seriesIMDBID string) (map[string]interfac
 	seasonStats := make(map[int]map[string]interface{})
 	for _, season := range cachedSeasons {
 		var episodeCount int
-		err := d.db.QueryRow(`SELECT COUNT(DISTINCT episode) FROM torrent_cache WHERE imdb_id = ? AND season = ? AND episode > 0`, normalizedIMDBID, season).Scan(&episodeCount)
+		err := d.db.QueryRow(`SELECT COUNT(DISTINCT episode) FROM torrent_cache WHERE imdb_id = $1 AND season = $2 AND episode > 0`, normalizedIMDBID, season).Scan(&episodeCount)
 		if err != nil {
 			log.Warnf("Failed to get episode count for series %s season %d: %v", seriesIMDBID, season, err)
 			episodeCount = 0
@@ -1841,7 +1679,7 @@ func (d *Database) GetSeriesCacheStats(seriesIMDBID string) (map[string]interfac
 	}
 
 	// Get total episodes per season from episode_coverage if available
-	totalEpisodesQuery := `SELECT season_number, total_episodes FROM episode_coverage WHERE series_id = ? ORDER BY season_number`
+	totalEpisodesQuery := `SELECT season_number, total_episodes FROM episode_coverage WHERE series_id = $1 ORDER BY season_number`
 	rows, err = d.db.Query(totalEpisodesQuery, normalizedIMDBID)
 	if err == nil {
 		defer rows.Close()
@@ -1935,49 +1773,29 @@ func (d *Database) GetSeriesCacheStatsWithTraktService(seriesIMDBID string, trak
 	return stats, nil
 }
 
-// getDatabaseInfo retrieves database metadata
+// getDatabaseInfo retrieves PostgreSQL database metadata
 func (d *Database) getDatabaseInfo() (map[string]interface{}, error) {
 	info := make(map[string]interface{})
 
-	// Get database size and page information
-	var pageCount, pageSize int
-	query := "PRAGMA page_count"
-	if err := d.db.QueryRow(query).Scan(&pageCount); err != nil {
-		return nil, fmt.Errorf("failed to get page count: %w", err)
+	// Get database size
+	var totalSize int64
+	query := "SELECT pg_database_size(current_database())"
+	if err := d.db.QueryRow(query).Scan(&totalSize); err != nil {
+		return nil, fmt.Errorf("failed to get database size: %w", err)
 	}
+	info["total_size_bytes"] = totalSize
 
-	query = "PRAGMA page_size"
-	if err := d.db.QueryRow(query).Scan(&pageSize); err != nil {
-		return nil, fmt.Errorf("failed to get page size: %w", err)
-	}
-
-	info["page_count"] = pageCount
-	info["page_size"] = pageSize
-	info["total_size_bytes"] = pageCount * pageSize
-
-	// Get SQLite version
+	// Get PostgreSQL version
 	var version string
-	query = "SELECT sqlite_version()"
+	query = "SELECT version()"
 	if err := d.db.QueryRow(query).Scan(&version); err != nil {
-		return nil, fmt.Errorf("failed to get SQLite version: %w", err)
+		return nil, fmt.Errorf("failed to get PostgreSQL version: %w", err)
 	}
-	info["sqlite_version"] = version
+	info["postgres_version"] = version
 
-	// Get journal mode
-	var journalMode string
-	query = "PRAGMA journal_mode"
-	if err := d.db.QueryRow(query).Scan(&journalMode); err != nil {
-		return nil, fmt.Errorf("failed to get journal mode: %w", err)
-	}
-	info["journal_mode"] = journalMode
-
-	// Get cache size
-	var cacheSize int
-	query = "PRAGMA cache_size"
-	if err := d.db.QueryRow(query).Scan(&cacheSize); err != nil {
-		return nil, fmt.Errorf("failed to get cache size: %w", err)
-	}
-	info["cache_size"] = cacheSize
+	// PostgreSQL uses MVCC - no journal mode
+	info["journal_mode"] = "MVCC"
+	info["cache_size"] = "managed by shared_buffers"
 
 	return info, nil
 }

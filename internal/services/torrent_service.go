@@ -499,18 +499,18 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		// Get all tags from Prowlarr to resolve names to IDs (try cache first)
 		allTags := ts.cacheService.GetCachedTags()
 		if allTags == nil {
-			log.Infof("Pipeline: No cached tags found, fetching fresh tags from Prowlarr")
+			log.Debugf("Pipeline: No cached tags found, fetching fresh tags from Prowlarr")
 			var err error
 			allTags, err = r.Prowlarr.GetAllTags()
 			if err != nil {
 				log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
 				allTags = []*prowlarr.Tag{}
 			} else {
-				log.Infof("Pipeline: Fetched %d tags from Prowlarr, caching for future use", len(allTags))
+				log.Debugf("Pipeline: Fetched %d tags from Prowlarr, caching for future use", len(allTags))
 				ts.cacheService.CacheTags(allTags)
 			}
 		} else {
-			log.Infof("Pipeline: Using %d cached tags (performance optimization)", len(allTags))
+			log.Debugf("Pipeline: Using %d cached tags (performance optimization)", len(allTags))
 		}
 
 		// Parse comma-separated tags (support both names and IDs)
@@ -524,13 +524,13 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 			// Try parsing as ID first
 			if tagID, err := strconv.Atoi(tagStr); err == nil {
 				requestedTags = append(requestedTags, tagID)
-				log.Infof("Pipeline: Added tag by ID: %d", tagID)
+				log.Debugf("Pipeline: Added tag by ID: %d", tagID)
 			} else {
 				// Try to find by name
 				for _, tag := range allTags {
 					if strings.EqualFold(tag.Label, tagStr) {
 						requestedTags = append(requestedTags, tag.ID)
-						log.Infof("Pipeline: Resolved tag name '%s' to ID: %d", tagStr, tag.ID)
+						log.Debugf("Pipeline: Resolved tag name '%s' to ID: %d", tagStr, tag.ID)
 						goto nextTag
 					}
 				}
@@ -546,13 +546,13 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		}
 
 		if len(requestedTags) > 0 {
-			log.Infof("Pipeline: Filtering indexers by resolved tag IDs: %v", requestedTags)
+			log.Debugf("Pipeline: Filtering indexers by resolved tag IDs: %v", requestedTags)
 		} else {
 			log.Errorf("Pipeline: No valid tags found from specified filter '%s' - returning no results", userDataInterface.GetProwlarrTags())
 			return []*StreamRecord{}, nil
 		}
 	} else {
-		log.Infof("Pipeline: No tag filter specified, using all indexers")
+		log.Debugf("Pipeline: No tag filter specified, using all indexers")
 	}
 
 	// Filter indexers by enabled status and tags
@@ -562,7 +562,7 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 
 	for _, indexer := range allIndexers {
 		if !indexer.Enable {
-			log.Infof("Pipeline: Skipping disabled indexer - %s", indexer.Name)
+			log.Debugf("Pipeline: Skipping disabled indexer - %s", indexer.Name)
 			continue
 		}
 		enabledCount++
@@ -583,14 +583,14 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 			}
 
 			if !hasMatchingTag {
-				log.Infof("Pipeline: Skipping indexer %s - no matching tags (has: %v, want: %v)",
+				log.Debugf("Pipeline: Skipping indexer %s - no matching tags (has: %v, want: %v)",
 					indexer.Name, indexer.Tags, requestedTags)
 				continue
 			}
 		}
 		tagFilteredCount++
 
-		log.Infof("Pipeline: Adding indexer to search queue - %s (tags: %v)", indexer.Name, indexer.Tags)
+		log.Debugf("Pipeline: Adding indexer to search queue - %s (tags: %v)", indexer.Name, indexer.Tags)
 
 		// Create a search record for this indexer
 		newRecord := &StreamRecord{
@@ -609,10 +609,10 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		records = append(records, newRecord)
 	}
 
-	log.Infof("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected",
+	log.Debugf("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected",
 		enabledCount, tagFilteredCount, len(records))
 
-	log.Infof("Pipeline: Created %d search tasks from %d selected indexers", len(records), enabledCount)
+	log.Debugf("Pipeline: Created %d search tasks from %d selected indexers", len(records), enabledCount)
 	return records, nil
 }
 
@@ -639,23 +639,18 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 		}
 	}
 
-	log.Infof("Pipeline: Starting %s search on indexer %s for '%s'", r.ContentType, r.Indexer.Name, r.MetaInfo.Name)
+	log.Debugf("Pipeline: Starting %s search on indexer %s for '%s'", r.ContentType, r.Indexer.Name, r.MetaInfo.Name)
 
 	if r.ContentType == "movie" {
-		searchStart := time.Now()
 		torrents, err = r.Prowlarr.SearchMovieTorrents(r.Indexer, r.MetaInfo.Name)
-		searchDuration := time.Since(searchStart)
 
 		if err != nil {
-			log.Errorf("Pipeline: Movie search failed on %s after %.1fs: %v", r.Indexer.Name, searchDuration.Seconds(), err)
+			log.Errorf("Pipeline: Movie search failed on %s: %v", r.Indexer.Name, err)
 			return err
 		}
 
-		log.Infof("Pipeline: Movie search completed on %s in %.1fs - found %d torrents", r.Indexer.Name, searchDuration.Seconds(), len(torrents))
-		sendStart := time.Now()
+		log.Debugf("Pipeline: Movie search on %s - found %d torrents", r.Indexer.Name, len(torrents))
 		sendAllRecords(torrents)
-		sendDuration := time.Since(sendStart)
-		log.Infof("Pipeline: Sent %d torrents to pipeline in %.1fs", len(torrents), sendDuration.Seconds())
 	} else {
 		// Search for entire series (all seasons) - much more efficient
 		torrents, err = r.Prowlarr.SearchSeriesTorrents(r.Indexer, r.MetaInfo.Name)
@@ -664,12 +659,11 @@ func (ts *TorrentService) SearchForTorrents(r *StreamRecord, stopCh <-chan struc
 			return err
 		}
 
-		log.Infof("Pipeline: Series search completed on %s - found %d torrents (all seasons)", r.Indexer.Name, len(torrents))
+		log.Debugf("Pipeline: Series search on %s - found %d torrents", r.Indexer.Name, len(torrents))
 		sendAllRecords(torrents)
-		// Note: Removed per-season search fallback - whole series search gets all seasons
 	}
 
-	log.Infof("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)
+	log.Debugf("Pipeline: Search completed on %s - total %d torrents processed", r.Indexer.Name, totalRecords)
 	return nil
 }
 
@@ -1143,24 +1137,10 @@ func (ts *TorrentService) ParseTorrentTitle(r *StreamRecord) (*StreamRecord, err
 	return r, nil
 }
 
-// debugStreamRecordLogs logs detailed information about a stream record for series debugging
+// DebugStreamRecordLogs is deprecated - verbose logging removed to reduce log bloat
+// Kept for compatibility but does nothing
 func (ts *TorrentService) DebugStreamRecordLogs(r *StreamRecord, note string) {
-	if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
-		log.Infof("SeriesDebug: incomplete record - %s", note)
-		return
-	}
-	log.Infof("SeriesDebug: note=%s title=%s filename=%s parsed=%d:%d parsedTitle=%s meta=%s imdb_meta=%d imdb_torrent=%d gid=%x",
-		note,
-		r.Torrent.Title,
-		r.Torrent.FileName,
-		r.TitleInfo.FromSeason,
-		r.TitleInfo.Episode,
-		r.TitleInfo.Title,
-		r.MetaInfo.Name,
-		r.MetaInfo.IMDBID,
-		r.Torrent.Imdb,
-		r.Torrent.GID,
-	)
+	// No-op - verbose logging removed
 }
 
 // LocateMediaFile validates media file size and type

@@ -40,6 +40,21 @@ var (
 	sseClientsMu sync.Mutex
 )
 
+// Helper function to convert SQL with ? placeholders to PostgreSQL $N format
+func convertSQLToPostgres(query string) string {
+	parts := strings.Split(query, "?")
+	result := strings.Builder{}
+	paramNum := 1
+	for i, part := range parts {
+		result.WriteString(part)
+		if i < len(parts)-1 {
+			result.WriteString(fmt.Sprintf("$%d", paramNum))
+			paramNum++
+		}
+	}
+	return result.String()
+}
+
 func publishCacheEvent(eventName string, payload interface{}) {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -248,17 +263,21 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	// Get total count with same filters for pagination
 	var totalCountQuery strings.Builder
 	var totalCountArgs []interface{}
+	totalCountParamCount := 0
 
 	totalCountQuery.WriteString("SELECT COUNT(*) FROM torrent_cache WHERE scope = 'global'")
 
 	if contentType != "" {
-		totalCountQuery.WriteString(" AND content_type = ?")
+		totalCountParamCount++
+		totalCountQuery.WriteString(fmt.Sprintf(" AND content_type = $%d", totalCountParamCount))
 		totalCountArgs = append(totalCountArgs, contentType)
 	}
 
 	if search != "" {
 		searchLower := strings.ToLower(search)
-		totalCountQuery.WriteString(" AND (LOWER(title) LIKE ? OR LOWER(imdb_id) LIKE ?)")
+		totalCountParamCount++
+		totalCountQuery.WriteString(fmt.Sprintf(" AND (LOWER(title) LIKE $%d OR LOWER(imdb_id) LIKE $%d)", totalCountParamCount, totalCountParamCount+1))
+		totalCountParamCount++
 		totalCountArgs = append(totalCountArgs, "%"+searchLower+"%", "%"+searchLower+"%")
 	}
 
@@ -270,6 +289,7 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	// Query ALL data first, then group and paginate
 	var query strings.Builder
 	var args []interface{}
+	paramCount := 0
 
 	query.WriteString(`
         SELECT cache_key, imdb_id, title, content_type, torrent_count, created_at
@@ -278,14 +298,17 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
     `)
 
 	if contentType != "" {
-		query.WriteString(" AND content_type = ?")
+		paramCount++
+		query.WriteString(fmt.Sprintf(" AND content_type = $%d", paramCount))
 		args = append(args, contentType)
 	}
 
 	if search != "" {
 		// Make search case-insensitive and more flexible
 		searchLower := strings.ToLower(search)
-		query.WriteString(" AND (LOWER(title) LIKE ? OR LOWER(imdb_id) LIKE ?)")
+		paramCount++
+		query.WriteString(fmt.Sprintf(" AND (LOWER(title) LIKE $%d OR LOWER(imdb_id) LIKE $%d)", paramCount, paramCount+1))
+		paramCount++
 		args = append(args, "%"+searchLower+"%", "%"+searchLower+"%")
 	}
 
@@ -295,7 +318,8 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	// Add a reasonable limit to prevent loading too much data
 	// We'll group and paginate in memory, but cap the initial query
 	maxQueryLimit := 1000 // Cap at 1000 items to prevent memory issues
-	query.WriteString(" LIMIT ?")
+	paramCount++
+	query.WriteString(fmt.Sprintf(" LIMIT $%d", paramCount))
 	args = append(args, maxQueryLimit)
 
 	finalQuery := query.String()
@@ -596,7 +620,7 @@ func (h *CacheUIHandler) HandleDebugCacheStats(c *fiber.Ctx) error {
 
 	// Check if torrent_cache table exists and has data
 	var tableExists bool
-	h.database.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='torrent_cache'").Scan(&tableExists)
+	h.database.QueryRow("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name='torrent_cache')").Scan(&tableExists)
 	debug["table_exists"] = tableExists
 
 	if tableExists {
@@ -679,7 +703,7 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 	if strings.HasPrefix(decodedCacheKey, "movie_") {
 		imdbID := strings.TrimPrefix(decodedCacheKey, "movie_")
 		var sampleKeys []string
-		rows, _ := h.database.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`, imdbID)
+		rows, _ := h.database.Query(convertSQLToPostgres(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 5`), imdbID)
 		if rows != nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -703,10 +727,10 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 	var torrentsData []byte
 
 	log.Debugf("Cache UI: Querying database for cache_key: '%s'", decodedCacheKey)
-	err = h.database.QueryRow(`
+	err = h.database.QueryRow(convertSQLToPostgres(`
         SELECT imdb_id, title, content_type, created_at, torrents
         FROM torrent_cache WHERE cache_key = ? AND scope = 'global'
-	`, decodedCacheKey).Scan(&imdbID, &title, &contentType, &createdAtStr, &torrentsData)
+	`), decodedCacheKey).Scan(&imdbID, &title, &contentType, &createdAtStr, &torrentsData)
 
 	log.Debugf("Cache UI: Query completed for key '%s', error: %v, imdb_id: '%s', title: '%s'", decodedCacheKey, err, imdbID, title)
 
@@ -809,7 +833,7 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 			}
 		} else {
 			// Fallback: use latest torrent_cache title for this IMDB ID
-			q := `SELECT title FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' ORDER BY created_at DESC LIMIT 1`
+			q := convertSQLToPostgres(`SELECT title FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' ORDER BY created_at DESC LIMIT 1`)
 			var title string
 			idNo := strings.TrimPrefix(normalizedID, "tt")
 			if err := h.database.QueryRow(q, normalizedID, idNo, "tt"+idNo).Scan(&title); err == nil && title != "" {
@@ -899,7 +923,7 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 			}
 		} else {
 			// Fallback: use latest torrent_cache title for this IMDB ID
-			q := `SELECT title FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' ORDER BY created_at DESC LIMIT 1`
+			q := convertSQLToPostgres(`SELECT title FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' ORDER BY created_at DESC LIMIT 1`)
 			var title string
 			idNo := strings.TrimPrefix(normalizedID, "tt")
 			if err := h.database.QueryRow(q, normalizedID, idNo, "tt"+idNo).Scan(&title); err == nil && title != "" {
@@ -1073,7 +1097,7 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 	query := `
         SELECT cache_key, imdb_id, title, content_type, season, episode, torrents, created_at
         FROM torrent_cache 
-        WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = ? AND scope = 'global'
+        WHERE (imdb_id = $1 OR imdb_id = $2 OR imdb_id = $3) AND content_type = $4 AND scope = 'global'
         ORDER BY season, episode, created_at DESC
     `
 	idNoPrefix := strings.TrimPrefix(imdbID, "tt")
@@ -1153,7 +1177,7 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 
 			// Get the actual torrent data from the database
 			var torrentsData []byte
-			query := `SELECT torrents FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+			query := convertSQLToPostgres(`SELECT torrents FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`)
 			err := h.database.QueryRow(query, episodeItem.CacheKey).Scan(&torrentsData)
 			if err == nil {
 				if torrents, err := h.unmarshalTorrentArray(torrentsData); err == nil {
@@ -1298,7 +1322,7 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 
 	log.Infof("Cache UI: Getting torrent details for %s", cacheKey)
 
-	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+	query := convertSQLToPostgres(`SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`)
 
 	var item CachedContent
 	var torrentsData []byte
@@ -1427,7 +1451,7 @@ func (h *CacheUIHandler) HandleGetCacheItemTorrents(c *fiber.Ctx) error {
 
 	log.Infof("Cache UI: Getting torrents for cache item %s", cacheKey)
 
-	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+	query := convertSQLToPostgres(`SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`)
 	var item CachedContent
 	var torrentsData []byte
 	err := h.database.QueryRow(query, cacheKey).Scan(&item.CacheKey, &item.IMDBID, &item.Title,
@@ -1440,10 +1464,10 @@ func (h *CacheUIHandler) HandleGetCacheItemTorrents(c *fiber.Ctx) error {
 			contentType := parts[0]
 			imdbID := h.normalizeIMDBID(parts[1])
 			if (contentType == "movie" || contentType == "series") && imdbID != "" {
-				fallbackQuery := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at
+				fallbackQuery := convertSQLToPostgres(`SELECT cache_key, imdb_id, title, content_type, torrents, created_at
                                   FROM torrent_cache
                                   WHERE imdb_id = ? AND content_type = ? AND scope = 'global'
-                                  ORDER BY created_at DESC LIMIT 1`
+                                  ORDER BY created_at DESC LIMIT 1`)
 				if err2 := h.database.QueryRow(fallbackQuery, imdbID, contentType).Scan(&item.CacheKey, &item.IMDBID, &item.Title,
 					&item.ContentType, &torrentsData, &item.CreatedAt); err2 == nil {
 					goto PARSE_TORRENTS
@@ -1622,7 +1646,7 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 
 	// Load current row meta
 	var imdbID, title, contentType string
-	err := h.database.QueryRow(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey).Scan(&imdbID, &title, &contentType)
+	err := h.database.QueryRow(convertSQLToPostgres(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`), cacheKey).Scan(&imdbID, &title, &contentType)
 	if err != nil {
 		log.Errorf("Cache UI: Delete torrent - cache item not found: %v", err)
 		return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
@@ -1773,7 +1797,7 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 	query := `
         SELECT cache_key, imdb_id, title, content_type, torrents, created_at
         FROM torrent_cache
-        WHERE imdb_id = ? AND content_type = 'movie' AND scope = 'global'
+        WHERE imdb_id = $1 AND content_type = 'movie' AND scope = 'global'
         ORDER BY created_at DESC
     `
 	rows, err := h.database.Query(query, imdbID)
@@ -1866,7 +1890,7 @@ func (h *CacheUIHandler) HandleDebugSeriesData(c *fiber.Ctx) error {
 		SELECT cache_key, imdb_id, title, content_type, 
 		       LENGTH(torrents) as torrents_size, created_at
 		FROM torrent_cache 
-		WHERE imdb_id = ? OR imdb_id = ? OR imdb_id = ?
+		WHERE imdb_id = $1 OR imdb_id = $2 OR imdb_id = $3
 		ORDER BY title, created_at DESC
 	`
 
@@ -1941,7 +1965,7 @@ func (h *CacheUIHandler) HandleDebugTorrentData(c *fiber.Ctx) error {
 	log.Infof("Cache UI: Debug torrent data for cache key: %s", cacheKey)
 
 	// Query the specific cache entry
-	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+	query := convertSQLToPostgres(`SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`)
 
 	var cacheKeyStr, imdbID, title, contentType string
 	var torrentsData []byte
@@ -2169,7 +2193,7 @@ func (h *CacheUIHandler) HandleFixCorruptedIMDBIDs(c *fiber.Ctx) error {
 		}
 
 		// Update the database
-		updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
+		updateQuery := convertSQLToPostgres(`UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`)
 		_, err := h.database.Exec(updateQuery, correctIMDBID, entry.CacheKey)
 		if err != nil {
 			log.Errorf("Cache UI: Failed to fix IMDB ID for %s: %v", entry.CacheKey, err)
@@ -2376,7 +2400,7 @@ func (h *CacheUIHandler) cleanupDuplicatesInternal() {
 					currentEntry.TorrentCount < bestEntry.TorrentCount/2 // Must have less than half the torrents
 
 				if isTrueDuplicate {
-					deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+					deleteQuery := convertSQLToPostgres(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`)
 					_, err := h.database.Exec(deleteQuery, currentEntry.CacheKey)
 					if err != nil {
 						log.Errorf("Cache UI: Failed to delete duplicate %s: %v", currentEntry.CacheKey, err)
@@ -2601,7 +2625,7 @@ func (h *CacheUIHandler) HandleCleanupDuplicates(c *fiber.Ctx) error {
 				currentEntry.TorrentCount < bestEntry.TorrentCount/2 // Must have less than half the torrents
 
 			if isTrueDuplicate {
-				_, err := h.database.Exec("DELETE FROM torrent_cache WHERE cache_key = ?", currentEntry.CacheKey)
+				_, err := h.database.Exec(convertSQLToPostgres("DELETE FROM torrent_cache WHERE cache_key = ?"), currentEntry.CacheKey)
 				if err != nil {
 					log.Errorf("Cache UI: Failed to remove duplicate %s: %v", currentEntry.CacheKey, err)
 				} else {
@@ -2671,11 +2695,11 @@ func (h *CacheUIHandler) HandleGetRequests(c *fiber.Ctx) error {
 	base := `SELECT cache_key, content, created_at FROM metadata_cache WHERE cache_type = 'cache_request'`
 	var args []interface{}
 	if statusFilter != "" {
-		base += ` AND json_extract(content, '$.status') = ?`
+		base += ` AND content::jsonb->>'status' = $1`
 		args = append(args, statusFilter)
 	}
 	countQuery := strings.Replace(base, "cache_key, content, created_at", "COUNT(*)", 1)
-	rowsQuery := base + " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+	rowsQuery := base + " ORDER BY created_at DESC LIMIT $2 OFFSET $3"
 	argsRows := append(args, perPage, offset)
 
 	// Total count
@@ -2783,7 +2807,7 @@ func (h *CacheUIHandler) HandleDebugKeys(c *fiber.Ctx) error {
 	query := `
         SELECT cache_key, content_type, title, season, episode, torrent_count, created_at, dimension
         FROM torrent_cache
-        WHERE scope = 'global' AND (imdb_id = ? OR imdb_id = ? OR imdb_id = ?)
+        WHERE scope = 'global' AND (imdb_id = $1 OR imdb_id = $2 OR imdb_id = $3)
         ORDER BY created_at DESC
     `
 	rows, err := h.database.Query(query, norm, idNo, idWith)
@@ -2840,7 +2864,7 @@ func (h *CacheUIHandler) getTotalEpisodesForSeries(imdbID string) int {
 	}
 
 	// Query episode coverage table to get total episodes across all seasons
-	query := `SELECT SUM(total_episodes) FROM episode_coverage WHERE series_id = ?`
+	query := convertSQLToPostgres(`SELECT SUM(total_episodes) FROM episode_coverage WHERE series_id = ?`)
 	var totalEpisodes int
 	err := h.database.QueryRow(query, imdbID).Scan(&totalEpisodes)
 	if err != nil {
@@ -3012,7 +3036,7 @@ func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) 
 
 	// Debug: Check what cache keys exist for this series IMDB ID
 	var sampleKeys []string
-	debugRows, _ := h.database.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 10`, seriesIMDB)
+	debugRows, _ := h.database.Query(convertSQLToPostgres(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' LIMIT 10`), seriesIMDB)
 	if debugRows != nil {
 		defer debugRows.Close()
 		for debugRows.Next() {
@@ -3032,7 +3056,7 @@ func (h *CacheUIHandler) handleSeriesCacheDetail(c *fiber.Ctx, cacheKey string) 
 	rows, err := h.database.Query(`
         SELECT cache_key, imdb_id, title, content_type, season, episode, created_at, torrents
         FROM torrent_cache
-        WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE ?
+        WHERE imdb_id = $1 AND scope = 'global' AND cache_key LIKE $2
         ORDER BY season, episode
 	`, seriesIMDB, "series_"+seriesIMDB+"_%")
 
@@ -3707,7 +3731,7 @@ func (h *CacheUIHandler) HandleEmergencyRecovery(c *fiber.Ctx) error {
 				"steps": []string{
 					"Stop the application",
 					"Backup current database files",
-					"Run: sqlite3 streamx.db 'PRAGMA wal_checkpoint(FULL);'",
+					"Run: psql -c 'VACUUM FULL;'",
 					"Verify recovered entries",
 					"Restart application",
 				},

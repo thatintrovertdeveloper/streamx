@@ -8,11 +8,11 @@ RUN npm install
 COPY web-ui-new/ ./
 RUN npm run build
 
-FROM golang:1.22-alpine AS go-build
+FROM golang:1.23-alpine AS go-build
 WORKDIR /src
 
-# Install build dependencies for SQLite (requires CGO)
-RUN apk add --no-cache wget gcc musl-dev
+# Install build dependencies
+RUN apk add --no-cache wget
 
 COPY go.* .
 RUN go mod download
@@ -22,15 +22,14 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 COPY VERSION.txt .
 
-# Update dependencies and build with CGO enabled for SQLite
+# Update dependencies and build
 RUN go mod tidy
-ENV CGO_ENABLED=1
 RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" ./cmd/server
 
 FROM alpine
 
-# Install runtime dependencies including cron, openssl for cert validation, and sqlite
-RUN apk add --no-cache ca-certificates wget curl dcron openssl sqlite sqlite-libs
+# Install runtime dependencies including cron, openssl for cert validation
+RUN apk add --no-cache ca-certificates wget curl dcron openssl
 
 # Ensure certificate directory exists; certificates will be refreshed at runtime by the Go server
 RUN mkdir -p /etc/ssl/local-ip-co

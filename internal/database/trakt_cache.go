@@ -16,7 +16,7 @@ const (
 	// Cache Strategy: Keep data forever, only refresh when needed (browser cache style)
 )
 
-// TraktCache is a SQLite-backed implementation of Trakt caching
+// TraktCache is a PostgreSQL-backed implementation of Trakt caching
 type TraktCache struct {
 	client       *trakt.Trakt
 	database     *Database
@@ -36,7 +36,7 @@ type CacheService interface {
 	RecordTraktCacheMiss()
 }
 
-// NewTraktCache creates a new SQLite-backed Trakt cache
+// NewTraktCache creates a new PostgreSQL-backed Trakt cache
 func NewTraktCache(database *Database, apiKey string) *TraktCache {
 	return &TraktCache{
 		client:   trakt.New(apiKey),

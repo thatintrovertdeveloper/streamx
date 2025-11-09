@@ -152,7 +152,7 @@ func (ms *MetadataService) HandleMetadataDebug(c *fiber.Ctx) error {
 				"movie_metadata_fetch",
 				"series_metadata_fetch",
 				"fallback_metadata_generation",
-				"persistent_sqlite_caching",
+				"persistent_postgresql_caching",
 				"cache_statistics",
 			},
 			"supported_content_types": []string{"movie", "series"},

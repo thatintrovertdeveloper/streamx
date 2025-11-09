@@ -30,7 +30,6 @@ import (
 	"gitlab.com/dx616b/streamx/internal/handlers"
 	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/static"
-	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // Simple config - just use YAML directly
@@ -435,9 +434,8 @@ func main() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer shutdownCancel()
 
-		// Stop WAL checkpoint manager first
-		log.Debug("Stopping WAL checkpoint manager...")
-		utils.StopWALManager()
+		// PostgreSQL handles WAL automatically
+		log.Debug("Shutting down gracefully...")
 
 		// Shutdown HTTP server
 		log.Debug("Shutting down HTTP server...")

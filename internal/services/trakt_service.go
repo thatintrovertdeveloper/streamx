@@ -556,7 +556,7 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
 		return c.JSON(fiber.Map{
-			"error":     "Trakt cache not available - SQLite database not initialized",
+			"error":     "Trakt cache not available - PostgreSQL database not initialized",
 			"timestamp": time.Now().Unix(),
 		})
 	}
@@ -797,7 +797,7 @@ func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
 		return c.JSON(fiber.Map{
-			"error":     "Trakt cache not available - SQLite database not initialized",
+			"error":     "Trakt cache not available - PostgreSQL database not initialized",
 			"timestamp": time.Now().Unix(),
 		})
 	}
@@ -936,7 +936,7 @@ func (ts *TraktService) HandleTraktTrending(c *fiber.Ctx) error {
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
 		return c.JSON(fiber.Map{
-			"error":     "Trakt cache not available - SQLite database not initialized",
+			"error":     "Trakt cache not available - PostgreSQL database not initialized",
 			"timestamp": time.Now().Unix(),
 		})
 	}
@@ -1068,7 +1068,7 @@ func (ts *TraktService) HandleTraktDebug(c *fiber.Ctx) error {
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
 		return c.JSON(fiber.Map{
-			"error":     "Trakt cache not available - SQLite database not initialized",
+			"error":     "Trakt cache not available - PostgreSQL database not initialized",
 			"timestamp": time.Now().Unix(),
 		})
 	}
@@ -1170,7 +1170,7 @@ func (ts *TraktService) WarmTraktCache() {
 
 	// Skip Trakt cache warming if database is not available
 	if ts.database == nil || ts.traktCache == nil || !ts.traktCache.IsAvailable() {
-		log.Warn("Trakt Service: Skipping Trakt cache warming - SQLite database not available")
+		log.Warn("Trakt Service: Skipping Trakt cache warming - PostgreSQL database not available")
 		return
 	}
 
@@ -1227,7 +1227,7 @@ func (ts *TraktService) preCachePopularMoviesWithForce(forceRefresh bool) {
 
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping popular movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping popular movies - PostgreSQL database not available")
 		return
 	}
 
@@ -1257,12 +1257,8 @@ func (ts *TraktService) preCachePopularMoviesWithForce(forceRefresh bool) {
 		ts.preCacheMoviesFromListWithForce(topRated, "top rated movies", forceRefresh)
 	}
 
-	// Perform WAL checkpoint after major movie batch operation
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("Trakt Service: WAL checkpoint failed after popular movies batch: %v", err)
-	} else {
-		log.Debug("Trakt Service: WAL checkpoint completed after popular movies batch")
-	}
+	// PostgreSQL handles WAL automatically
+	log.Debug("Trakt Service: PostgreSQL handles WAL management automatically")
 }
 
 // PreCacheTrendingMovies pre-caches trending movies for better performance
@@ -1286,7 +1282,7 @@ func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
 
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping trending movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping trending movies - PostgreSQL database not available")
 		return
 	}
 
@@ -1322,12 +1318,8 @@ func (ts *TraktService) preCacheTrendingMoviesWithForce(forceRefresh bool) {
 		ts.preCacheMoviesFromListWithForce(mostWatchedYearly, "most watched movies (yearly)", forceRefresh)
 	}
 
-	// Perform WAL checkpoint after major trending movies batch operation
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("Trakt Service: WAL checkpoint failed after trending movies batch: %v", err)
-	} else {
-		log.Debug("Trakt Service: WAL checkpoint completed after trending movies batch")
-	}
+	// PostgreSQL handles WAL automatically
+	log.Debug("Trakt Service: PostgreSQL handles WAL management automatically")
 }
 
 // PreCachePopularShows pre-caches popular shows with season-based strategy
@@ -1352,7 +1344,7 @@ func (ts *TraktService) preCachePopularShowsWithForce(forceRefresh bool) {
 
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping popular shows - SQLite database not available")
+		log.Warn("Trakt Service: Skipping popular shows - PostgreSQL database not available")
 		return
 	}
 
@@ -1376,12 +1368,8 @@ func (ts *TraktService) preCachePopularShowsWithForce(forceRefresh bool) {
 		ts.preCacheShowsFromListWithForce(topRated, "top-rated", "top rated shows", forceRefresh)
 	}
 
-	// Perform WAL checkpoint after major popular shows batch operation
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("Trakt Service: WAL checkpoint failed after popular shows batch: %v", err)
-	} else {
-		log.Debug("Trakt Service: WAL checkpoint completed after popular shows batch")
-	}
+	// PostgreSQL handles WAL automatically
+	log.Debug("Trakt Service: PostgreSQL handles WAL management automatically")
 }
 
 // PreCacheTrendingShows pre-caches trending shows with season-based strategy
@@ -1405,7 +1393,7 @@ func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
 
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping trending shows - SQLite database not available")
+		log.Warn("Trakt Service: Skipping trending shows - PostgreSQL database not available")
 		return
 	}
 
@@ -1440,12 +1428,8 @@ func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
 		ts.preCacheShowsFromListWithForce(mostWatchedYearly, "most_watched", "most watched shows (yearly)", forceRefresh)
 	}
 
-	// Perform WAL checkpoint after major trending shows batch operation
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("Trakt Service: WAL checkpoint failed after trending shows batch: %v", err)
-	} else {
-		log.Debug("Trakt Service: WAL checkpoint completed after trending shows batch")
-	}
+	// PostgreSQL handles WAL automatically
+	log.Debug("Trakt Service: PostgreSQL handles WAL management automatically")
 }
 
 // preCacheMovieContentWithForce pre-caches torrents for a specific movie with optional force refresh
@@ -2362,12 +2346,8 @@ func (ts *TraktService) RunNightlyPreCaching() {
 		log.Warn("Trakt Service: Cache optimization service not available")
 	}
 
-	// Perform final WAL checkpoint after entire nightly pre-caching run
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("Trakt Service: Final WAL checkpoint failed after nightly pre-caching: %v", err)
-	} else {
-		log.Info("Trakt Service: Final WAL checkpoint completed after nightly pre-caching")
-	}
+	// PostgreSQL handles WAL automatically
+	log.Info("Trakt Service: PostgreSQL handles WAL management automatically")
 }
 
 // StartNightlyPreCaching starts the nightly pre-caching scheduler
@@ -2647,7 +2627,7 @@ func (ts *TraktService) preCacheGenreMoviesWithForce(genre string, forceRefresh 
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping genre movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping genre movies - PostgreSQL database not available")
 		return
 	}
 
@@ -2680,7 +2660,7 @@ func (ts *TraktService) preCacheGenreShowsWithForce(genre string, forceRefresh b
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping genre shows - SQLite database not available")
+		log.Warn("Trakt Service: Skipping genre shows - PostgreSQL database not available")
 		return
 	}
 
@@ -2713,7 +2693,7 @@ func (ts *TraktService) preCacheTopRatedMoviesWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping top rated movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping top rated movies - PostgreSQL database not available")
 		return
 	}
 
@@ -2746,7 +2726,7 @@ func (ts *TraktService) preCacheTopRatedShowsWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping top rated shows - SQLite database not available")
+		log.Warn("Trakt Service: Skipping top rated shows - PostgreSQL database not available")
 		return
 	}
 
@@ -2827,7 +2807,7 @@ func (ts *TraktService) preCacheMoviesByYearWithForce(year int, forceRefresh boo
 
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warnf("Trakt Service: Skipping movies from year %d - SQLite database not available", year)
+		log.Warnf("Trakt Service: Skipping movies from year %d - PostgreSQL database not available", year)
 		return
 	}
 
@@ -2861,7 +2841,7 @@ func (ts *TraktService) preCacheShowsByYearWithForce(year int, forceRefresh bool
 
 	// Check if Trakt cache is available
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warnf("Trakt Service: Skipping shows from year %d - SQLite database not available", year)
+		log.Warnf("Trakt Service: Skipping shows from year %d - PostgreSQL database not available", year)
 		return
 	}
 
@@ -2948,7 +2928,7 @@ func (ts *TraktService) preCachePlayedMoviesWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping played movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping played movies - PostgreSQL database not available")
 		return
 	}
 
@@ -2984,7 +2964,7 @@ func (ts *TraktService) preCacheLanguageMoviesWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping language movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping language movies - PostgreSQL database not available")
 		return
 	}
 
@@ -3031,7 +3011,7 @@ func (ts *TraktService) preCacheRatingMoviesWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping rating movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping rating movies - PostgreSQL database not available")
 		return
 	}
 
@@ -3078,7 +3058,7 @@ func (ts *TraktService) preCacheDecadeMoviesWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping decade movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping decade movies - PostgreSQL database not available")
 		return
 	}
 
@@ -3135,7 +3115,7 @@ func (ts *TraktService) preCacheSimilarMoviesWithForce(forceRefresh bool) {
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping similar movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping similar movies - PostgreSQL database not available")
 		return
 	}
 
@@ -3207,7 +3187,7 @@ func (ts *TraktService) preCacheAdvancedFilterMoviesWithForce(forceRefresh bool)
 	}
 
 	if ts.traktCache == nil || ts.database == nil {
-		log.Warn("Trakt Service: Skipping advanced filter movies - SQLite database not available")
+		log.Warn("Trakt Service: Skipping advanced filter movies - PostgreSQL database not available")
 		return
 	}
 

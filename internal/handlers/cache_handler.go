@@ -1,14 +1,12 @@
 package handlers
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/services"
-	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // CacheHandler handles cache management endpoints
@@ -102,7 +100,7 @@ func (ch *CacheHandler) HandleManualCleanup(c *fiber.Ctx) error {
 			"retention_days": 30,
 			"targets": []string{
 				"file_cache (primary torrents)",
-				"sqlite_database (torrents, metadata, trakt)",
+				"postgresql_database (torrents, metadata, trakt)",
 			},
 			"scheduled": "background_execution",
 		},
@@ -112,18 +110,10 @@ func (ch *CacheHandler) HandleManualCleanup(c *fiber.Ctx) error {
 // HandleWALCheckpoint triggers a forced WAL checkpoint
 func (ch *CacheHandler) HandleWALCheckpoint(c *fiber.Ctx) error {
 	log.Info("CacheHandler.HandleWALCheckpoint called")
-	log.Info("Forced WAL checkpoint triggered via API request")
-
-	err := utils.ForceWALCheckpoint()
-	if err != nil {
-		log.Errorf("Forced WAL checkpoint failed: %v", err)
-		return c.Status(500).JSON(fiber.Map{
-			"error": fmt.Sprintf("WAL checkpoint failed: %v", err),
-		})
-	}
+	log.Info("WAL checkpoint requested via API - PostgreSQL handles this automatically")
 
 	return c.JSON(fiber.Map{
-		"message":   "WAL checkpoint completed successfully",
+		"message":   "PostgreSQL handles WAL checkpoints automatically",
 		"timestamp": time.Now().Unix(),
 	})
 }

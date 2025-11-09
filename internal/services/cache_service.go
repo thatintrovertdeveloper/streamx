@@ -85,7 +85,7 @@ type UserDataInterface interface {
 
 // CacheStats represents comprehensive cache statistics
 type CacheStats struct {
-	// SQLite Database Overview
+	// PostgreSQL Database Overview
 	DatabaseStats map[string]interface{} `json:"database_stats"`
 
 	// Detailed Cache Breakdown
@@ -550,7 +550,7 @@ func (cs *CacheService) GetCachedTags() []*prowlarr.Tag {
 
 	// Record cache hit
 	cs.RecordMetadataCacheHit()
-	log.Debugf("Cache: Retrieved %d cached tags from SQLite", len(tags))
+	log.Debugf("Cache: Retrieved %d cached tags from PostgreSQL", len(tags))
 	return tags
 }
 
@@ -886,7 +886,7 @@ func (cs *CacheService) CleanupCaches() {
 
 // GetCacheStats returns comprehensive cache statistics
 func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCache *database.TraktCache) *CacheStats {
-	// Get comprehensive SQLite database stats
+	// Get comprehensive PostgreSQL database stats
 	dbStats, err := cs.database.GetStats()
 	if err != nil {
 		log.Errorf("Failed to get database stats: %v", err)
@@ -904,7 +904,7 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 		}
 	}
 
-	// Get Trakt cache stats from SQLite
+	// Get Trakt cache stats from PostgreSQL
 	traktStats := make(map[string]interface{})
 	if traktCache != nil {
 		traktStats = traktCache.GetCacheStats()
@@ -917,7 +917,7 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 	torrentStats := make(map[string]interface{})
 	if torrentEntries, ok := dbStats["torrent_cache_entries"].(int); ok {
 		torrentStats["entries"] = torrentEntries
-		torrentStats["storage"] = "sqlite"
+		torrentStats["storage"] = "postgresql"
 		torrentStats["persistent"] = true
 	}
 
@@ -926,7 +926,7 @@ func (cs *CacheService) GetCacheStats(metadataService *MetadataService, traktCac
 	for k, v := range dbStats {
 		enhancedDbStats[k] = v
 	}
-	enhancedDbStats["storage_engine"] = "SQLite with WAL mode"
+	enhancedDbStats["storage_engine"] = "PostgreSQL"
 	enhancedDbStats["cache_strategy"] = "Unified persistent database"
 	enhancedDbStats["retention_policy"] = "30 days rolling window"
 

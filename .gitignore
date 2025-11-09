@@ -58,3 +58,5 @@ internal/model/movie.go
 *.js
 *.map
 *.json
+
+postgres-data/

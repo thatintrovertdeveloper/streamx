@@ -166,7 +166,7 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 		if titleInfo != nil {
 			res = titleInfo.Resolution
 		}
-		
+
 		// Check if we have quality indicators even without explicit resolution
 		hasQualityIndicator := false
 		if titleInfo != nil {
@@ -183,7 +183,7 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 				hasQualityIndicator = true
 			}
 		}
-		
+
 		if res == 0 {
 			// Unknown resolution - allow if we have quality indicators or good seeders
 			if !hasQualityIndicator && torrent.Seeders < 10 {
@@ -484,7 +484,7 @@ func (fs *FilteringService) ShouldConvertAmbiguousEntry(db *database.Database, i
 	case "series":
 		// For series: Check if episode-specific entries already exist
 		var episodeCount int
-		query := `SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = ? AND dimension = 'episode' AND scope = 'global'`
+		query := `SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = $1 AND dimension = 'episode' AND scope = 'global'`
 		err := db.QueryRow(query, imdbID).Scan(&episodeCount)
 		if err != nil {
 			log.Warnf("FilteringService: Failed to check episodes for %s: %v", imdbID, err)
@@ -493,10 +493,10 @@ func (fs *FilteringService) ShouldConvertAmbiguousEntry(db *database.Database, i
 		// Only convert if no episode-specific entries exist
 		return episodeCount == 0
 	case "movie":
-	// For movies: Check if proper movie cache entry already exists
-	var movieCount int
-	query := `SELECT COUNT(*) FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
-	properCacheKey := fmt.Sprintf("movie_%s", imdbID)
+		// For movies: Check if proper movie cache entry already exists
+		var movieCount int
+		query := `SELECT COUNT(*) FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`
+		properCacheKey := fmt.Sprintf("movie_%s", imdbID)
 		err := db.QueryRow(query, properCacheKey).Scan(&movieCount)
 		if err != nil {
 			log.Warnf("FilteringService: Failed to check movie cache for %s: %v", imdbID, err)
@@ -594,10 +594,8 @@ func (fs *FilteringService) convertAmbiguousMovieEntry(db *database.Database, ol
 		return fmt.Errorf("failed to set data for new cache key %s: %w", newCacheKey, err)
 	}
 
-	// Perform WAL checkpoint after database operations to prevent WAL growth
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("FilteringService: WAL checkpoint failed after movie conversion: %v", err)
-	}
+	// PostgreSQL handles WAL automatically
+	log.Debug("FilteringService: PostgreSQL handles WAL management automatically")
 
 	// Remove the old cache key
 	err = db.ClearTorrentCache(oldCacheKey)

@@ -447,9 +447,9 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		return
 	}
 
-	// Check if entire series is already cached and FRESH
+	// Check if entire series is already cached and FRESH (unless force refresh)
 	cacheKey := fmt.Sprintf("series_tt%d", metaInfo.IMDBID)
-	if ts.database != nil {
+	if !forceRefresh && ts.database != nil {
 		// Check cache age - refresh if older than 30 days to capture new torrents/episodes
 		// GetTorrentCacheAge handles series by checking episode entries
 		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
@@ -459,6 +459,8 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 			}
 			log.Infof("TMDB Service: TV show %s (%d) cached %.1f days ago, refreshing to get new episodes/torrents", metaInfo.Name, metaInfo.FromYear, cacheAge/24)
 		}
+	} else if forceRefresh {
+		log.Debugf("TMDB Service: Force refresh requested for %s (%d)", metaInfo.Name, metaInfo.FromYear)
 	}
 
 	log.Infof("TMDB Service: Pre-caching entire series %s (%d) - storing all episodes", metaInfo.Name, metaInfo.FromYear)

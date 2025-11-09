@@ -40,7 +40,7 @@ func WithTraktAPIKey(clientID string) Option {
 		// Set Trakt client with Client ID
 		if clientID != "" {
 			a.traktClient = trakt.New(clientID)
-			// Update the SQLite-backed Trakt cache with the new client ID
+			// Update the PostgreSQL-backed Trakt cache with the new client ID
 			a.traktCache = database.NewTraktCache(a.database, clientID)
 		}
 	}

@@ -208,26 +208,26 @@ func (cos *CacheOptimizationService) NormalizeLegacyCacheKeys() {
 		if newKey == r.Old || newKey == "" {
 			continue
 		}
-		
+
 		// Check if new key already exists (migration already done or duplicate)
 		var exists int
-		checkErr := cos.database.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = ? AND scope = 'global' LIMIT 1`, newKey).Scan(&exists)
+		checkErr := cos.database.QueryRow(`SELECT 1 FROM torrent_cache WHERE cache_key = $1 AND scope = 'global' LIMIT 1`, newKey).Scan(&exists)
 		if checkErr == nil {
 			// New key already exists - delete legacy entry to avoid duplicates
 			log.Debugf("Cache Optimization: New key %s already exists, removing legacy key %s", newKey, r.Old)
-			if _, delErr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, r.Old); delErr != nil {
+			if _, delErr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, r.Old); delErr != nil {
 				log.Errorf("Cache Optimization: Failed to delete legacy key %s (new key %s exists): %v", r.Old, newKey, delErr)
 			} else {
 				log.Infof("Cache Optimization: Removed legacy key %s (migrated key %s already exists)", r.Old, newKey)
 			}
 			continue
 		}
-		
+
 		// New key doesn't exist - try to migrate
-		if _, err := cos.database.Exec(`UPDATE torrent_cache SET cache_key = ? WHERE cache_key = ? AND scope = 'global'`, newKey, r.Old); err != nil {
+		if _, err := cos.database.Exec(`UPDATE torrent_cache SET cache_key = $1 WHERE cache_key = $2 AND scope = 'global'`, newKey, r.Old); err != nil {
 			// Migration failed - drop the legacy row to avoid duplicates
 			log.Warnf("Cache Optimization: Failed to migrate key %s -> %s (%v). Attempting to remove legacy row.", r.Old, newKey, err)
-			if _, delErr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, r.Old); delErr != nil {
+			if _, delErr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, r.Old); delErr != nil {
 				log.Errorf("Cache Optimization: Failed to delete legacy key %s after migration failure: %v", r.Old, delErr)
 			} else {
 				log.Infof("Cache Optimization: Removed legacy key %s after migration failure", r.Old)
@@ -302,7 +302,7 @@ func (cos *CacheOptimizationService) CleanupTitleBasedCacheKeys() {
 		if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, entry.CacheKey); err != nil {
 			log.Errorf("Cache Optimization: Failed to delete title-based cache key %s: %v", entry.CacheKey, err)
 		} else {
-			log.Infof("Cache Optimization: Deleted title-based cache key: %s (content_type: %s, imdb_id: %s)", 
+			log.Infof("Cache Optimization: Deleted title-based cache key: %s (content_type: %s, imdb_id: %s)",
 				entry.CacheKey, entry.ContentType, entry.IMDBID)
 			deletedCount++
 		}
@@ -380,10 +380,10 @@ func (cos *CacheOptimizationService) CleanupZeroTorrentEntries() {
 		log.Warnf("Cache Optimization: Failed to remove orphan season-level rows without episodes: %v", err)
 	}
 
-    // Remove series-level rows with zero torrents (regardless of episodes)
-    if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE scope = 'global' AND content_type = 'series' AND dimension = 'series' AND torrent_count = 0`); err != nil {
-        log.Warnf("Cache Optimization: Failed to delete zero-torrent series rows: %v", err)
-    }
+	// Remove series-level rows with zero torrents (regardless of episodes)
+	if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE scope = 'global' AND content_type = 'series' AND dimension = 'series' AND torrent_count = 0`); err != nil {
+		log.Warnf("Cache Optimization: Failed to delete zero-torrent series rows: %v", err)
+	}
 }
 
 // TorrentCacheEntry represents a torrent cache entry from the database
@@ -531,12 +531,8 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	log.Debug("Cache Optimization: Running unrelated torrent cleanup")
 	cos.CleanupUnrelatedTorrents()
 
-	// Perform WAL checkpoint for major optimization operation
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("Cache optimization: WAL checkpoint failed: %v", err)
-	} else {
-		log.Info("Cache optimization: WAL checkpoint completed successfully")
-	}
+	// PostgreSQL handles WAL automatically
+	log.Info("Cache optimization: PostgreSQL handles WAL management automatically")
 }
 
 // FixCorruptedIMDBIDs fixes IMDB IDs that have cache key format (tt0108778_1_7) instead of just IMDB ID

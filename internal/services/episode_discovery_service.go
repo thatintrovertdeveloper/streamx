@@ -1051,7 +1051,7 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 		idWith = "tt" + idNo
 	}
 
-	query := `SELECT cache_key, torrents FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' AND (season = 0 OR episode = 0)`
+	query := `SELECT cache_key, torrents FROM torrent_cache WHERE (imdb_id = $1 OR imdb_id = $2 OR imdb_id = $3) AND content_type = 'series' AND scope = 'global' AND (season = 0 OR episode = 0)`
 	rows, err := s.database.Query(query, seriesID, idWith, idNo)
 	if err != nil {
 		return stats, fmt.Errorf("failed to query ambiguous cache rows: %w", err)
@@ -1189,7 +1189,7 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 
 			// Check whether any per-episode cache rows now exist
 			var episodeRows int
-			q := `SELECT COUNT(1) FROM torrent_cache WHERE (imdb_id = ? OR imdb_id = ? OR imdb_id = ?) AND content_type = 'series' AND scope = 'global' AND season > 0 AND episode > 0`
+			q := `SELECT COUNT(1) FROM torrent_cache WHERE (imdb_id = $1 OR imdb_id = $2 OR imdb_id = $3) AND content_type = 'series' AND scope = 'global' AND season > 0 AND episode > 0`
 			idNo := strings.TrimPrefix(seriesID, "tt")
 			idWith := seriesID
 			if !strings.HasPrefix(seriesID, "tt") {
@@ -1349,10 +1349,8 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 	log.Infof("EpisodeDiscovery: Successfully created %d cache entries for %s S%d from %d series results",
 		successCount, seriesID, season, len(allSeriesResults))
 
-	// Perform WAL checkpoint after database operations to prevent WAL growth
-	if err := utils.CheckpointWAL(); err != nil {
-		log.Warnf("EpisodeDiscovery: WAL checkpoint failed after episode conversion: %v", err)
-	}
+	// PostgreSQL handles WAL automatically
+	log.Debug("EpisodeDiscovery: PostgreSQL handles WAL management automatically")
 	return nil
 }
 
@@ -1380,7 +1378,6 @@ func (s *EpisodeDiscoveryService) forceRefreshEpisodeCache(seriesID string, seas
 	// Use the efficient season-wide method
 	return s.forceRefreshSeasonCache(seriesID, season, []database.EpisodeDiscovery{*targetEpisode})
 }
-
 
 // InvalidateSeriesSearchCache invalidates cached search results for a specific series
 func (s *EpisodeDiscoveryService) InvalidateSeriesSearchCache(seriesID string) {

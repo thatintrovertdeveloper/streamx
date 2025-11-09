@@ -49,12 +49,12 @@ type Addon struct {
 	traktClient    *trakt.Trakt
 	tmdbAPIKey     string
 
-	// Multi-tier caching system (transitioning to SQLite)
-	primaryCache *cache.PersistentCache // Main results cache - migrated to SQLite ✅
-	traktCache   *database.TraktCache   // Trakt cache - migrated to SQLite ✅
+	// Multi-tier caching system (PostgreSQL)
+	primaryCache *cache.PersistentCache // Main results cache - migrated to PostgreSQL ✅
+	traktCache   *database.TraktCache   // Trakt cache - migrated to PostgreSQL ✅
 
-	// New SQLite database (unified caching)
-	database *database.Database // SQLite database for unified caching (metadata cache migrated ✅)
+	// PostgreSQL database (unified caching)
+	database *database.Database // PostgreSQL database for unified caching (metadata cache migrated ✅)
 
 	// Services
 	transmissionService      *services.TransmissionService      // Transmission integration service
@@ -1147,10 +1147,10 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 func New(opts ...Option) *Addon {
 	log.Infof("Addon: Initializing StreamX addon")
 
-	// Initialize SQLite database (fallback to original caching if it fails)
-	db, err := database.New("/cache/streamx.db")
+	// Initialize PostgreSQL database
+	db, err := database.NewFromEnv()
 	if err != nil {
-		log.Warnf("Failed to initialize SQLite database, falling back to original caching: %v", err)
+		log.Warnf("Failed to initialize PostgreSQL database, falling back to original caching: %v", err)
 		db = nil // Will use original caching methods
 	}
 
@@ -1161,7 +1161,7 @@ func New(opts ...Option) *Addon {
 		description:              "Advanced torrent streaming addon with Prowlarr integration",
 		cinemetaClient:           cinemeta.NewWithDatabase(db),
 		primaryCache:             primaryCache,
-		traktCache:               database.NewTraktCache(db, ""), // SQLite-backed Trakt cache
+		traktCache:               database.NewTraktCache(db, ""), // PostgreSQL-backed Trakt cache
 		database:                 db,
 		traktClient:              trakt.New(""),                              // Will be set via options if API key provided
 		transmissionService:      services.NewTransmissionService(),          // Transmission integration service
@@ -1501,18 +1501,17 @@ func (add *Addon) HandleDatabaseDebug(c *fiber.Ctx) error {
 				"trakt_cache":    traktStats,
 			},
 			"migration_status": fiber.Map{
-				"torrent_cache":  "migrated_to_sqlite",
-				"trakt_cache":    "migrated_to_sqlite",
-				"metadata_cache": "migrated_to_sqlite",
+			"torrent_cache":  "migrated_to_postgresql",
+			"trakt_cache":    "migrated_to_postgresql",
+			"metadata_cache": "migrated_to_postgresql",
 				"file_cache":     "legacy_primary_cache_only",
 			},
-			"performance": fiber.Map{
-				"storage_engine": "SQLite with WAL mode",
-				"journal_mode":   "WAL",
-				"synchronous":    "NORMAL",
-				"cache_size":     "10000 pages",
-				"temp_store":     "memory",
-			},
+		"performance": fiber.Map{
+			"storage_engine":   "PostgreSQL",
+			"connection_pool":   "auto-configured",
+			"wal_management":    "automatic",
+			"vacuum_settings":   "automatic",
+		},
 		},
 	}
 
@@ -1536,7 +1535,7 @@ func (add *Addon) HandleManualCleanup(c *fiber.Ctx) error {
 			"retention_days": 30,
 			"targets": []string{
 				"file_cache (primary torrents)",
-				"sqlite_database (torrents, metadata, trakt)",
+				"postgresql_database (torrents, metadata, trakt)",
 			},
 			"scheduled": "background_execution",
 		},
@@ -1617,31 +1616,18 @@ func (add *Addon) HandleWALCheckpoint(c *fiber.Ctx) error {
 	// Check if force parameter is provided
 	force := c.Query("force", "false") == "true"
 
-	var err error
-	if force {
-		log.Info("Manual forced WAL checkpoint requested")
-		err = add.database.ForceWALCheckpoint()
-	} else {
-		log.Info("Manual WAL checkpoint requested")
-		err = add.database.CheckpointWAL()
-	}
-
-	if err != nil {
-		log.Errorf("Manual WAL checkpoint failed: %v", err)
-		return c.Status(500).JSON(fiber.Map{
-			"error": fmt.Sprintf("WAL checkpoint failed: %v", err),
-		})
-	}
+	// PostgreSQL handles WAL automatically - no manual checkpoint needed
+	log.Info("Manual WAL checkpoint requested - PostgreSQL handles this automatically")
 
 	checkpointType := "standard"
 	if force {
 		checkpointType = "forced"
 	}
 
-	log.Infof("Manual %s WAL checkpoint completed successfully", checkpointType)
+	log.Infof("PostgreSQL handles %s WAL checkpoint automatically", checkpointType)
 	return c.JSON(fiber.Map{
 		"status":          "success",
-		"message":         fmt.Sprintf("%s WAL checkpoint completed successfully", checkpointType),
+		"message":         fmt.Sprintf("PostgreSQL handles WAL checkpoints automatically"),
 		"checkpoint_type": checkpointType,
 	})
 }
@@ -1670,13 +1656,8 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 			// Also run unrelated torrent cleanup
 			log.Infof("Admin: Running unrelated torrent cleanup...")
 			add.cacheOptimizationService.CleanupUnrelatedTorrents()
-			// WAL checkpoint after major operation
-			log.Infof("Admin: Performing WAL checkpoint...")
-			if err := utils.CheckpointWAL(); err != nil {
-				log.Warnf("Admin: WAL checkpoint failed: %v", err)
-			} else {
-				log.Infof("Admin: WAL checkpoint completed")
-			}
+			// PostgreSQL handles WAL automatically - no manual checkpoint needed
+			log.Infof("Admin: PostgreSQL handles WAL management automatically")
 		} else {
 			log.Warnf("Admin: CacheOptimizationService unavailable, skipping optimization")
 		}
@@ -1960,8 +1941,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 							continue
 						}
 
-						// Debug: log parsed torrent record before further processing
-						add.torrentService.DebugStreamRecordLogs(parsedResult, "parsedResult")
+						// Debug logging removed to reduce log bloat
 
 						// Skip if no torrent or empty hash
 						if parsedResult.Torrent == nil {
