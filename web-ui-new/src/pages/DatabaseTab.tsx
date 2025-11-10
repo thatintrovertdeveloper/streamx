@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
@@ -6,7 +7,6 @@ import StatsGrid from '../components/StatsGrid'
 import './DatabaseTab.css'
 import DataTable from '../components/DataTable'
 import Pagination from '../components/Pagination'
-import ConfirmationDialog from '../components/ConfirmationDialog'
 import { CacheItem, SelectedItem, CombinedRow } from '../types'
 import { useCacheStats, useCacheContent } from '../hooks/useCacheQueries'
 import { useCacheSSE } from '../hooks/useCacheSSE'
@@ -28,25 +28,34 @@ export default function DatabaseTab() {
   const [working, setWorking] = useState(false)
   const [sortKey, setSortKey] = useState<'title' | 'type'>('title')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const location = useLocation()
+  const navigationState = location.state as { prefillSearch?: string; prefillType?: string } | null
+  const lastNavigationKeyRef = React.useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!navigationState) {
+      return
+    }
+    if (location.key && location.key === lastNavigationKeyRef.current) {
+      return
+    }
+    lastNavigationKeyRef.current = location.key || null
+
+    const { prefillSearch, prefillType } = navigationState
+    if (prefillType) {
+      setContentType(prefillType)
+    }
+    if (prefillSearch) {
+      setSearchQuery(prefillSearch)
+      setSubmittedQuery(prefillSearch)
+      setPage(1)
+    }
+  }, [navigationState, location.key])
   
-  const [confirmationDialog, setConfirmationDialog] = useState<{
-    isOpen: boolean
-    title: string
-    message: string
-    onConfirm: () => void
-  }>({
-    isOpen: false,
-    title: '',
-    message: '',
-    onConfirm: () => {}
-  })
 
   const statsQuery = useCacheStats()
   const listQuery = useCacheContent({ page, limit, submittedQuery, contentType, useClientSidePagination })
   useCacheSSE(queryClient)
-
-  // Debug panel flag (set VITE_ENABLE_DEBUG_UI=true to enable)
-  const debugEnabled = (import.meta as any).env?.VITE_ENABLE_DEBUG_UI === 'true'
 
   // Limit concurrency for bulk operations to avoid overloading backend
   const runWithConcurrency = async <T,>(items: T[], worker: (item: T) => Promise<void>, maxConcurrent = 5) => {
@@ -343,29 +352,6 @@ export default function DatabaseTab() {
   }
 
 
-  const handleFullPrune = async () => {
-    setConfirmationDialog({
-      isOpen: true,
-      title: 'Confirm Database Prune',
-      message: 'This will run a full database prune (keep top N per entry). This action cannot be undone. Continue?',
-      onConfirm: async () => {
-        setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })
-        try {
-          setWorking(true)
-          await api.post('/cache/prune-apply')
-          await statsQuery.refetch()
-          await listQuery.refetch()
-          showNotification('success', 'Full DB prune triggered (runs in background).')
-        } catch (error) {
-          showNotification('error', 'Failed to trigger database prune. Please try again.')
-        } finally {
-          setWorking(false)
-        }
-      }
-    })
-  }
-
-
   const handleRenewTorrents = async () => {
     if (Object.keys(selected).length === 0) {
       showNotification('error', 'Please select items to renew torrents for.')
@@ -453,30 +439,6 @@ export default function DatabaseTab() {
     }
   }
 
-  const handleFindMissing = async () => {
-    const seriesItems = Object.values(selected).filter(item => item.content_type === 'series')
-    if (seriesItems.length === 0) {
-      showNotification('error', 'Please select series items to find missing episodes.')
-      return
-    }
-    
-    try {
-      setWorking(true)
-      await runWithConcurrency(seriesItems, async (item) => {
-        if (!item.imdb_id) return
-        await api.post(`/api/cache/series/${item.imdb_id}/request-missing`)
-      })
-      showNotification('success', `Finding missing episodes for ${seriesItems.length} series.`)
-      setSelected({})
-      await listQuery.refetch()
-    } catch (error) {
-      showNotification('error', 'Failed to find missing episodes. Please try again.')
-    } finally {
-      setWorking(false)
-    }
-  }
-
-
   return (
     <div className={useInternalScroll ? 'dbtab-container scroll-internal' : 'dbtab-container'}>
       <h2>Database</h2>
@@ -487,49 +449,6 @@ export default function DatabaseTab() {
         torrents={statsQuery.data?.total_torrents ?? 0}
         dbSize={statsQuery.data?.database_size_mb ?? 0}
       />
-
-      {/* Debug Panel - optional */}
-      {debugEnabled && (
-      <div className="dbtab-debug">
-        <h4 style={{ margin: '0 0 8px 0' }}>Debug Info</h4>
-        <pre className="dbtab-debug-pre">{JSON.stringify(statsQuery.data, null, 2)}</pre>
-        <div className="dbtab-debug-actions">
-          <button 
-            className="btn btn-sm btn-secondary" 
-            onClick={async () => {
-              try {
-                const response = await api.get('/api/cache/debug')
-                console.log('Debug response:', response.data)
-                alert('Debug info logged to console')
-              } catch (error) {
-                console.error('Debug error:', error)
-                alert('Debug failed: ' + error)
-              }
-            }}
-          >
-            Debug Database
-          </button>
-          <button 
-            className="btn btn-sm btn-secondary" 
-            onClick={async () => {
-              try {
-                console.log('Testing pagination...')
-                const page1 = await api.get('/api/cache/content', { page: 1, limit: 5 })
-                const page2 = await api.get('/api/cache/content', { page: 2, limit: 5 })
-                console.log('Page 1:', page1.data)
-                console.log('Page 2:', page2.data)
-                alert('Pagination test logged to console')
-              } catch (error) {
-                console.error('Pagination test error:', error)
-                alert('Pagination test failed: ' + error)
-              }
-            }}
-          >
-            Test Pagination
-          </button>
-        </div>
-      </div>
-      )}
 
       {/* Simple Search Form */}
       <form onSubmit={handleSubmit} className="dbtab-search-form">
@@ -560,58 +479,45 @@ export default function DatabaseTab() {
         </button>
       </form>
 
-      {/* Simple Bulk Actions */}
+      {/* Bulk Actions */}
       <div className="dbtab-toolbar">
         <div className="dbtab-toolbar-left">
-          {/* Action buttons */}
           <div className="dbtab-actions">
-              <button
-                disabled={Object.keys(selected).length === 0 || working}
-                onClick={handleRenewTorrents}
-                title="Renew torrents for selected items - adds new torrents without removing existing ones"
-                className={"dbtab-btn btn-blue" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
-              >
-                Renew Torrents
-              </button>
-
+            {/* Primary Action */}
             <button
-              disabled={Object.keys(selected).length === 0 || working}
-              onClick={handleForceRefresh}
-              title="Force refresh selected items - bypasses existing cache and queries indexers again for new torrents"
-              className={"dbtab-btn btn-amber" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
-            >
-              Force Refresh
-            </button>
-
-            <button
-              disabled={Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working}
-              onClick={handleFindMissing}
-              className={"dbtab-btn btn-purple" + ((Object.values(selected).filter(item => item.content_type === 'series').length === 0 || working) ? ' disabled' : '')}
-            >
-              Find Missing
-              </button>
-
-              <button
               disabled={Object.values(selected).filter(item => item.source === 'cache').length === 0 || working}
               onClick={handleDeleteSelected}
               className={"dbtab-btn btn-red" + ((Object.values(selected).filter(item => item.source === 'cache').length === 0 || working) ? ' disabled' : '')}
+              title="Delete selected cached items"
             >
-              Delete selected
-              </button>
+              Delete Selected
+            </button>
 
+            {/* Refresh Actions */}
+            <div className="dbtab-action-group" style={{ display: 'inline-flex', gap: '8px', marginLeft: '12px' }}>
               <button
-              disabled={working}
-              onClick={handleFullPrune}
-              className={"dbtab-btn btn-orange" + (working ? ' disabled' : '')}
-            >
-              Full DB Prune
+                disabled={Object.keys(selected).length === 0 || working}
+                onClick={handleRenewTorrents}
+                title="Add new torrents without removing existing ones"
+                className={"dbtab-btn btn-blue" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
+              >
+                Renew
               </button>
+              <button
+                disabled={Object.keys(selected).length === 0 || working}
+                onClick={handleForceRefresh}
+                title="Force refresh - bypasses cache and queries indexers again"
+                className={"dbtab-btn btn-amber" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
+              >
+                Force Refresh
+              </button>
+            </div>
           </div>
 
           {working && (
             <div className="dbtab-working">Working…</div>
           )}
-            </div>
+        </div>
 
         <div className="dbtab-toolbar-right">
           <label className="dbtab-label">Internal table scroll</label>
@@ -666,13 +572,6 @@ export default function DatabaseTab() {
             )
           })()}
 
-          <ConfirmationDialog
-            isOpen={confirmationDialog.isOpen}
-            title={confirmationDialog.title}
-            message={confirmationDialog.message}
-            onConfirm={confirmationDialog.onConfirm}
-            onCancel={() => setConfirmationDialog({ isOpen: false, title: '', message: '', onConfirm: () => {} })}
-          />
         </div>
       )
     }

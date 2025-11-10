@@ -391,9 +391,15 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 		itemKey := fmt.Sprintf("%s_%s_%d", item.IMDBID, item.Title, item.Year)
 		if !seenItems[itemKey] {
 			seenItems[itemKey] = true
-			items = append(items, item)
+			if limit == 0 || len(items) < limit {
+				items = append(items, item)
+			}
 		} else {
 			log.Debugf("Trakt Service: Skipping duplicate item: %s (%s)", item.Title, item.IMDBID)
+		}
+
+		if limit > 0 && len(items) >= limit {
+			break
 		}
 	}
 
@@ -724,24 +730,11 @@ func (ts *TraktService) HandleTraktPopular(c *fiber.Ctx) error {
 				"type":          "series",
 			}
 
-			// Check cache status and get detailed series cache stats
+			// Check cache status only (avoid expensive cache stats lookups)
 			if show.IDs.IMDB != "" && ts.database != nil {
 				cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 				hasCache := ts.database.HasTorrentResults(cacheKey)
 				showData["has_cache"] = hasCache
-
-				// Get detailed cache statistics for series
-				if hasCache {
-					seriesStats, err := ts.database.GetSeriesCacheStatsWithTraktService(show.IDs.IMDB, ts)
-					if err == nil {
-						showData["cache_stats"] = seriesStats
-						log.Debugf("Trakt Service: Popular shows - Detailed cache stats for %s: %d/%d episodes cached (%.1f%%)",
-							show.Title, seriesStats["total_cached_episodes"], seriesStats["total_available_episodes"], seriesStats["overall_coverage_percentage"])
-					} else {
-						log.Debugf("Trakt Service: Popular shows - Failed to get cache stats for %s: %v", show.Title, err)
-					}
-				}
-
 				log.Debugf("Trakt Service: Popular shows - Cache check for %s (key: %s) = %v", show.Title, cacheKey, hasCache)
 			} else {
 				showData["has_cache"] = false
@@ -880,22 +873,11 @@ func (ts *TraktService) HandleTraktAnticipated(c *fiber.Ctx) error {
 				"type":          "series",
 			}
 
-			// Check cache status and get detailed series cache stats
+			// Check cache status only (avoid expensive cache stats lookups)
 			if show.IDs.IMDB != "" && ts.database != nil {
 				cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 				hasCache := ts.database.HasTorrentResults(cacheKey)
 				showData["has_cache"] = hasCache
-
-				// Get detailed cache statistics for series
-				if hasCache {
-					seriesStats, err := ts.database.GetSeriesCacheStatsWithTraktService(show.IDs.IMDB, ts)
-					if err == nil {
-						showData["cache_stats"] = seriesStats
-						log.Debugf("Trakt Service: Anticipated shows - Detailed cache stats for %s: %d/%d episodes cached (%.1f%%)",
-							show.Title, seriesStats["total_cached_episodes"], seriesStats["total_available_episodes"], seriesStats["overall_coverage_percentage"])
-					}
-				}
-
 				log.Debugf("Trakt Service: Anticipated shows - Cache check for %s (key: %s) = %v", show.Title, cacheKey, hasCache)
 			} else {
 				showData["has_cache"] = false
@@ -1019,22 +1001,11 @@ func (ts *TraktService) HandleTraktTrending(c *fiber.Ctx) error {
 				"type":          "series",
 			}
 
-			// Check cache status and get detailed series cache stats
+			// Check cache status only (avoid expensive cache stats lookups)
 			if show.IDs.IMDB != "" && ts.database != nil {
 				cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
 				hasCache := ts.database.HasTorrentResults(cacheKey)
 				showData["has_cache"] = hasCache
-
-				// Get detailed cache statistics for series
-				if hasCache {
-					seriesStats, err := ts.database.GetSeriesCacheStatsWithTraktService(show.IDs.IMDB, ts)
-					if err == nil {
-						showData["cache_stats"] = seriesStats
-						log.Debugf("Trakt Service: Trending shows - Detailed cache stats for %s: %d/%d episodes cached (%.1f%%)",
-							show.Title, seriesStats["total_cached_episodes"], seriesStats["total_available_episodes"], seriesStats["overall_coverage_percentage"])
-					}
-				}
-
 				log.Debugf("Trakt Service: Trending shows - Cache check for %s (key: %s) = %v", show.Title, cacheKey, hasCache)
 			} else {
 				showData["has_cache"] = false

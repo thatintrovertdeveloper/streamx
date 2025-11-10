@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
 import { NotificationProvider } from './components/NotificationProvider'
+import ErrorBoundary from './components/ErrorBoundary'
 import TraktSearchTab from './pages/TraktSearchTab'
 import DatabaseTab from './pages/DatabaseTab'
 import SettingsTab from './pages/SettingsTab'
@@ -62,12 +63,14 @@ function AppContent() {
       
       <main className="app-main">
         <div className="tab-content">
-          <Routes>
-            <Route path="/" element={<TraktSearchTab />} />
-            <Route path="/database" element={<DatabaseTab />} />
-            <Route path="/settings" element={<SettingsTab />} />
-            <Route path="/details" element={<ItemDetailsPage />} />
-          </Routes>
+          <ErrorBoundary>
+            <Routes>
+              <Route path="/" element={<ErrorBoundary><TraktSearchTab /></ErrorBoundary>} />
+              <Route path="/database" element={<ErrorBoundary><DatabaseTab /></ErrorBoundary>} />
+              <Route path="/settings" element={<ErrorBoundary><SettingsTab /></ErrorBoundary>} />
+              <Route path="/details" element={<ErrorBoundary><ItemDetailsPage /></ErrorBoundary>} />
+            </Routes>
+          </ErrorBoundary>
         </div>
       </main>
     </div>

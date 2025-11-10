@@ -80,20 +80,6 @@ export type TraktResult = {
   fanart?: string
   country?: string
   cache_status?: string
-  cache_stats?: {
-    series_id?: string
-    cached_seasons?: number[]
-    total_cached_seasons?: number
-    total_cached_episodes?: number
-    total_available_episodes?: number
-    season_details?: Record<number, {
-      season: number
-      cached_episodes: number
-      total_episodes?: number
-      coverage_percentage?: number
-    }>
-    overall_coverage_percentage?: number
-  }
 }
 
 export type TraktSearchResponse = {

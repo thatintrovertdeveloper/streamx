@@ -12,6 +12,8 @@ export function useCacheStats() {
       }
       return payload as any
     },
+    staleTime: 30000, // Stats update frequently, cache for 30 seconds
+    gcTime: 2 * 60 * 1000, // Keep in cache for 2 minutes
   })
 }
 
@@ -58,7 +60,8 @@ export function useCacheContent(options: UseCacheContentOptions) {
       
       return { content: pageContent, total, total_pages, server_limit, hasMore } as any
     },
-    staleTime: 0,
+    staleTime: 30000, // Cache content for 30 seconds (SSE will invalidate when needed)
+    gcTime: 2 * 60 * 1000, // Keep in cache for 2 minutes
   })
 }
 

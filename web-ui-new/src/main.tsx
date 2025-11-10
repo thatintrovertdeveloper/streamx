@@ -7,8 +7,15 @@ import './styles/index.css'
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30000,
+      staleTime: 60000, // 1 minute - data is fresh for 1 minute
+      gcTime: 5 * 60 * 1000, // 5 minutes - keep unused data in cache for 5 minutes
       refetchOnWindowFocus: false,
+      refetchOnMount: true,
+      refetchOnReconnect: true,
+      retry: 1,
+      retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000),
+    },
+    mutations: {
       retry: 1,
     },
   },

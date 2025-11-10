@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import api from '../services/api'
 import { useNotifications } from '../components/NotificationProvider'
-import { formatBytes } from '../utils/format'
 import { TraktResult, TraktSearchResponse } from '../types'
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
+import LoadingSkeleton from '../components/LoadingSkeleton'
 
 export default function TraktSearchTab() {
   const { showNotification } = useNotifications()
@@ -55,38 +56,56 @@ export default function TraktSearchTab() {
     setPage(1)
   }, [submittedQuery, contentType, years, genres, languages, ratings])
   
-  // Modal state for cached content
-  const [cachedContentModal, setCachedContentModal] = useState<{
-    isOpen: boolean
-    title: string
-    imdbId: string
-    type: string
-    torrents?: any[]
-    episodes?: any[]
-    totalEpisodes?: number
-  }>({
-    isOpen: false,
-    title: '',
-    imdbId: '',
-    type: ''
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  // Keyboard shortcuts
+  useKeyboardShortcuts({
+    'ctrl+k': () => {
+      if (searchInputRef.current) {
+        searchInputRef.current.focus()
+        searchInputRef.current.select()
+      }
+    },
   })
 
-  // State for episode details modal
-  const [selectedEpisode, setSelectedEpisode] = useState<any>(null)
-  const [showEpisodeModal, setShowEpisodeModal] = useState(false)
+  const cacheStorageKey = useMemo(() => {
+    const baseKey = ['trakt', mode, contentType, page, submittedQuery || '', years || '', genres || '', languages || '', ratings || ''].join(':')
+    return `trakt-search-cache:${baseKey}`
+  }, [mode, contentType, page, submittedQuery, years, genres, languages, ratings])
 
-  const searchQuery = useQuery({
+  const cachedInitialData = useMemo(() => {
+    if (typeof window === 'undefined') return undefined
+    try {
+      const raw = sessionStorage.getItem(cacheStorageKey)
+      if (!raw) return undefined
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') return undefined
+      const ttl = 5 * 60 * 1000 // 5 minutes
+      if (!parsed.timestamp || Date.now() - parsed.timestamp > ttl) {
+        sessionStorage.removeItem(cacheStorageKey)
+        return undefined
+      }
+      return parsed.data as TraktSearchResponse
+    } catch {
+      sessionStorage.removeItem(cacheStorageKey)
+      return undefined
+    }
+  }, [cacheStorageKey])
+
+  const searchQuery = useQuery<TraktSearchResponse>({
     queryKey: mode === 'search'
       ? ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings]
       : ['trakt-search-tab', mode, submittedQuery, contentType, page],
     enabled: true, // Always enabled to show popular content by default
-    queryFn: async () => {
+    staleTime: 2 * 60 * 1000, // Cache Trakt results for 2 minutes in memory
+    gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
+    queryFn: async (): Promise<TraktSearchResponse> => {
       try {
         const searchParams: any = {
           query: submittedQuery,
           type: contentType,
           page,
-          limit: 312, // Fetch 312 total items (6 × 52)
+          limit: 52, // Fetch only current page items
         }
         
         // Add filter parameters for search mode (Trakt API doesn't support filters for trending/popular/anticipated)
@@ -144,8 +163,6 @@ export default function TraktSearchTab() {
             const poster = item.poster
             const fanart = item.fanart
             
-            // Cache status is available in item.has_cache and item.cache_stats
-            
             return {
               title: item.title,
               type: isShow ? 'series' : 'movie',
@@ -171,11 +188,10 @@ export default function TraktSearchTab() {
               fanart: fanart,
               country: item.country,
               cache_status: item.cache_status,
-              cache_stats: (item as any).cache_stats, // Preserve cache stats
             }
           })
           
-          return { items: transformedItems }
+        return { items: transformedItems }
         }
         
         return { items: [] }
@@ -185,7 +201,42 @@ export default function TraktSearchTab() {
         return { items: [] }
       }
     },
+    ...(cachedInitialData ? { initialData: cachedInitialData } : {}),
   })
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const data = searchQuery.data
+    if (!data) return
+    try {
+      const payload = {
+        timestamp: Date.now(),
+        data,
+      }
+      sessionStorage.setItem(cacheStorageKey, JSON.stringify(payload))
+      const indexKey = 'trakt-search-cache:index'
+      const rawIndex = sessionStorage.getItem(indexKey)
+      let keys: string[] = []
+      if (rawIndex) {
+        try {
+          const parsed = JSON.parse(rawIndex)
+          if (Array.isArray(parsed)) keys = parsed
+        } catch {
+          keys = []
+        }
+      }
+      keys = keys.filter((key) => key !== cacheStorageKey)
+      keys.unshift(cacheStorageKey)
+      const maxEntries = 10
+      if (keys.length > maxEntries) {
+        const removed = keys.splice(maxEntries)
+        removed.forEach((key) => sessionStorage.removeItem(key))
+      }
+      sessionStorage.setItem(indexKey, JSON.stringify(keys))
+    } catch (err) {
+      console.error('Failed to persist Trakt search cache:', err)
+    }
+  }, [searchQuery.data, cacheStorageKey])
 
   const cacheMutation = useMutation({
     mutationFn: async (item: TraktResult) => {
@@ -278,7 +329,7 @@ export default function TraktSearchTab() {
   })
 
   const handleBulkCache = () => {
-    const items = getResults().filter((item) => 
+    const items = results.filter((item) => 
       item.imdb_id && selectedItems.has(`${item.type}:${item.imdb_id || item.title}`)
     )
     if (items.length === 0) {
@@ -288,51 +339,24 @@ export default function TraktSearchTab() {
     bulkCacheMutation.mutate(items)
   }
 
-  const showCachedContent = async (item: TraktResult) => {
+  const showCachedContent = (item: TraktResult) => {
     if (!item.imdb_id) {
       showNotification('error', 'No IMDB ID available for this item')
       return
     }
 
-    try {
-      // Construct the cache key that matches what's stored in the database
-      const cacheKey = `${item.type}_${item.imdb_id}`
-      
-      // Try to get cached content details
-      const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)
-      
-      
-      if (response.data && response.data.data && response.data.data.torrents) {
-        // For movies - open modal with cached content
-        setCachedContentModal({
-          isOpen: true,
-          title: item.title,
-          imdbId: item.imdb_id,
-          type: item.type,
-          torrents: response.data.data.torrents
-        })
-      } else if (response.data && response.data.episodes) {
-        // For series - open modal with episode summary
-        setCachedContentModal({
-          isOpen: true,
-          title: item.title,
-          imdbId: item.imdb_id,
-          type: item.type,
-          episodes: response.data.episodes,
-          totalEpisodes: response.data.episodes.length
-        })
-      } else {
-        showNotification('error', 'No cached content found for this item')
-      }
-    } catch (error) {
-      console.error('Failed to get cached content:', error)
-      showNotification('error', 'Failed to load cached content')
+    const navigationState: Record<string, any> = {
+      prefillSearch: item.imdb_id,
+      source: 'trakt',
     }
+    if (item.type === 'series') {
+      navigationState.prefillType = 'series'
+    }
+    navigate('/database', { state: navigationState })
   }
 
-
   const selectAllVisible = () => {
-    const allKeys = getResults()
+    const allKeys = results
       .filter(item => item.imdb_id)
       .map(item => `${item.type}:${item.imdb_id || item.title}`)
     setSelectedItems(new Set(allKeys))
@@ -342,95 +366,22 @@ export default function TraktSearchTab() {
     setSelectedItems(new Set())
   }
 
-  const handleEpisodeClick = (episode: any) => {
-    setSelectedEpisode(episode)
-    setShowEpisodeModal(true)
-  }
-
-  const closeEpisodeModal = () => {
-    setShowEpisodeModal(false)
-    setSelectedEpisode(null)
-  }
-
-  const getResults = (): TraktResult[] => {
-    const data = searchQuery.data as TraktSearchResponse | undefined
-    const allItems = data?.items || []
-    
-    // Client-side pagination: show 52 items per page from the 300 fetched items
-    const itemsPerPage = 52
-    const startIndex = (page - 1) * itemsPerPage
-    const endIndex = startIndex + itemsPerPage
-    
-    return allItems.slice(startIndex, endIndex)
-  }
-
-  const results = getResults()
+  // Use items directly from API response (server-side pagination)
+  const results = (searchQuery.data as TraktSearchResponse | undefined)?.items || []
   const movies = results.filter(item => item.type === 'movie')
   const series = results.filter(item => item.type === 'series')
 
   const getCacheButtonText = (item: TraktResult) => {
-    if (!item.has_cache) {
-      return 'Pre-cache'
-    }
-    
-    // For series, check if it's 100% complete
-    if (item.type === 'series' && (item as any).cache_stats) {
-      const stats = (item as any).cache_stats
-      const percentage = stats.overall_coverage_percentage || 0
-      if (percentage < 100) {
-        return 'Pre-cache' // Still allow pre-caching if not 100% complete
-      }
-    }
-    
-    return 'Already Cached'
+    return item.has_cache ? 'Already Cached' : 'Pre-cache'
   }
 
   const getCacheButtonClass = (item: TraktResult) => {
-    if (!item.has_cache) {
-      return 'btn-success' // Green for pre-cache
-    }
-    
-    // For series, check if it's 100% complete
-    if (item.type === 'series' && (item as any).cache_stats) {
-      const stats = (item as any).cache_stats
-      const percentage = stats.overall_coverage_percentage || 0
-      if (percentage < 100) {
-        return 'btn-success' // Green for partial series (still can pre-cache)
-      }
-    }
-    
-    return 'btn-secondary' // Gray for fully cached
+    return item.has_cache ? 'btn-secondary' : 'btn-success'
   }
 
-  const getCacheStatusText = (item: TraktResult) => {
-    // For series, check completion percentage
-    if (item.type === 'series' && (item as any).cache_stats) {
-      const stats = (item as any).cache_stats
-      const percentage = stats.overall_coverage_percentage || 0
-      if (percentage >= 100) {
-        return '✅ Fully cached'
-      } else {
-        return '🔄 Partially cached'
-      }
-    }
-    
-    return '✅ Already cached'
-  }
+  const getCacheStatusText = (_item: TraktResult) => '✅ Cached'
 
-  const getCacheStatusClass = (item: TraktResult) => {
-    // For series, check completion percentage
-    if (item.type === 'series' && (item as any).cache_stats) {
-      const stats = (item as any).cache_stats
-      const percentage = stats.overall_coverage_percentage || 0
-      if (percentage >= 100) {
-        return 'full'
-      } else {
-        return 'partial'
-      }
-    }
-    
-    return 'full' // Default to full for movies
-  }
+  const getCacheStatusClass = (_item: TraktResult) => 'full'
 
   const renderItemCard = (item: TraktResult) => {
     const key = `${item.type}:${item.imdb_id || item.title}`
@@ -501,36 +452,26 @@ export default function TraktSearchTab() {
           )}
           <div className="item-actions">
             <button
+              type="button"
               onClick={() => cacheMutation.mutate(item)}
-              disabled={!item.imdb_id || cacheMutation.isPending}
+              disabled={!item.imdb_id || cacheMutation.isPending || item.has_cache}
               className={`btn btn-sm ${getCacheButtonClass(item)}`}
             >
               {getCacheButtonText(item)}
             </button>
             {item.has_cache && item.imdb_id && (
               <button
+                type="button"
                 onClick={() => showCachedContent(item)}
                 className="btn btn-sm btn-info"
               >
-                Show Cached
+                View in Database
               </button>
             )}
           </div>
           {item.has_cache && (
             <div className={`cache-status ${getCacheStatusClass(item)}`}>
               {getCacheStatusText(item)}
-              {(item as any).cache_stats && item.type === 'series' && (
-                <div className="series-cache-details">
-                  <span className="cache-episodes">
-                    {(item as any).cache_stats.total_cached_episodes || 0}/{(item as any).cache_stats.total_available_episodes || 0} episodes
-                  </span>
-                  {(item as any).cache_stats.overall_coverage_percentage > 0 && (
-                    <span className="cache-percentage">
-                      ({(item as any).cache_stats.overall_coverage_percentage.toFixed(1)}% complete)
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -570,10 +511,11 @@ export default function TraktSearchTab() {
 
         <form onSubmit={handleSearchSubmit} className="search-form">
           <input
+            ref={searchInputRef}
             type="text"
             placeholder={
               mode === 'search' 
-                ? 'Search Trakt titles or use filters below for discovery...' 
+                ? 'Search Trakt titles or use filters below for discovery... (Ctrl+K to focus)' 
                 : 'Optional filter...'
             }
             value={query}
@@ -630,22 +572,14 @@ export default function TraktSearchTab() {
         {/* Advanced Filters */}
         {showFilters && mode === 'search' && (
           <div className="advanced-filters">
-            <div className="discovery-notice">
-                <p>🔍 Search mode: Enter a search term or use filters below to discover content by genre, year, language, or rating.</p>
-                <div className="discovery-examples">
-                  <p><strong>Popular genres:</strong> action, drama, comedy, thriller, sci-fi, horror, romance, adventure, fantasy, mystery</p>
-                  <p><strong>Examples:</strong> Try "sci-fi" for science fiction, "2020-2023" for recent releases, or "en" for English content</p>
-                </div>
-              </div>
             <div className="filter-row">
               <label>Years:</label>
               <input
                 type="text"
-                placeholder="2020-2023 or 2023"
+                placeholder="2020-2023"
                 value={years}
                 onChange={(e) => setYears(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
               />
             </div>
             <div className="filter-row">
@@ -656,30 +590,23 @@ export default function TraktSearchTab() {
                 value={genres}
                 onChange={(e) => setGenres(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
               />
               <div className="genre-suggestions">
-                <span className="genre-label">Popular:</span>
-                {['action', 'comedy', 'drama', 'horror', 'science-fiction', 'thriller', 'romance', 'adventure', 'animation', 'documentary'].map(genre => (
+                {['action', 'comedy', 'drama', 'horror', 'thriller', 'romance'].map(genre => (
                   <button
                     key={genre}
                     type="button"
                     className={`genre-tag ${genres.includes(genre) ? 'active' : ''}`}
                     onClick={() => {
-                      if (mode === 'search') {
-                        const currentGenres = genres.split(',').map(g => g.trim()).filter(g => g)
-                        if (currentGenres.includes(genre)) {
-                          // Remove genre if already selected
-                          setGenres(currentGenres.filter(g => g !== genre).join(','))
-                        } else {
-                          // Add genre
-                          setGenres([...currentGenres, genre].join(','))
-                        }
+                      const currentGenres = genres.split(',').map(g => g.trim()).filter(g => g)
+                      if (currentGenres.includes(genre)) {
+                        setGenres(currentGenres.filter(g => g !== genre).join(','))
+                      } else {
+                        setGenres([...currentGenres, genre].join(','))
                       }
                     }}
-                    disabled={mode !== 'search'}
                   >
-                    {genre.replace('-', ' ')}
+                    {genre}
                   </button>
                 ))}
               </div>
@@ -692,18 +619,16 @@ export default function TraktSearchTab() {
                 value={languages}
                 onChange={(e) => setLanguages(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
               />
             </div>
             <div className="filter-row">
               <label>Min Rating:</label>
               <input
                 type="text"
-                placeholder="70 or 70-90"
+                placeholder="70"
                 value={ratings}
                 onChange={(e) => setRatings(e.target.value)}
                 className="filter-input"
-                disabled={mode !== 'search'}
               />
             </div>
           </div>
@@ -713,8 +638,7 @@ export default function TraktSearchTab() {
       {/* Results */}
       {searchQuery.isLoading && (
         <div className="loading-state">
-          <div className="loading-spinner"></div>
-          <p>Loading results...</p>
+          <LoadingSkeleton type="grid" count={12} />
         </div>
       )}
 
@@ -749,8 +673,8 @@ export default function TraktSearchTab() {
             <div className="pagination-section">
               <div className="pagination-info">
                 <span>
-                  Page {page} of {Math.ceil(((searchQuery.data as TraktSearchResponse).items?.length || 0) / 52)}
-                  {` (${(searchQuery.data as TraktSearchResponse).items?.length || 0} total results)`}
+                  Page {page}
+                  {` (${results.length} items on this page)`}
                 </span>
               </div>
               <div className="pagination-controls">
@@ -767,10 +691,7 @@ export default function TraktSearchTab() {
                 <button
                   className="pagination-btn"
                   onClick={() => setPage(page + 1)}
-                  disabled={
-                    searchQuery.isLoading || 
-                    page >= Math.ceil(((searchQuery.data as TraktSearchResponse).items?.length || 0) / 52)
-                  }
+                  disabled={searchQuery.isLoading || results.length < 52}
                 >
                   Next →
                 </button>
@@ -788,172 +709,6 @@ export default function TraktSearchTab() {
               : `No results found for "${submittedQuery}"`
             }
           </p>
-        </div>
-      )}
-
-      {/* Cached Content Modal */}
-      {cachedContentModal.isOpen && (
-        <div className="modal-overlay" onClick={() => setCachedContentModal({...cachedContentModal, isOpen: false})}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>📦 Cached Content: {cachedContentModal.title}</h2>
-              <button 
-                className="modal-close"
-                onClick={() => setCachedContentModal({...cachedContentModal, isOpen: false})}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="modal-body">
-              {cachedContentModal.torrents ? (
-                // Movie torrents
-                <div className="modal-table-container">
-                  <table className="modal-table">
-                    <thead>
-                      <tr>
-                        <th>Title</th>
-                        <th>Size</th>
-                        <th>Seeds</th>
-                        <th>Peers</th>
-                        <th>Quality</th>
-                        <th>Resolution</th>
-                        <th>Codec</th>
-                        <th>Audio</th>
-                        <th>Indexer</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {cachedContentModal.torrents.map((torrent: any, index: number) => (
-                        <tr key={index}>
-                          <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
-                          <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
-                          <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
-                          <td>{torrent.Torrent?.Peers || 0}</td>
-                          <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
-                          <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
-                          <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
-                          <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
-                          <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                // Series episodes table
-                <div className="series-table-container">
-                  <h3>📺 All Episodes ({cachedContentModal.totalEpisodes} episodes)</h3>
-                  <div className="modal-table-container" style={{maxHeight: '400px', overflowY: 'auto'}}>
-                    <table className="modal-table">
-                      <thead>
-                        <tr>
-                          <th>Episode</th>
-                          <th>Title</th>
-                          <th>Torrents</th>
-                          <th>Best Size</th>
-                          <th>Best Seeds</th>
-                          <th>Best Quality</th>
-                          <th>Best Codec</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {cachedContentModal.episodes?.map((episode: any, index: number) => {
-                          // Find the best torrent (highest seeders)
-                          const bestTorrent = episode.torrents && episode.torrents.length > 0 
-                            ? episode.torrents.reduce((best: any, current: any) => 
-                                (current.Torrent?.seeders || 0) > (best.Torrent?.seeders || 0) ? current : best
-                              )
-                            : null
-                          
-                          return (
-                            <tr key={index} onClick={() => handleEpisodeClick(episode)} style={{cursor: 'pointer'}}>
-                              <td className="episode-number">
-                                S{episode.season?.toString().padStart(2, '0')}E{episode.episode?.toString().padStart(2, '0')}
-                              </td>
-                              <td className="episode-title">
-                                {episode.title || `Episode ${episode.episode}`}
-                              </td>
-                              <td className="torrent-count">
-                                {episode.torrent_count || (episode.torrents ? episode.torrents.length : 0)}
-                              </td>
-                              <td className="best-size">
-                                {bestTorrent ? formatBytes(bestTorrent.Torrent?.size || 0) : 'N/A'}
-                              </td>
-                              <td className="best-seeds">
-                                {bestTorrent ? (bestTorrent.Torrent?.seeders || 0) : 'N/A'}
-                              </td>
-                              <td className="best-quality">
-                                {bestTorrent ? (
-                                  bestTorrent.TitleInfo?.Resolution ? 
-                                    bestTorrent.TitleInfo.Resolution + 'p' : 
-                                    bestTorrent.TitleInfo?.Quality || 'Unknown'
-                                ) : 'N/A'}
-                              </td>
-                              <td className="best-codec">
-                                {bestTorrent ? (bestTorrent.TitleInfo?.Codec || 'Unknown') : 'N/A'}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Episode Details Modal */}
-      {showEpisodeModal && selectedEpisode && (
-        <div className="modal-overlay" onClick={closeEpisodeModal}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>📦 Episode Details: {selectedEpisode.title}</h2>
-              <button className="modal-close" onClick={closeEpisodeModal}>✕</button>
-            </div>
-            <div className="modal-body">
-              {selectedEpisode.torrents && selectedEpisode.torrents.length > 0 ? (
-                <div className="torrents-list">
-                  <div className="modal-table-container">
-                    <table className="modal-table">
-                      <thead>
-                        <tr>
-                          <th>Title</th>
-                          <th>Size</th>
-                          <th>Seeds</th>
-                          <th>Peers</th>
-                          <th>Quality</th>
-                          <th>Resolution</th>
-                          <th>Codec</th>
-                          <th>Audio</th>
-                          <th>Indexer</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedEpisode.torrents.map((torrent: any, index: number) => (
-                          <tr key={index}>
-                            <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
-                            <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
-                            <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
-                            <td>{torrent.Torrent?.Peers || 0}</td>
-                            <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
-                            <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
-                            <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
-                            <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
-                            <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ) : (
-                <p>No torrents available for this episode.</p>
-              )}
-            </div>
-          </div>
         </div>
       )}
 

@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { CombinedRow, SelectedItem, TorrentDetail } from '../types'
 import api from '../services/api'
 import { useNotifications } from './NotificationProvider'
+import { formatBytes } from '../utils/format'
+import LoadingSkeleton from './LoadingSkeleton'
 
 interface DataTableProps {
   rows: CombinedRow[]
@@ -31,15 +33,6 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
   const [torrents, setTorrents] = useState<TorrentDetail[]>([])
   const [loadingTorrents, setLoadingTorrents] = useState(false)
   const [actualTorrentCount, setActualTorrentCount] = useState<number | null>(null)
-
-  // Helper function to format bytes
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes'
-    const k = 1024
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
-  }
 
   const handleEpisodeClick = async () => {
     onToggle(episode)
@@ -572,13 +565,12 @@ export default function DataTable({
   if (loading) {
     return (
       <div style={{ 
-        padding: '40px', 
-        textAlign: 'center',
+        padding: '20px',
         backgroundColor: '#1f2937',
         borderRadius: '8px',
         border: '1px solid #374151'
       }}>
-        <div style={{ color: '#9ca3af', fontSize: '16px' }}>Loading...</div>
+        <LoadingSkeleton type="table" count={10} />
       </div>
     )
   }

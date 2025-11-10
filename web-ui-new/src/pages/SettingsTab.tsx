@@ -1,19 +1,18 @@
 import React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
+import ConfirmationDialog from '../components/ConfirmationDialog'
 
 export default function SettingsTab() {
   const qc = useQueryClient()
   const cfg = useQuery({
     queryKey: ['config-yaml'],
     queryFn: async () => {
-      console.log('Fetching YAML configuration from API...')
       const res = await api.get('/api/v1/config/yaml')
-      console.log('API response data:', res.data)
       return (res.data && res.data.data) ? res.data.data : (res.data || {})
     },
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: 60000, // Cache config for 1 minute (config doesn't change often)
+    gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
   })
 
   const [form, setForm] = React.useState<any>({})
@@ -21,15 +20,17 @@ export default function SettingsTab() {
   const [errors, setErrors] = React.useState<string[]>([])
   const [toast, setToast] = React.useState<string | null>(null)
   const [activeTab, setActiveTab] = React.useState<'settings' | 'docs'>('settings')
+  const [pruneDialogOpen, setPruneDialogOpen] = React.useState(false)
+  const [pruneWorking, setPruneWorking] = React.useState(false)
+  const [precacheDialogOpen, setPrecacheDialogOpen] = React.useState(false)
+  const [precacheWorking, setPrecacheWorking] = React.useState(false)
 
   React.useEffect(() => {
-    console.log('Settings component mounted, clearing cache...')
     qc.invalidateQueries({ queryKey: ['config-yaml'] })
     qc.refetchQueries({ queryKey: ['config-yaml'] })
   }, [qc])
 
   const refreshConfig = () => {
-    console.log('Manual refresh triggered')
     qc.invalidateQueries({ queryKey: ['config-yaml'] })
     qc.refetchQueries({ queryKey: ['config-yaml'] })
   }
@@ -191,17 +192,8 @@ export default function SettingsTab() {
   }
 
   React.useEffect(() => {
-    console.log('Query state changed:')
-    console.log('  - isLoading:', cfg.isLoading)
-    console.log('  - isFetching:', cfg.isFetching)
-    console.log('  - isError:', cfg.isError)
-    console.log('  - data:', cfg.data)
-    console.log('  - error:', cfg.error)
-
     if (!cfg.data) return
     let d = cfg.data
-    console.log('Configuration data received (raw):', d)
-    console.log('Configuration data type (raw):', typeof d)
 
     if (typeof d === 'string') {
       try { d = JSON.parse(d) } catch { console.error('Failed to parse config string from server'); return }
@@ -209,15 +201,10 @@ export default function SettingsTab() {
     if (!d || typeof d !== 'object') return
     const flat = flattenConfig(d)
     const hasImportantFields = flat.pUrl || flat.SSL_ENABLED !== undefined || flat.ENABLE_DOWNLOADS !== undefined || flat.logLevel
-    console.log('Flattened config:', flat)
-    console.log('Has important fields:', hasImportantFields)
-    console.log('Last saved:', lastSaved)
     
     if (lastSaved && (Object.keys(flat).length === 0 || !hasImportantFields)) {
-      console.log('Using lastSaved data due to empty or missing important fields')
       setForm(lastSaved)
     } else {
-      console.log('Using fresh config data from server')
       setForm(flat)
     }
   }, [cfg.data, lastSaved])
@@ -251,9 +238,7 @@ export default function SettingsTab() {
 
   const save = useMutation({
     mutationFn: async (body: any) => {
-      console.log('Saving YAML configuration:', body)
       const res = await api.post('/api/v1/config/yaml', body)
-      console.log('Save response:', res.data)
       return res.data
     },
     onSuccess: (data: any) => {
@@ -335,6 +320,40 @@ export default function SettingsTab() {
   }
 
   const set = (k: string, v: any) => setForm((prev: any) => ({ ...prev, [k]: v }))
+
+  const triggerPrune = () => {
+    setPruneDialogOpen(true)
+  }
+
+  const confirmPrune = React.useCallback(async () => {
+    setPruneDialogOpen(false)
+    setPruneWorking(true)
+    try {
+      await api.post('/cache/prune-apply')
+      setToast('Full DB prune triggered (runs in background).')
+    } catch (error) {
+      setToast('Failed to trigger database prune. Please try again.')
+    } finally {
+      setPruneWorking(false)
+    }
+  }, [])
+
+  const triggerForcePrecache = () => {
+    setPrecacheDialogOpen(true)
+  }
+
+  const confirmForcePrecache = React.useCallback(async () => {
+    setPrecacheDialogOpen(false)
+    setPrecacheWorking(true)
+    try {
+      await api.post('/cache/precache')
+      setToast('Force precache triggered (runs in background).')
+    } catch (error) {
+      setToast('Failed to trigger force precache. Please try again.')
+    } finally {
+      setPrecacheWorking(false)
+    }
+  }, [])
 
   const buildUserData = () => {
     const ud: any = {}
@@ -557,6 +576,37 @@ export default function SettingsTab() {
             </div>
           )}
 
+          <SettingsSection title="Database Maintenance">
+            <SettingsRow label="Full DB Prune">
+              <div>
+                <button
+                  onClick={triggerPrune}
+                  disabled={pruneWorking}
+                  className="btn btn-danger"
+                >
+                  {pruneWorking ? 'Pruning…' : 'Run Full Prune'}
+                </button>
+                <div className="field-help">
+                  Removes surplus torrents per entry according to prune rules (runs in background).
+                </div>
+              </div>
+            </SettingsRow>
+            <SettingsRow label="Force Precache">
+              <div>
+                <button
+                  onClick={triggerForcePrecache}
+                  disabled={precacheWorking}
+                  className="btn btn-warning"
+                >
+                  {precacheWorking ? 'Pre-caching…' : 'Force Precache Now'}
+                </button>
+                <div className="field-help">
+                  Immediately queues the manual precache job to refresh popular content.
+                </div>
+              </div>
+            </SettingsRow>
+          </SettingsSection>
+
           <SettingsSection title="Install Addon">
             {!form.SSL_ENABLED && (
               <div className="ssl-warning">
@@ -579,6 +629,20 @@ export default function SettingsTab() {
           )}
         </>
       )}
+      <ConfirmationDialog
+        isOpen={pruneDialogOpen}
+        title="Run Full Database Prune"
+        message="This will prune cached torrents, keeping only the top entries per item. The job runs in the background and cannot be undone. Continue?"
+        onConfirm={confirmPrune}
+        onCancel={() => setPruneDialogOpen(false)}
+      />
+      <ConfirmationDialog
+        isOpen={precacheDialogOpen}
+        title="Force Manual Precache"
+        message="This triggers the manual precache routine immediately. It runs in the background and may take several minutes. Continue?"
+        onConfirm={confirmForcePrecache}
+        onCancel={() => setPrecacheDialogOpen(false)}
+      />
     </div>
   )
 }

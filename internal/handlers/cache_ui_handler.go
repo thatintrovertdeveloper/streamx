@@ -1268,44 +1268,6 @@ func (h *CacheUIHandler) HandleGetSeriesDetails(c *fiber.Ctx) error {
 	})
 }
 
-// HandleRequestSeriesMissing triggers fresh discovery for all seasons where coverage indicates missing episodes
-func (h *CacheUIHandler) HandleRequestSeriesMissing(c *fiber.Ctx) error {
-	if h == nil || h.database == nil || h.episodeDiscoveryService == nil {
-		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
-	}
-	imdbID := c.Params("imdbId")
-	if imdbID == "" {
-		return c.Status(400).JSON(fiber.Map{"error": "imdbId required"})
-	}
-	imdbID = h.normalizeIMDBID(imdbID)
-
-	// Determine seasons to refresh based on coverage stats
-	stats, err := h.database.GetSeriesCoverageStats(imdbID)
-	if err != nil {
-		// If no coverage, attempt first 3 seasons as a heuristic
-		for s := 1; s <= 3; s++ {
-			h.episodeDiscoveryService.DiscoverEpisodesForce(imdbID, s)
-		}
-		return c.JSON(fiber.Map{"status": "queued", "strategy": "heuristic_first3"})
-	}
-	seasons, _ := stats["seasons"].([]map[string]interface{})
-	refreshed := 0
-	for _, season := range seasons {
-		sn, _ := season["season"].(int)
-		total, _ := season["total_episodes"].(int)
-		discovered, _ := season["discovered"].(int)
-		if sn <= 0 {
-			continue
-		}
-		if total == 0 || discovered < total {
-			if _, err := h.episodeDiscoveryService.DiscoverEpisodesForce(imdbID, sn); err == nil {
-				refreshed++
-			}
-		}
-	}
-	return c.JSON(fiber.Map{"status": "queued", "refreshed_seasons": refreshed})
-}
-
 // HandleGetEpisodeTorrents returns detailed torrent information for an episode
 func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 	if h == nil || h.database == nil {

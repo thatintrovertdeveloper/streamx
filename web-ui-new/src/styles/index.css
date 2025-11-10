@@ -3179,3 +3179,13 @@ button:disabled {
     font-size: 9px;
   }
 }
+
+/* Loading Skeleton Animation */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}

@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import api from '../services/api'
+import { formatBytes } from '../utils/format'
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
+import LoadingSkeleton from '../components/LoadingSkeleton'
 
 interface ItemDetails {
   title: string
@@ -73,6 +76,18 @@ const ItemDetailsPage: React.FC = () => {
   const [showNotification, setShowNotification] = useState<{type: 'success' | 'error', message: string} | null>(null)
   const [selectedEpisode, setSelectedEpisode] = useState<TorrentData | null>(null)
   const [showTorrentModal, setShowTorrentModal] = useState(false)
+  const [imdbIdForQuery, setImdbIdForQuery] = useState<string | null>(null)
+
+  // Keyboard shortcuts
+  useKeyboardShortcuts({
+    'escape': () => {
+      if (showTorrentModal) {
+        closeTorrentModal()
+      } else {
+        navigate(getReturnUrl())
+      }
+    },
+  })
 
   // Pre-cache mutation
   const cacheMutation = useMutation({
@@ -124,8 +139,8 @@ const ItemDetailsPage: React.FC = () => {
 
         setReturnMode(mode)
 
-        // Load IMDB data
-        await loadIMDBData(imdbId)
+        // Set IMDB ID for React Query (will load automatically)
+        setImdbIdForQuery(imdbId)
         
         // Load torrent data
         await loadTorrentData(type, imdbId, cacheKey || undefined)
@@ -141,18 +156,26 @@ const ItemDetailsPage: React.FC = () => {
     loadItemDetails()
   }, [searchParams])
 
-  const loadIMDBData = async (imdbId: string) => {
-    try {
-      const response = await fetch(`https://www.omdbapi.com/?i=${imdbId}&apikey=trilogy`)
+  // Use React Query for IMDB data with caching
+  const imdbQuery = useQuery({
+    queryKey: ['imdb-data', imdbIdForQuery],
+    queryFn: async () => {
+      if (!imdbIdForQuery) return null
+      const response = await fetch(`https://www.omdbapi.com/?i=${imdbIdForQuery}&apikey=trilogy`)
       const data = await response.json()
-      
-      if (data.Response === 'True') {
-        setImdbData(data)
-      }
-    } catch (err) {
-      console.error('Failed to load IMDB data:', err)
+      return data.Response === 'True' ? data : null
+    },
+    enabled: !!imdbIdForQuery,
+    staleTime: 24 * 60 * 60 * 1000, // Cache IMDB data for 24 hours (rarely changes)
+    gcTime: 7 * 24 * 60 * 60 * 1000, // Keep in cache for 7 days
+  })
+
+  // Update IMDB data state when query completes
+  useEffect(() => {
+    if (imdbQuery.data) {
+      setImdbData(imdbQuery.data)
     }
-  }
+  }, [imdbQuery.data])
 
   const loadTorrentData = async (type: string, imdbId: string, providedCacheKey?: string) => {
     try {
@@ -183,15 +206,6 @@ const ItemDetailsPage: React.FC = () => {
       console.error('Failed to load torrent data:', err)
     }
   }
-
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes'
-    const k = 1024
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
-  }
-
 
   const getReturnUrl = () => {
     // For non-search modes, add the mode as a query parameter to restore the state
@@ -382,8 +396,7 @@ const ItemDetailsPage: React.FC = () => {
   if (loading) {
     return (
       <div className="details-page loading">
-        <div className="loading-spinner"></div>
-        <p>Loading item details...</p>
+        <LoadingSkeleton type="card" count={3} />
       </div>
     )
   }
@@ -478,11 +491,19 @@ const ItemDetailsPage: React.FC = () => {
 
       {/* Torrent Details Modal */}
       {showTorrentModal && selectedEpisode && (
-        <div className="modal-overlay" onClick={closeTorrentModal}>
+        <div 
+          className="modal-overlay" 
+          onClick={closeTorrentModal}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              closeTorrentModal()
+            }
+          }}
+        >
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2>📦 Torrent Details: {selectedEpisode.title}</h2>
-              <button className="modal-close" onClick={closeTorrentModal}>✕</button>
+              <button className="modal-close" onClick={closeTorrentModal} title="Close (Esc)">✕</button>
             </div>
             <div className="modal-body">
               {selectedEpisode.torrents && selectedEpisode.torrents.length > 0 ? (
