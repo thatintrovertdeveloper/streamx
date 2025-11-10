@@ -18,8 +18,6 @@ export default function DatabaseTab() {
   
   const [page, setPage] = useState(1)
   const [limit] = useState(50)
-  const [useInternalScroll, setUseInternalScroll] = useState<boolean | undefined>(undefined)
-  const [useClientSidePagination, setUseClientSidePagination] = useState<boolean>(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [isDebouncing, setIsDebouncing] = useState(false)
@@ -54,7 +52,7 @@ export default function DatabaseTab() {
   
 
   const statsQuery = useCacheStats()
-  const listQuery = useCacheContent({ page, limit, submittedQuery, contentType, useClientSidePagination })
+  const listQuery = useCacheContent({ page, limit, submittedQuery, contentType })
   useCacheSSE(queryClient)
 
   // Limit concurrency for bulk operations to avoid overloading backend
@@ -146,11 +144,7 @@ export default function DatabaseTab() {
   useEffect(() => {
     try {
       const savedType = localStorage.getItem('dbtab.contentType')
-      const savedScroll = localStorage.getItem('dbtab.internalScroll')
-      const savedPagination = localStorage.getItem('dbtab.clientPagination')
       if (savedType) setContentType(savedType)
-      if (savedScroll != null) setUseInternalScroll(savedScroll === '1' ? true : undefined)
-      if (savedPagination != null) setUseClientSidePagination(savedPagination === '1')
     } catch {}
   }, [])
 
@@ -158,10 +152,8 @@ export default function DatabaseTab() {
   useEffect(() => {
     try {
       localStorage.setItem('dbtab.contentType', contentType)
-      localStorage.setItem('dbtab.internalScroll', useInternalScroll ? '1' : '0')
-      localStorage.setItem('dbtab.clientPagination', useClientSidePagination ? '1' : '0')
     } catch {}
-  }, [contentType, useInternalScroll, useClientSidePagination])
+  }, [contentType])
 
   // Debounce search input and submit automatically
   useEffect(() => {
@@ -175,14 +167,6 @@ export default function DatabaseTab() {
   }, [searchQuery])
 
   // Auto-switch to server-side pagination when backend doesn't provide total or indicates more pages
-  useEffect(() => {
-    const total = (listQuery.data as any)?.total ?? null
-    const hasMore = (listQuery.data as any)?.hasMore ?? false
-    if ((total == null || hasMore) && useClientSidePagination) {
-      setUseClientSidePagination(false)
-    }
-  }, [listQuery.data])
-
   const cachedContent = (listQuery.data as any)?.content ?? []
   const totalCached = (listQuery.data as any)?.total ?? null
   const hasMoreCached = (listQuery.data as any)?.hasMore ?? false
@@ -440,7 +424,7 @@ export default function DatabaseTab() {
   }
 
   return (
-    <div className={useInternalScroll ? 'dbtab-container scroll-internal' : 'dbtab-container'}>
+    <div className="dbtab-container">
       <h2>Database</h2>
 
       <StatsGrid
@@ -519,23 +503,6 @@ export default function DatabaseTab() {
           )}
         </div>
 
-        <div className="dbtab-toolbar-right">
-          <label className="dbtab-label">Internal table scroll</label>
-                <input
-                  type="checkbox"
-                  checked={!!useInternalScroll}
-            onChange={e => setUseInternalScroll(e.currentTarget.checked ? true : undefined)}
-            className="dbtab-checkbox"
-                />
-          <div className="dbtab-divider" />
-          <label className="dbtab-label">Client-side pagination</label>
-          <input
-            type="checkbox"
-            checked={useClientSidePagination}
-            onChange={e => setUseClientSidePagination(e.currentTarget.checked)}
-            className="dbtab-checkbox"
-          />
-            </div>
           </div>
 
           {/* Data Table */}

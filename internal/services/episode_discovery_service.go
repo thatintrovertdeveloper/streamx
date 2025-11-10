@@ -25,6 +25,7 @@ type EpisodeDiscoveryService struct {
 	prowlarrClient *prowlarr.Prowlarr
 	cacheService   *CacheService
 	cinemetaClient *cinemeta.CineMeta
+	userConfig     *config.UserConfig
 	// Number of seasons to try when forced discovery is used as a fallback
 	forcedDiscoverySeasons int
 	// Series name cache to reduce CineMeta lookups/log noise
@@ -89,6 +90,7 @@ func NewEpisodeDiscoveryService(db *database.Database, prowlarrClient *prowlarr.
 		prowlarrClient:         prowlarrClient,
 		cacheService:           cacheService,
 		cinemetaClient:         cinemetaClient,
+		userConfig:             config.DefaultUserConfig(),
 		forcedDiscoverySeasons: 3,
 		seriesNameCache:        make(map[string]*cachedSeriesName),
 		seriesNameCacheTTL:     10 * time.Minute,
@@ -111,6 +113,18 @@ func (s *EpisodeDiscoveryService) SetForcedDiscoverySeasons(n int) {
 // SetProwlarrClient sets or updates the Prowlarr client used by the service
 func (s *EpisodeDiscoveryService) SetProwlarrClient(p *prowlarr.Prowlarr) {
 	s.prowlarrClient = p
+}
+
+// SetUserConfig updates the user configuration used for filtering during discovery.
+func (s *EpisodeDiscoveryService) SetUserConfig(cfg *config.UserConfig) {
+	if s == nil {
+		return
+	}
+	if cfg == nil {
+		s.userConfig = config.DefaultUserConfig()
+		return
+	}
+	s.userConfig = cfg.Clone()
 }
 
 // DiscoverEpisodes searches for all available episodes in a series season
@@ -846,8 +860,11 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 
 		// Apply user-defined filtering before persisting
 		fs := getFilteringService()
-		defaultUserConfig := config.DefaultUserConfig()
-		defaultUserData := &DefaultUserDataAdapter{defaultUserConfig}
+		activeConfig := s.userConfig
+		if activeConfig == nil {
+			activeConfig = config.DefaultUserConfig()
+		}
+		defaultUserData := &DefaultUserDataAdapter{config: activeConfig}
 		f := fs.CreateExcludeFilter(defaultUserData)
 
 		kept := make([]appmodel.CachedStreamRecord, 0, len(recs))

@@ -1500,40 +1500,17 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	log.Infof("Trakt Service: Filtered %d → %d torrents for %s using user settings", len(allRecords), len(filteredRecords), title)
 
-	// Get pruneTopN configuration from user settings
-	pruneTopN := 5 // Default fallback
-	if ts.userData != nil {
-		if v := ts.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			}
-		}
-	}
+	// Pipeline already filtered, sorted, and pruned to topN - use results as-is
+	sortedRecords := filteredRecords
 
-	// Sort filtered records by quality (best first) using filtering pipeline
-	// Convert to FilterRecord adapters for sorting
-	adapters := make([]utils.StreamRecordForSorting, 0, len(filteredRecords))
-	for _, r := range filteredRecords {
-		adapters = append(adapters, &cachedStreamRecordSortAdapter{r: r})
-	}
-	sortedAdapters := utils.SortByQualityScore(adapters)
-
-	// Convert back to CachedStreamRecord slice
-	sortedRecords := make([]appmodel.CachedStreamRecord, 0, len(sortedAdapters))
-	for _, adapter := range sortedAdapters {
-		if sa, ok := adapter.(*cachedStreamRecordSortAdapter); ok {
-			sortedRecords = append(sortedRecords, sa.r)
-		}
-	}
-
-	// OPTIMIZATION: Fetch InfoHash ONLY for pruneTopN records that will be stored
+	// OPTIMIZATION: Fetch InfoHash for records that will be stored (already pruned by pipeline)
 	// Use parallel fetching for pre-cache (background process, can afford more load)
-	recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, pruneTopN)
-	log.Infof("Trakt Service: Fetching InfoHash for %d records that will be stored (pruneTopN=%d, parallel)", pruneTopN, pruneTopN)
+	recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(sortedRecords))
+	log.Infof("Trakt Service: Fetching InfoHash for %d records that will be stored (pipeline already pruned to topN)", len(sortedRecords))
 
 	// Collect records that need InfoHash fetching
-	recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, pruneTopN)
-	for i := 0; i < len(sortedRecords) && len(recordsWithInfoHash)+len(recordsToFetch) < pruneTopN; i++ {
+	recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, len(sortedRecords))
+	for i := 0; i < len(sortedRecords); i++ {
 		if sortedRecords[i].Torrent.InfoHash != "" {
 			recordsWithInfoHash = append(recordsWithInfoHash, sortedRecords[i])
 		} else {
@@ -1571,7 +1548,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 		}
 	}
 
-	log.Infof("Trakt Service: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
+	log.Infof("Trakt Service: InfoHash fetching completed - %d records have InfoHash (pipeline already pruned to topN)", len(recordsWithInfoHash))
 
 	// Only store records that have InfoHash
 	records := recordsWithInfoHash
@@ -1883,18 +1860,7 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 	log.Infof("Trakt Service: Series %s: %d episodes with torrents, %d episodes cached, filtered %d → %d torrents (skipped %d season packs)",
 		title, len(episodeGroups), episodesWithRecords, torrentsAfterGrouping, totalFiltered, skippedSeasonPacks)
 
-	// Get pruneTopN configuration from user settings
-	pruneTopN := 5 // Default fallback
-	if ts.userData != nil {
-		if v := ts.userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
-			}
-		}
-	}
-
-	// OPTIMIZATION: Fetch InfoHash ONLY for pruneTopN records per episode that will be stored
-	// For each episode, sort and fetch InfoHash sequentially until we have pruneTopN records WITH InfoHash
+	// Pipeline already filtered, sorted, and pruned to topN per episode - use results as-is
 	episodeRecordsWithHash := make(map[string][]appmodel.CachedStreamRecord)
 
 	for episodeKey, episodeRecords := range episodeFilteredGroups {
@@ -1902,28 +1868,16 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 			continue
 		}
 
-		// Sort this episode's records by quality (best first)
-		adapters := make([]utils.StreamRecordForSorting, 0, len(episodeRecords))
-		for _, r := range episodeRecords {
-			adapters = append(adapters, &cachedStreamRecordSortAdapter{r: r})
-		}
-		sortedAdapters := utils.SortByQualityScore(adapters)
+		// Pipeline already sorted and pruned - use episode records as-is
+		sortedRecords := episodeRecords
 
-		// Convert back to CachedStreamRecord slice
-		sortedRecords := make([]appmodel.CachedStreamRecord, 0, len(sortedAdapters))
-		for _, adapter := range sortedAdapters {
-			if sa, ok := adapter.(*cachedStreamRecordSortAdapter); ok {
-				sortedRecords = append(sortedRecords, sa.r)
-			}
-		}
-
-		// Fetch InfoHash in parallel until we have pruneTopN records WITH InfoHash
+		// Fetch InfoHash for all records (pipeline already pruned to topN)
 		// Use parallel fetching for pre-cache (background process, can afford more load)
-		recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, pruneTopN)
+		recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(sortedRecords))
 
 		// Collect records that need InfoHash fetching
-		recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, pruneTopN)
-		for i := 0; i < len(sortedRecords) && len(recordsWithInfoHash)+len(recordsToFetch) < pruneTopN; i++ {
+		recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, len(sortedRecords))
+		for i := 0; i < len(sortedRecords); i++ {
 			if sortedRecords[i].Torrent.InfoHash != "" {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecords[i])
 			} else {
@@ -1966,8 +1920,8 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		}
 	}
 
-	log.Infof("Trakt Service: InfoHash fetching completed - %d episodes have records with InfoHash (target was %d per episode)",
-		len(episodeRecordsWithHash), pruneTopN)
+	log.Infof("Trakt Service: InfoHash fetching completed - %d episodes have records with InfoHash (pipeline already pruned to topN)",
+		len(episodeRecordsWithHash))
 
 	// Store each episode using PersistResultsByEpisode (with InfoHash optimization)
 	// Convert all episodes to StreamRecord format

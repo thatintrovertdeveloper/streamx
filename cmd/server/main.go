@@ -771,12 +771,41 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 
 	// Apply Search configuration
 	if search, ok := yamlCfg["search"].(map[string]interface{}); ok {
+		// Include cache section in search config if available (for pruneTopN, minScore, etc.)
+		// This allows SetDefaultSearchSettings to read cache settings
+		if cache, ok := yamlCfg["cache"].(map[string]interface{}); ok {
+			search["cache"] = cache
+		} else {
+			// If no cache section exists, create one from search section for backward compatibility
+			// (pruneTopN might be in search section)
+			search["cache"] = map[string]interface{}{}
+		}
 		add.SetDefaultSearchSettings(search)
 		// If pruneTopN provided in YAML, set cache service default
-		if v, ok := search["pruneTopN"].(string); ok && v != "" {
-			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
-				add.GetCacheService().SetDefaultPruneTopN(n)
-				log.Infof("Applied pruneTopN=%d from YAML to CacheService", n)
+		// Check cache section first, then search section for backward compatibility
+		pruneTopNFound := false
+		if cache, ok := yamlCfg["cache"].(map[string]interface{}); ok {
+			if v, ok := cache["pruneTopN"].(int); ok && v > 0 {
+				if add.GetCacheService() != nil {
+					add.GetCacheService().SetDefaultPruneTopN(v)
+					log.Infof("Applied pruneTopN=%d from YAML cache section to CacheService", v)
+					pruneTopNFound = true
+				}
+			} else if v, ok := cache["pruneTopN"].(string); ok && v != "" {
+				if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
+					add.GetCacheService().SetDefaultPruneTopN(n)
+					log.Infof("Applied pruneTopN=%d from YAML cache section to CacheService", n)
+					pruneTopNFound = true
+				}
+			}
+		}
+		// Backward compatibility: also check search section
+		if !pruneTopNFound {
+			if v, ok := search["pruneTopN"].(string); ok && v != "" {
+				if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
+					add.GetCacheService().SetDefaultPruneTopN(n)
+					log.Infof("Applied pruneTopN=%d from YAML search section to CacheService (backward compatibility)", n)
+				}
 			}
 		}
 		// If minScore provided in YAML, export to env as fallback for filtering
@@ -1516,6 +1545,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// Missing cache UI handler routes
 	app.Post("/api/cache/convert-ambiguous", cacheUIHandler.HandleConvertAmbiguousEntries)
+	app.Post("/api/cache/request", cacheUIHandler.HandleRequestCacheContent)
 	app.Get("/api/cache/duplicate-prevention-stats", cacheUIHandler.HandleGetDuplicatePreventionStats)
 
 	// Episode Discovery API routes

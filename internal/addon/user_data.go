@@ -76,6 +76,11 @@ func (ud *UserData) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements custom JSON unmarshaling
 func (ud *UserData) UnmarshalJSON(data []byte) error {
-	ud.userConfig = &config.UserConfig{}
-	return json.Unmarshal(data, ud.userConfig)
+	if ud.userConfig == nil {
+		ud.userConfig = config.DefaultUserConfig()
+	}
+
+	// Use an alias to avoid infinite recursion on UnmarshalJSON
+	type alias config.UserConfig
+	return json.Unmarshal(data, (*alias)(ud.userConfig))
 }

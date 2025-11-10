@@ -176,6 +176,11 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		}
 		if pruneTopN, ok := cache["pruneTopN"].(int); ok {
 			config.PruneTopN = pruneTopN
+		} else if pruneTopNStr, ok := cache["pruneTopN"].(string); ok {
+			// Also support string format in YAML
+			if val, err := strconv.Atoi(pruneTopNStr); err == nil && val > 0 {
+				config.PruneTopN = val
+			}
 		}
 		if minScore, ok := cache["minScore"].(float64); ok {
 			// Allow 0 or negative values to disable score filtering
@@ -188,6 +193,20 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		}
 		if cacheMinSeeders, ok := cache["cacheMinSeeders"].(int); ok {
 			config.CacheMinSeeders = cacheMinSeeders
+		}
+	}
+	
+	// Backward compatibility: also check search section for pruneTopN (if not found in cache)
+	if config.PruneTopN == 0 {
+		if search, ok := yamlConfig["search"].(map[string]interface{}); ok {
+			if pruneTopN, ok := search["pruneTopN"].(int); ok {
+				config.PruneTopN = pruneTopN
+			} else if pruneTopNStr, ok := search["pruneTopN"].(string); ok {
+				// Support string format in YAML
+				if val, err := strconv.Atoi(pruneTopNStr); err == nil && val > 0 {
+					config.PruneTopN = val
+				}
+			}
 		}
 	}
 

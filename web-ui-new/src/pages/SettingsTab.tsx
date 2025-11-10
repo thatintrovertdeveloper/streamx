@@ -163,7 +163,7 @@ export default function SettingsTab() {
     }
     
     // Search configuration
-    if (flat.minRes || flat.maxRes || flat.minSize || flat.maxSize || flat.minSeeders || flat.excludedQualities || flat.searchTimeout) {
+    if (flat.minRes || flat.maxRes || flat.minSize || flat.maxSize || flat.minSeeders || flat.excludedQualities || flat.searchTimeout || flat.pruneTopN || flat.minScore || flat.forcedDiscoverySeasons) {
       nested.search = {
         minResolution: flat.minRes || '',
         maxResolution: flat.maxRes || '',
@@ -452,13 +452,13 @@ export default function SettingsTab() {
                 <Input value={form.searchTimeout||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('searchTimeout', e.target.value)} placeholder="60"/>
               </SettingsRow>
               <SettingsRow label="Prune Top N">
-                <Input value={form.pruneTopN||'5'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pruneTopN', e.target.value)} placeholder="5"/>
+                <Input value={form.pruneTopN||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pruneTopN', e.target.value)} placeholder="5"/>
               </SettingsRow>
               <SettingsRow label="Min Score">
-                <Input value={form.minScore||'30'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minScore', e.target.value)} placeholder="30"/>
+                <Input value={form.minScore||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('minScore', e.target.value)} placeholder="30"/>
               </SettingsRow>
               <SettingsRow label="Forced discovery seasons">
-                <Input value={form.forcedDiscoverySeasons||'3'} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('forcedDiscoverySeasons', e.target.value)} placeholder="3"/>
+                <Input value={form.forcedDiscoverySeasons||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('forcedDiscoverySeasons', e.target.value)} placeholder="3"/>
               </SettingsRow>
             </SettingsSection>
 

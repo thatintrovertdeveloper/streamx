@@ -1,10 +1,6 @@
 .dbtab-container {
   width: 100%;
 }
-.dbtab-container.scroll-internal {
-  overflow: auto;
-}
-
 .dbtab-search-form {
   margin-bottom: 20px;
   display: flex;
@@ -45,10 +41,6 @@
 .dbtab-toolbar-left { display: flex; gap: 15px; align-items: center; }
 .dbtab-actions { display: flex; gap: 10px; align-items: center; }
 .dbtab-working { color: #fbbf24; font-size: 14px; }
-.dbtab-toolbar-right { display: flex; align-items: center; gap: 8px; }
-.dbtab-label { color: #d1d5db; font-size: 14px; }
-.dbtab-checkbox { transform: scale(1.2); }
-.dbtab-divider { width: 1px; height: 20px; background-color: #374151; }
 
 .dbtab-btn {
   padding: 6px 12px;

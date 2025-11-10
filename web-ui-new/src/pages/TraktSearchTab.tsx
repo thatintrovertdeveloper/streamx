@@ -39,17 +39,30 @@ export default function TraktSearchTab() {
   const [genres, setGenres] = useState('')
   const [languages, setLanguages] = useState('')
   const [ratings, setRatings] = useState('')
+
+  const hasActiveFilters = useMemo(
+    () => !!(years.trim() || genres.trim() || languages.trim() || ratings.trim()),
+    [years, genres, languages, ratings]
+  )
   
   // Auto-search when filters change (for filtered discovery)
   useEffect(() => {
     if (mode === 'search' && !submittedQuery) {
-      const hasFilters = years.trim() || genres.trim() || languages.trim() || ratings.trim()
-      if (hasFilters) {
+      if (hasActiveFilters) {
         setSubmittedQuery('') // Trigger search with empty query but filters
         setPage(1)
       }
     }
-  }, [mode, years, genres, languages, ratings, submittedQuery])
+  }, [mode, hasActiveFilters, submittedQuery])
+  useEffect(() => {
+    if (mode !== 'search') return
+    if (query.trim()) return
+    if (hasActiveFilters) return
+    if (!submittedQuery) return
+    setSubmittedQuery('')
+    setPage(1)
+  }, [mode, query, hasActiveFilters, submittedQuery])
+
 
   // Reset page when search parameters change
   useEffect(() => {
@@ -272,12 +285,16 @@ export default function TraktSearchTab() {
     }
 
     const trimmed = query.trim()
-    
-    // For search mode, allow empty query if filters are provided (filtered discovery)
+
+    // For search mode, allow empty query to reset back to popular discovery
     if (mode === 'search') {
-      const hasFilters = years.trim() || genres.trim() || languages.trim() || ratings.trim()
-      if (!trimmed && !hasFilters) {
-        showNotification('error', 'Enter a search term or apply filters')
+      if (!trimmed && !hasActiveFilters) {
+        if (submittedQuery) {
+          setSubmittedQuery('')
+        } else {
+          searchQuery.refetch()
+        }
+        setPage(1)
         return
       }
     } else if (!trimmed) {
@@ -355,21 +372,44 @@ export default function TraktSearchTab() {
     navigate('/database', { state: navigationState })
   }
 
-  const selectAllVisible = () => {
-    const allKeys = results
-      .filter(item => item.imdb_id)
-      .map(item => `${item.type}:${item.imdb_id || item.title}`)
-    setSelectedItems(new Set(allKeys))
-  }
-
-  const clearSelection = () => {
-    setSelectedItems(new Set())
-  }
-
   // Use items directly from API response (server-side pagination)
   const results = (searchQuery.data as TraktSearchResponse | undefined)?.items || []
   const movies = results.filter(item => item.type === 'movie')
   const series = results.filter(item => item.type === 'series')
+
+  const selectableKeys = useMemo(
+    () =>
+      results
+        .filter(item => item.imdb_id)
+        .map(item => `${item.type}:${item.imdb_id || item.title}`),
+    [results]
+  )
+
+  const isAllVisibleSelected = selectableKeys.length > 0 && selectableKeys.every(key => selectedItems.has(key))
+
+  const toggleSelectAllVisible = () => {
+    if (isAllVisibleSelected) {
+      setSelectedItems(new Set())
+      return
+    }
+    setSelectedItems(new Set(selectableKeys))
+  }
+
+  const resetSearch = () => {
+    setMode('search')
+    setQuery('')
+    setSubmittedQuery('')
+    setYears('')
+    setGenres('')
+    setLanguages('')
+    setRatings('')
+    setSelectedItems(new Set())
+    setPage(1)
+    searchQuery.refetch()
+    if (searchInputRef.current) {
+      searchInputRef.current.focus()
+    }
+  }
 
   const getCacheButtonText = (item: TraktResult) => {
     return item.has_cache ? 'Already Cached' : 'Pre-cache'
@@ -547,17 +587,16 @@ export default function TraktSearchTab() {
           <div className="bulk-actions">
             <button
               className="btn btn-sm btn-secondary"
-              onClick={selectAllVisible}
+              onClick={toggleSelectAllVisible}
               disabled={results.length === 0}
             >
-              Select All
+              {isAllVisibleSelected ? 'Deselect All' : 'Select All'}
             </button>
             <button
               className="btn btn-sm btn-secondary"
-              onClick={clearSelection}
-              disabled={selectedItems.size === 0}
+              onClick={resetSearch}
             >
-              Clear Selection
+              Reset Search
             </button>
             <button
               className="btn btn-sm btn-success"

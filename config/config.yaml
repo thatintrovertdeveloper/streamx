@@ -4,18 +4,21 @@ downloads:
     enabled: false
     mode: whitelist
     tags: private
-logLevel: debug
+logLevel: info
 prowlarr:
     apiKey: 65da93ff12bc41ae9572f9a77c5f0492
     tags: ""
     url: http://servarr.router.al:9696
 search:
     excludedQualities: cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr
+    forcedDiscoverySeasons: "10"
     maxResolution: "2160"
     maxSize: "20"
     minResolution: "720"
+    minScore: "30"
     minSeeders: "5"
     minSize: "0.5"
+    pruneTopN: "10"
     searchTimeout: "60"
 ssl:
     enabled: true

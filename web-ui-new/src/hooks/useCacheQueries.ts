@@ -22,16 +22,15 @@ export interface UseCacheContentOptions {
   limit: number
   submittedQuery: string
   contentType?: string
-  useClientSidePagination?: boolean
 }
 
 export function useCacheContent(options: UseCacheContentOptions) {
-  const { page, limit, submittedQuery, contentType, useClientSidePagination } = options
+  const { page, limit, submittedQuery, contentType } = options
 
   return useQuery({
     queryKey: ['cache-content', page, limit, submittedQuery, contentType],
     queryFn: async () => {
-      const params: any = { page, limit: useClientSidePagination ? limit + 1 : limit }
+      const params: any = { page, limit }
       if (submittedQuery.trim()) params.search = submittedQuery.trim()
       if (contentType) params.type = contentType
       
@@ -51,12 +50,7 @@ export function useCacheContent(options: UseCacheContentOptions) {
       let hasMore = false
       let pageContent = content
       
-      if (useClientSidePagination) {
-        hasMore = total == null ? (content.length > params.limit) : false
-        pageContent = (content.length > params.limit) ? content.slice(0, params.limit) : content
-      } else {
-        hasMore = total_pages != null ? (page < total_pages) : false
-      }
+      hasMore = total_pages != null ? (page < total_pages) : false
       
       return { content: pageContent, total, total_pages, server_limit, hasMore } as any
     },
