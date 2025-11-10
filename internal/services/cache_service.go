@@ -362,10 +362,35 @@ func (cs *CacheService) GetCacheStatsWithHits(metadataService *MetadataService, 
 
 // Cache Key Generation Methods
 
+func normalizeContentIDForCache(contentID string) string {
+	if contentID == "" {
+		return ""
+	}
+
+	normalized := strings.TrimSpace(contentID)
+	if normalized == "" {
+		return ""
+	}
+
+	normalized = strings.ReplaceAll(normalized, ":", "_")
+
+	rawParts := strings.Split(normalized, "_")
+	parts := make([]string, 0, len(rawParts))
+	for _, part := range rawParts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+
+	return strings.Join(parts, "_")
+}
+
 // GetCacheKey generates a cache key for unfiltered results
 func (cs *CacheService) GetCacheKey(contentType, contentID string, userData UserDataInterface) string {
 	// Use underscore format for consistency with database storage
-	key := fmt.Sprintf("%s_%s", contentType, contentID)
+	safeContentID := normalizeContentIDForCache(contentID)
+	key := fmt.Sprintf("%s_%s", contentType, safeContentID)
 	log.Debugf("Cache: Generated cache key: %s", key)
 	return key
 }
@@ -373,13 +398,15 @@ func (cs *CacheService) GetCacheKey(contentType, contentID string, userData User
 // GetGlobalCacheKey generates a global cache key that all users can share
 func (cs *CacheService) GetGlobalCacheKey(contentType, contentID string) string {
 	// Use underscore format for consistency with database storage
-	return fmt.Sprintf("%s_%s", contentType, contentID)
+	safeContentID := normalizeContentIDForCache(contentID)
+	return fmt.Sprintf("%s_%s", contentType, safeContentID)
 }
 
 // GetUserSpecificCacheKey generates a user-specific cache key including all filtering preferences
 func (cs *CacheService) GetUserSpecificCacheKey(contentType, contentID string, userData UserDataInterface) string {
 	// Use underscore format for consistency with database storage
-	return fmt.Sprintf("%s_%s", contentType, contentID)
+	safeContentID := normalizeContentIDForCache(contentID)
+	return fmt.Sprintf("%s_%s", contentType, safeContentID)
 }
 
 // Torrent Results Caching Methods
