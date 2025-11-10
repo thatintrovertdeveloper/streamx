@@ -1553,15 +1553,170 @@ button:disabled {
   font-style: italic;
 }
 
-.settings-actions {
+.settings-actions-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 24px;
+}
+
+.settings-actions-group {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.settings-actions-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+}
+
+.settings-actions-buttons .btn {
+  min-width: 180px;
+}
+
+.secret-input {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-top: 32px;
-  padding: 20px;
-  background: #111827;
+  gap: 10px;
+}
+
+.secret-input .settings-input {
+  flex: 1;
+}
+
+.toggle-visibility {
+  padding: 8px 14px;
+  background: #1f2937;
+  border: 1px solid #374151;
+  border-radius: 6px;
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.toggle-visibility:hover {
+  background: #374151;
+  border-color: #4b5563;
+}
+
+.settings-action-messages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.settings-actions-group.addon-group {
+  width: auto;
+}
+
+.install-actions {
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.finalize-card {
+  width: 100%;
+  height: 100%;
+  background: #0f172a;
   border: 1px solid #1f2937;
-  border-radius: 8px;
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 240px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.35);
+}
+
+.finalize-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: center;
+}
+
+.finalize-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #e2e8f0;
+  text-align: center;
+}
+
+.finalize-subtitle {
+  font-size: 13px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.finalize-addon-card {
+  align-items: stretch;
+}
+
+.addon-install-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: center;
+}
+
+.addon-install-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #e2e8f0;
+  text-align: center;
+}
+
+.addon-install-note {
+  font-size: 13px;
+  color: #94a3b8;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.finalize-card .restart-warning,
+.finalize-card .success-message,
+.finalize-card .error-message {
+  text-align: center;
+}
+
+.finalize-card .validation-errors {
+  width: 100%;
+  text-align: center;
+}
+
+.finalize-card .validation-errors ul {
+  display: inline-block;
+  text-align: left;
+  margin: 8px auto 0;
+}
+
+.install-actions .btn-success {
+  width: auto;
+  min-width: 180px;
+  padding: 12px 20px;
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
 .restart-warning {
@@ -1603,10 +1758,6 @@ button:disabled {
   border: 1px solid #fbbf24;
   border-radius: 6px;
   margin-bottom: 16px;
-}
-
-.addon-actions {
-  padding: 12px;
 }
 
 /* Loading and Error States */
@@ -1803,9 +1954,24 @@ button:disabled {
     gap: 8px;
   }
   
-  .settings-actions {
+  .settings-actions-layout {
     flex-direction: column;
-    align-items: stretch;
+  }
+
+  .settings-actions-group {
+    width: 100%;
+  }
+
+  .settings-actions-buttons {
+    width: 100%;
+  }
+
+  .settings-actions-buttons .btn {
+    flex: 1;
+  }
+
+  .install-actions .btn-success {
+    width: 100%;
   }
 }
 

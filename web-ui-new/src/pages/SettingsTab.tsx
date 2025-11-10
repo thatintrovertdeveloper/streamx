@@ -24,6 +24,8 @@ export default function SettingsTab() {
   const [pruneWorking, setPruneWorking] = React.useState(false)
   const [precacheDialogOpen, setPrecacheDialogOpen] = React.useState(false)
   const [precacheWorking, setPrecacheWorking] = React.useState(false)
+  const [showTraktApiKey, setShowTraktApiKey] = React.useState(false)
+  const [showTmdbApiKey, setShowTmdbApiKey] = React.useState(false)
 
   React.useEffect(() => {
     qc.invalidateQueries({ queryKey: ['config-yaml'] })
@@ -99,7 +101,7 @@ export default function SettingsTab() {
     }
     
     // Log level
-    flat.logLevel = d.logLevel ?? ''
+    flat.logLevel = d.logLevel ?? 'info'
     
     return flat
   }
@@ -519,106 +521,151 @@ export default function SettingsTab() {
 
             <SettingsSection title="Trakt">
               <SettingsRow label="API Key">
-                <Input value={form.traktApiKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('traktApiKey', e.target.value)} />
+                <div className="secret-input">
+                  <Input
+                    type={showTraktApiKey ? 'text' : 'password'}
+                    value={form.traktApiKey || ''}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('traktApiKey', e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="toggle-visibility"
+                    onClick={() => setShowTraktApiKey((prev) => !prev)}
+                  >
+                    {showTraktApiKey ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="TMDB">
               <SettingsRow label="API Key">
-                <Input value={form.tmdbApiKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('tmdbApiKey', e.target.value)} placeholder="Your TMDB API key for movie/show images" />
+                <div className="secret-input">
+                  <Input
+                    type={showTmdbApiKey ? 'text' : 'password'}
+                    value={form.tmdbApiKey || ''}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('tmdbApiKey', e.target.value)}
+                    placeholder="Your TMDB API key for movie/show images"
+                  />
+                  <button
+                    type="button"
+                    className="toggle-visibility"
+                    onClick={() => setShowTmdbApiKey((prev) => !prev)}
+                  >
+                    {showTmdbApiKey ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </SettingsRow>
             </SettingsSection>
 
             <SettingsSection title="Logging">
               <SettingsRow label="Log Level">
-                <select value={form.logLevel||''} onChange={(e: React.ChangeEvent<HTMLSelectElement>)=>set('logLevel', e.target.value)} className="select-input">
-                  <option value="">Default (info)</option>
+                <select value={form.logLevel || 'info'} onChange={(e: React.ChangeEvent<HTMLSelectElement>)=>set('logLevel', e.target.value)} className="select-input">
                   <option value="debug">Debug</option>
                   <option value="info">Info</option>
                   <option value="warn">Warning</option>
                   <option value="error">Error</option>
-                  <option value="fatal">Fatal</option>
                 </select>
               </SettingsRow>
             </SettingsSection>
-          </div>
 
-          <div className="settings-actions">
-            <button
-              onClick={handleSaveClick}
-              disabled={save.isPending}
-              className="btn btn-primary"
-            >
-              {save.isPending ? 'Saving...' : 'Save Configuration'}
-            </button>
-            <button
-              onClick={refreshConfig}
-              disabled={cfg.isFetching}
-              className="btn btn-secondary"
-            >
-              {cfg.isFetching ? 'Refreshing...' : 'Refresh'}
-            </button>
-            {restartRequired && (
-              <div className="restart-warning">
-                Warning: some changes require a container restart to fully take effect.
-              </div>
-            )}
-            {toast && <span className="success-message">{toast}</span>}
-            {save.isError && <span className="error-message">Save failed</span>}
-          </div>
+            <SettingsSection title="Database Maintenance">
+              <SettingsRow label="Full DB Prune">
+                <div>
+                  <button
+                    onClick={triggerPrune}
+                    disabled={pruneWorking}
+                    className="btn btn-danger"
+                  >
+                    {pruneWorking ? 'Pruning…' : 'Run Full Prune'}
+                  </button>
+                  <div className="field-help">
+                    Removes surplus torrents per entry according to prune rules (runs in background).
+                  </div>
+                </div>
+              </SettingsRow>
+              <SettingsRow label="Force Precache">
+                <div>
+                  <button
+                    onClick={triggerForcePrecache}
+                    disabled={precacheWorking}
+                    className="btn btn-warning"
+                  >
+                    {precacheWorking ? 'Pre-caching…' : 'Force Precache Now'}
+                  </button>
+                  <div className="field-help">
+                    Immediately queues the manual precache job to refresh popular content.
+                  </div>
+                </div>
+              </SettingsRow>
+            </SettingsSection>
 
-          {errors.length > 0 && (
-            <div className="validation-errors">
-              <strong>Validation errors:</strong>
-              <ul>
-                {errors.map((e, i) => <li key={i}>{e}</li>)}
-              </ul>
-            </div>
-          )}
-
-          <SettingsSection title="Database Maintenance">
-            <SettingsRow label="Full DB Prune">
-              <div>
-                <button
-                  onClick={triggerPrune}
-                  disabled={pruneWorking}
-                  className="btn btn-danger"
-                >
-                  {pruneWorking ? 'Pruning…' : 'Run Full Prune'}
-                </button>
-                <div className="field-help">
-                  Removes surplus torrents per entry according to prune rules (runs in background).
+            <SettingsSection title="Finalize & Install">
+              <div className="settings-actions-layout">
+                <div className="settings-actions-group">
+                  <div className="finalize-card finalize-config-card">
+                    <div className="finalize-card-header">
+                      <div className="finalize-title">Configuration Actions</div>
+                      <div className="finalize-subtitle">Save updates or refresh the current config.</div>
+                    </div>
+                    <div className="settings-actions-buttons">
+                      <button
+                        onClick={handleSaveClick}
+                        disabled={save.isPending}
+                        className="btn btn-primary"
+                      >
+                        {save.isPending ? 'Saving...' : 'Save Configuration'}
+                      </button>
+                      <button
+                        onClick={refreshConfig}
+                        disabled={cfg.isFetching}
+                        className="btn btn-secondary"
+                      >
+                        {cfg.isFetching ? 'Refreshing...' : 'Refresh'}
+                      </button>
+                    </div>
+                    {restartRequired && (
+                      <div className="restart-warning">
+                        Warning: some changes require a container restart to fully take effect.
+                      </div>
+                    )}
+                    {(toast || save.isError) && (
+                      <div className="settings-action-messages">
+                        {toast && <span className="success-message">{toast}</span>}
+                        {save.isError && <span className="error-message">Save failed</span>}
+                      </div>
+                    )}
+                    {errors.length > 0 && (
+                      <div className="validation-errors">
+                        <strong>Validation errors:</strong>
+                        <ul>
+                          {errors.map((e, i) => <li key={i}>{e}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="settings-actions-group addon-group">
+                  <div className="finalize-card finalize-addon-card">
+                    {!form.SSL_ENABLED && (
+                      <div className="ssl-warning">
+                        HTTPS required. Enable SSL and open {httpsOrigin} to install the addon.
+                      </div>
+                    )}
+                    <div className="addon-install-content">
+                      <div className="addon-install-title">Install StreamX in Stremio</div>
+                      <div className="addon-install-note">Launch Stremio with this addon ready to use.</div>
+                    </div>
+                    <div className="install-actions">
+                      <button onClick={() => { window.location.href = stremioLink }} className="btn btn-success">
+                        Install in Stremio
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </SettingsRow>
-            <SettingsRow label="Force Precache">
-              <div>
-                <button
-                  onClick={triggerForcePrecache}
-                  disabled={precacheWorking}
-                  className="btn btn-warning"
-                >
-                  {precacheWorking ? 'Pre-caching…' : 'Force Precache Now'}
-                </button>
-                <div className="field-help">
-                  Immediately queues the manual precache job to refresh popular content.
-                </div>
-              </div>
-            </SettingsRow>
-          </SettingsSection>
-
-          <SettingsSection title="Install Addon">
-            {!form.SSL_ENABLED && (
-              <div className="ssl-warning">
-                HTTPS required. Enable SSL and open {httpsOrigin} to install the addon.
-              </div>
-            )}
-            <div className="addon-actions">
-              <button onClick={() => { window.location.href = stremioLink }} className="btn btn-success">
-                Install in Stremio
-              </button>
-            </div>
-          </SettingsSection>
+            </SettingsSection>
+          </div>
             </div>
           )}
           
