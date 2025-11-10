@@ -28,7 +28,10 @@ import (
 
 const (
 	// Stream processing constants
-	maxStreamsResult = 5
+	// maxStreamsResult removed - now dynamic based on cache vs on-demand
+	// For cached entries: send all available (maxCachedStreams)
+	// For on-demand: use user's pruneTopN setting
+	maxCachedStreams = 1000 // High limit for cached entries (send all available)
 )
 
 var (
@@ -1919,8 +1922,11 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 
+	// Track if this is a cached request or on-demand
+	isCachedRequest := len(unfilteredRecords) > 0
+	
 	var records []*streamRecord
-	if len(unfilteredRecords) > 0 {
+	if isCachedRequest {
 		log.Infof("Pipeline: Found %d cached unfiltered results, using cached data", len(unfilteredRecords))
 		records = unfilteredRecords
 	} else {
@@ -2067,6 +2073,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				pruneTopN = n
 			}
+		} else if userConfig := userData.GetUserConfig(); userConfig != nil && userConfig.PruneTopN > 0 {
+			pruneTopN = userConfig.PruneTopN
 		}
 
 		// Build adapters slice
@@ -2148,15 +2156,29 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
 	}
 
-	// Get pruneTopN configuration
+	// Get pruneTopN configuration from user settings
 	pruneTopN := 5 // Default fallback
 	if v := userData.GetPruneTopN(); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			pruneTopN = n
 		}
+	} else if userConfig := userData.GetUserConfig(); userConfig != nil && userConfig.PruneTopN > 0 {
+		pruneTopN = userConfig.PruneTopN
 	}
 
-	log.Infof("Pipeline: Processing %d filtered and sorted records (target: %d with InfoHash for storage)", len(records), pruneTopN)
+	// Calculate max streams to send to Stremio:
+	// - For cached entries: send all available (up to maxCachedStreams)
+	// - For on-demand: use user's pruneTopN setting
+	var maxStreamsForStremio int
+	if isCachedRequest {
+		maxStreamsForStremio = maxCachedStreams // Send all cached torrents
+		log.Infof("Pipeline: Cached request - will send up to %d streams to Stremio (all available)", maxStreamsForStremio)
+	} else {
+		maxStreamsForStremio = pruneTopN // Limit to user's pruneTopN for on-demand
+		log.Infof("Pipeline: On-demand request - will send up to %d streams to Stremio (pruneTopN)", maxStreamsForStremio)
+	}
+
+	log.Infof("Pipeline: Processing %d filtered and sorted records (target: %d with InfoHash for storage, %d for Stremio response)", len(records), pruneTopN, maxStreamsForStremio)
 
 	// Helper function to fetch InfoHash for a record
 	fetchInfoHash := func(r *streamRecord, idx int) bool {
@@ -2192,13 +2214,20 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		return false
 	}
 
-	// OPTIMIZATION: Fetch InfoHash ONLY for records that will be stored (pruneTopN)
-	// Phase 1: Parallel fetch for top records needed for Stremio response (fast)
-	// Phase 2: Sequential fetch for remaining records up to pruneTopN (if needed)
-	recordsWithInfoHash := make([]*streamRecord, 0, pruneTopN)
-	maxStreamsForResponse := utils.Min(maxStreamsResult, pruneTopN)
+	// OPTIMIZATION: Fetch InfoHash for records needed for Stremio response
+	// For cached: all records already have InfoHash (just verify)
+	// For on-demand: fetch InfoHash for top pruneTopN records
+	var recordsToFetchForStremio int
+	if isCachedRequest {
+		recordsToFetchForStremio = utils.Min(maxStreamsForStremio, len(records)) // All cached records
+	} else {
+		recordsToFetchForStremio = utils.Min(maxStreamsForStremio, len(records)) // Top pruneTopN for on-demand
+	}
+	
+	recordsWithInfoHash := make([]*streamRecord, 0, recordsToFetchForStremio)
+	maxStreamsForResponse := recordsToFetchForStremio
 
-	log.Infof("Pipeline: Fetching InfoHash for %d records that will be stored (pruneTopN=%d, parallel fetch for top %d)", pruneTopN, pruneTopN, maxStreamsForResponse)
+	log.Infof("Pipeline: Fetching InfoHash for %d records for Stremio response (cached=%v, maxStreams=%d)", maxStreamsForResponse, isCachedRequest, maxStreamsForStremio)
 
 	// Phase 1: Parallel fetch for top records needed for immediate Stremio response
 	if maxStreamsForResponse > 0 {
@@ -2243,9 +2272,10 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 	}
 
-	// Phase 2: Sequential fetch for remaining records up to pruneTopN (if needed)
-	// This ensures we store exactly pruneTopN records, but without blocking the response
-	for i := 0; i < len(records) && len(recordsWithInfoHash) < pruneTopN; i++ {
+	// Phase 2: Sequential fetch for remaining records needed for Stremio response
+	// For cached: collect all records with InfoHash (they already have it)
+	// For on-demand: fetch InfoHash for remaining records up to maxStreamsForStremio
+	for i := 0; i < len(records) && len(recordsWithInfoHash) < maxStreamsForResponse; i++ {
 		// Skip if already has InfoHash
 		if records[i].Torrent.InfoHash != "" {
 			// Check if not already added
@@ -2269,13 +2299,18 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		// If fetch failed, continue to next record
 	}
 
-	log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
+	log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d for Stremio)", len(recordsWithInfoHash), maxStreamsForResponse)
 
-	// recordsWithInfoHash now contains up to pruneTopN records that have InfoHash (best ones first)
+	// recordsWithInfoHash now contains records with InfoHash for Stremio response
+	// For storage: limit to pruneTopN (for on-demand caching optimization)
 	recordsToStore := recordsWithInfoHash
+	if !isCachedRequest && len(recordsToStore) > pruneTopN {
+		recordsToStore = recordsToStore[:pruneTopN]
+		log.Infof("Pipeline: Limiting storage to top %d records (pruneTopN)", pruneTopN)
+	}
 
 	// Build results for Stremio response from recordsWithInfoHash (only records with InfoHash)
-	results := make([]StreamItem, 0, maxStreamsResult)
+	results := make([]StreamItem, 0, maxStreamsForStremio)
 	for i, r := range recordsWithInfoHash {
 		// Skip records with missing essential data
 		if r == nil || r.Torrent == nil || r.TitleInfo == nil {
@@ -2438,8 +2473,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			i+1, exactEpisode, requestedSeason, requestedEpisode, behaviorHints.Season, behaviorHints.Episode, r.TitleInfo.Title, r.Torrent.Seeders)
 		results = append(results, streamItem)
 
-		if len(results) == maxStreamsResult {
-			log.Infof("Pipeline: Reached maximum streams limit (%d), stopping", maxStreamsResult)
+		if len(results) >= maxStreamsForStremio {
+			log.Infof("Pipeline: Reached maximum streams limit (%d), stopping", maxStreamsForStremio)
 			break
 		}
 	}

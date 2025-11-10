@@ -1500,8 +1500,15 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	log.Infof("Trakt Service: Filtered %d → %d torrents for %s using user settings", len(allRecords), len(filteredRecords), title)
 
-	// Get pruneTopN configuration (default 5)
+	// Get pruneTopN configuration from user settings
 	pruneTopN := 5 // Default fallback
+	if ts.userData != nil {
+		if v := ts.userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				pruneTopN = n
+			}
+		}
+	}
 
 	// Sort filtered records by quality (best first) using filtering pipeline
 	// Convert to FilterRecord adapters for sorting
@@ -1834,7 +1841,16 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 			// If all filtered out, apply fallback for pre-cache
 			if len(filtered) == 0 && len(validRecords) > 0 {
-				log.Debugf("Trakt Service: %s - all records filtered out, using fallback (top %d)", episodeKey, 5)
+				// Get pruneTopN from user settings for fallback
+				topN := 5 // Default fallback
+				if ts.userData != nil {
+					if v := ts.userData.GetPruneTopN(); v != "" {
+						if n, err := strconv.Atoi(v); err == nil && n > 0 {
+							topN = n
+						}
+					}
+				}
+				log.Debugf("Trakt Service: %s - all records filtered out, using fallback (top %d)", episodeKey, topN)
 				// Get top N by seeders as fallback
 				sort.Slice(validRecords, func(i, j int) bool {
 					if validRecords[i].Torrent != nil && validRecords[j].Torrent != nil {
@@ -1842,7 +1858,6 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 					}
 					return false
 				})
-				topN := 5
 				if len(validRecords) < topN {
 					topN = len(validRecords)
 				}
@@ -1868,8 +1883,15 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 	log.Infof("Trakt Service: Series %s: %d episodes with torrents, %d episodes cached, filtered %d → %d torrents (skipped %d season packs)",
 		title, len(episodeGroups), episodesWithRecords, torrentsAfterGrouping, totalFiltered, skippedSeasonPacks)
 
-	// Get pruneTopN configuration (default 5)
+	// Get pruneTopN configuration from user settings
 	pruneTopN := 5 // Default fallback
+	if ts.userData != nil {
+		if v := ts.userData.GetPruneTopN(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				pruneTopN = n
+			}
+		}
+	}
 
 	// OPTIMIZATION: Fetch InfoHash ONLY for pruneTopN records per episode that will be stored
 	// For each episode, sort and fetch InfoHash sequentially until we have pruneTopN records WITH InfoHash

@@ -149,14 +149,29 @@ func (fp *FilteringPipeline) ProcessTorrents(
 		records = fp.applyQualityScoringAndSorting(records, options)
 	}
 
-	// Step 4: Apply top N limiting
+	// Step 4: Apply final gating (min score, min seeders) BEFORE top N limiting
+	// This ensures we filter by score first, then take top N from the filtered results
+	// Prevents empty results when top N torrents all fail score threshold
+	records = fp.applyFinalGating(records, options)
+
+	// Step 5: Apply top N limiting (after score filtering)
 	topN := fp.getTopN(options)
 	if topN > 0 && len(records) > topN {
 		records = records[:topN]
 	}
 
-	// Step 5: Apply final gating (min score, min seeders)
-	records = fp.applyFinalGating(records, options)
+	// Step 6: Fallback if score filtering removed all results
+	if len(records) == 0 && options.ApplyFallback && len(originalRecords) > 0 {
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: Score filtering removed all records, applying fallback to %d original records", len(originalRecords))
+		}
+		// Use fallback but still apply top N
+		records = fp.filteringService.FallbackTop(originalRecords, options.ContentType, options.ContentID, topN)
+		result.AppliedFallback = true
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: Fallback returned %d records after score filtering", len(records))
+		}
+	}
 
 	result.FilteredRecords = records
 	result.FinalCount = len(records)

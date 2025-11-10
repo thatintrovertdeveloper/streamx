@@ -73,15 +73,18 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 	sizeGB := float64(torrent.Size) / (1024 * 1024 * 1024)
 	sizeScore := calculateSizeScore(titleInfo.Resolution, sizeGB)
 
-	// Native torrenting: Seeders important for speed
+	// Native torrenting: Seeders critical for smooth streaming
 	seederScore := float64(torrent.Seeders)
-	if seederScore > 100 {
-		seederScore = 100 // Cap at 100
+	// Scale seeders: 0-50 seeders = 0-100 score, 50+ seeders = 100 score
+	if seederScore > 50 {
+		seederScore = 100 // Cap at 100 for 50+ seeders (excellent for streaming)
+	} else {
+		seederScore = seederScore * 2 // Scale 0-50 seeders to 0-100 score
 	}
 
-	// Weighted final score (increase seeder importance)
-	// resolution: 25%, source: 35%, size: 15%, seeders: 25%
-	finalScore := (resolutionScore * 0.25) + (sourceScore * 0.35) + (sizeScore * 0.15) + (seederScore * 0.25)
+	// Weighted final score optimized for streaming movies without issues
+	// Prioritize: 1080p resolution (30%), high seeders (35%), optimal size (15%), source quality (20%)
+	finalScore := (resolutionScore * 0.30) + (seederScore * 0.35) + (sizeScore * 0.15) + (sourceScore * 0.20)
 
 	// Playability check: penalize heavily if container/codec indicates non-playable
 	if !isLikelyPlayable(titleInfo, torrent) {
@@ -123,16 +126,18 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 	sizeGB := float64(torrent.Size) / (1024 * 1024 * 1024)
 	sizeScore := calculateSizeScore(titleInfo.Resolution, sizeGB)
 
-	// Native torrenting: Seeders important for speed
+	// Native torrenting: Seeders critical for smooth streaming
 	seederScore := float64(torrent.Seeders)
-	if seederScore > 100 {
-		seederScore = 100 // Cap at 100
+	// Scale seeders: 0-50 seeders = 0-100 score, 50+ seeders = 100 score
+	if seederScore > 50 {
+		seederScore = 100 // Cap at 100 for 50+ seeders (excellent for streaming)
+	} else {
+		seederScore = seederScore * 2 // Scale 0-50 seeders to 0-100 score
 	}
 
-	// Weighted final score for series (prioritize episode matching, then quality)
-	// episode relevance: 40%, resolution: 15%, source: 15%, size: 10%, seeders: 20%
-	// Increased seeder weight for episodes to favor availability for playback.
-	finalScore := (episodeScore * 0.4) + (resolutionScore * 0.15) + (sourceScore * 0.15) + (sizeScore * 0.1) + (seederScore * 0.2)
+	// Weighted final score for series (prioritize episode matching, then streaming quality)
+	// episode relevance: 40%, seeders: 25% (critical for streaming), resolution: 15%, source: 12%, size: 8%
+	finalScore := (episodeScore * 0.4) + (seederScore * 0.25) + (resolutionScore * 0.15) + (sourceScore * 0.12) + (sizeScore * 0.08)
 
 	// Playability penalty
 	if !isLikelyPlayable(titleInfo, torrent) {
@@ -144,6 +149,12 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 
 // calculateResolutionScore returns a score based on resolution with 1080p preference
 func calculateResolutionScore(resolution int) float64 {
+	// Handle unknown resolution (0) - return a neutral score instead of 0
+	// This prevents valid torrents from being heavily penalized
+	if resolution == 0 {
+		return 50.0 // Neutral score for unknown resolution
+	}
+	
 	score := float64(resolution) / 21.6 // 2160p = 100
 	if resolution == 1080 {
 		score = 120 // 1080p gets higher score than 4K
@@ -157,6 +168,20 @@ func calculateResolutionScore(resolution int) float64 {
 // calculateSizeScore returns a score based on file size and resolution
 // Optimal sizes get highest scores (100), with ranges for acceptable (80), tolerable (60), and poor (20)
 func calculateSizeScore(resolution int, sizeGB float64) float64 {
+	// Handle unknown resolution (0) by inferring from file size
+	if resolution == 0 {
+		// Infer resolution from size: larger files likely higher resolution
+		if sizeGB >= 15 {
+			resolution = 2160 // Likely 4K
+		} else if sizeGB >= 4 {
+			resolution = 1080 // Likely 1080p
+		} else if sizeGB >= 1 {
+			resolution = 720 // Likely 720p
+		} else {
+			resolution = 480 // Likely 480p or lower
+		}
+	}
+
 	// 4K
 	if resolution >= 2160 {
 		if sizeGB >= 15 && sizeGB <= 30 {
@@ -171,15 +196,18 @@ func calculateSizeScore(resolution int, sizeGB float64) float64 {
 		return 20 // Too small or too large
 	}
 	
-	// 1080p
+	// 1080p - Optimized for streaming: 1.5-4GB is ideal for smooth playback
 	if resolution >= 1080 {
-		if sizeGB >= 4 && sizeGB <= 15 {
-			return 100 // Optimal 1080p size
+		if sizeGB >= 1.5 && sizeGB <= 4 {
+			return 100 // Optimal 1080p size for streaming (best balance)
 		}
-		if sizeGB >= 2 && sizeGB <= 20 {
+		if sizeGB >= 1 && sizeGB <= 6 {
+			return 90 // Excellent 1080p size
+		}
+		if sizeGB >= 0.8 && sizeGB <= 8 {
 			return 80 // Acceptable 1080p size
 		}
-		if sizeGB >= 1 && sizeGB <= 25 {
+		if sizeGB >= 0.5 && sizeGB <= 12 {
 			return 60 // Tolerable 1080p size
 		}
 		return 20 // Too small or too large
