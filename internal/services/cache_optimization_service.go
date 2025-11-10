@@ -257,11 +257,9 @@ func (cos *CacheOptimizationService) CleanupTitleBasedCacheKeys() {
 		FROM torrent_cache 
 		WHERE scope = 'global'
 		  AND (
-			-- Movies: must be movie_tt1234567 format, anything else is title-based
-			(cache_key LIKE 'movie_%' AND cache_key NOT GLOB 'movie_tt[0-9]*')
+			(cache_key LIKE 'movie_%' AND cache_key !~ '^movie_tt[0-9]+$')
 			OR
-			-- Series: must be series_tt1234567 or series_tt1234567_N_N, anything else is title-based
-			(cache_key LIKE 'series_%' AND cache_key NOT GLOB 'series_tt[0-9]*' AND cache_key NOT GLOB 'series_tt[0-9]*_*')
+			(cache_key LIKE 'series_%' AND cache_key !~ '^series_tt[0-9]+(_[0-9]+){0,2}$')
 		  )
 	`
 
@@ -299,7 +297,7 @@ func (cos *CacheOptimizationService) CleanupTitleBasedCacheKeys() {
 	deletedCount := 0
 	for _, entry := range entries {
 		// Delete the entry - these are legacy and should be re-cached with proper IMDB ID-based keys
-		if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, entry.CacheKey); err != nil {
+		if _, err := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, entry.CacheKey); err != nil {
 			log.Errorf("Cache Optimization: Failed to delete title-based cache key %s: %v", entry.CacheKey, err)
 		} else {
 			log.Infof("Cache Optimization: Deleted title-based cache key: %s (content_type: %s, imdb_id: %s)",
@@ -549,8 +547,11 @@ func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
 	query := `
 		SELECT cache_key, imdb_id, title
 		FROM torrent_cache 
-		WHERE (imdb_id LIKE '%:%' OR (imdb_id LIKE '%_%' AND imdb_id NOT GLOB 'tt[0-9]*'))  -- Match colons or underscores (but allow 'tt' prefix with digits)
-		  AND scope = 'global'
+		WHERE scope = 'global'
+		  AND (
+			imdb_id LIKE '%:%'
+			OR (imdb_id LIKE '%\_%' ESCAPE '\' AND imdb_id !~ '^tt[0-9]+$')
+		  )
 	`
 
 	rows, err := cos.database.Query(query)
@@ -592,7 +593,7 @@ func (cos *CacheOptimizationService) FixCorruptedIMDBIDs() {
 		correctIMDBID := parts[0]
 
 		// Update the database
-		updateQuery := `UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`
+		updateQuery := `UPDATE torrent_cache SET imdb_id = $1 WHERE cache_key = $2 AND scope = 'global'`
 		_, err := cos.database.Exec(updateQuery, correctIMDBID, entry.CacheKey)
 		if err != nil {
 			log.Errorf("Cache Optimization: Failed to fix IMDB ID for %s: %v", entry.CacheKey, err)
@@ -653,7 +654,7 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 
 		// Strictly validate imdb_id column itself first: delete invalid instead of normalizing
 		if !utils.IsValidIMDBID(imdbID) {
-			if _, derr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`, cacheKey); derr != nil {
+			if _, derr := cos.database.Exec(`DELETE FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, cacheKey); derr != nil {
 				log.Errorf("Cache optimization: Failed to delete entry with invalid IMDB '%s' (%s): %v", imdbID, cacheKey, derr)
 				stats["failed_fixes"]++
 			} else {
@@ -680,7 +681,7 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 				base := strings.Split(extractedIMDBID, ":")[0]
 				if fixed, err := utils.NormalizeIMDBID(base); err == nil {
 					// Update imdb_id to normalized base
-					if _, err := cos.database.Exec(`UPDATE torrent_cache SET imdb_id = ? WHERE cache_key = ? AND scope = 'global'`, fixed, cacheKey); err != nil {
+					if _, err := cos.database.Exec(`UPDATE torrent_cache SET imdb_id = $1 WHERE cache_key = $2 AND scope = 'global'`, fixed, cacheKey); err != nil {
 						log.Errorf("Cache optimization: Failed to normalize (colon) IMDB for %s: %v", cacheKey, err)
 						stats["failed_fixes"]++
 						continue
@@ -688,7 +689,7 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 					// Also migrate cache_key colons to underscores to preserve season/episode
 					newKey := strings.ReplaceAll(cacheKey, ":", "_")
 					if newKey != cacheKey {
-						if _, err := cos.database.Exec(`UPDATE torrent_cache SET cache_key = ? WHERE cache_key = ? AND scope = 'global'`, newKey, cacheKey); err != nil {
+						if _, err := cos.database.Exec(`UPDATE torrent_cache SET cache_key = $1 WHERE cache_key = $2 AND scope = 'global'`, newKey, cacheKey); err != nil {
 							log.Warnf("Cache optimization: Failed to migrate legacy key %s -> %s: %v", cacheKey, newKey, err)
 						} else {
 							cacheKey = newKey
@@ -701,7 +702,7 @@ func (cos *CacheOptimizationService) FixMalformedIMDBIDs() map[string]int {
 			}
 
 			// Otherwise delete truly malformed entries
-			deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`
+			deleteQuery := `DELETE FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`
 			_, err := cos.database.Exec(deleteQuery, cacheKey)
 			if err != nil {
 				log.Errorf("Cache optimization: Failed to delete malformed cache entry %s: %v", cacheKey, err)
@@ -777,7 +778,7 @@ func (cos *CacheOptimizationService) CleanupAmbiguousSeriesEntries() {
 		checkQuery := `
 			SELECT COUNT(*) 
 			FROM torrent_cache 
-			WHERE imdb_id = ? 
+			WHERE imdb_id = $1
 			  AND dimension = 'episode'
 			  AND scope = 'global'
 		`

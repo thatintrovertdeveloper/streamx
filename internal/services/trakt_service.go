@@ -3218,19 +3218,6 @@ func (ts *TraktService) buildImprovedSearchQuery(title string, year int) string 
 	return query
 }
 
-// cachedStreamRecordSortAdapter adapts CachedStreamRecord for sorting
-type cachedStreamRecordSortAdapter struct {
-	r appmodel.CachedStreamRecord
-}
-
-func (a *cachedStreamRecordSortAdapter) GetTorrent() *prowlarr.Torrent {
-	return a.r.Torrent
-}
-
-func (a *cachedStreamRecordSortAdapter) GetTitleInfo() *titleparser.MetaInfo {
-	return a.r.TitleInfo
-}
-
 // validateRecordsWithSmartMatching validates torrents using IMDB match + less strict title matching
 // This prevents irrelevant torrents while being more permissive than strict similarity
 func (ts *TraktService) validateRecordsWithSmartMatching(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string) []appmodel.CachedStreamRecord {
