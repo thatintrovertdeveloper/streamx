@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -197,11 +198,11 @@ func (ts *TMDBService) preCacheTMDBMoviesWithForce(forceRefresh bool) {
 
 	// Pre-cache movies by genre (Action, Comedy, Drama, Horror, Sci-Fi)
 	genres := map[string]int{
-		"Action": 28,
+		"Action": 10759, // Action & Adventure
 		"Comedy": 35,
 		"Drama":  18,
-		"Horror": 27,
-		"Sci-Fi": 878,
+		"Horror": 9648,  // Mystery (closest available to horror for TV)
+		"Sci-Fi": 10765, // Sci-Fi & Fantasy
 	}
 
 	for genreName, genreID := range genres {
@@ -417,6 +418,23 @@ func (ts *TMDBService) preCacheTMDBShowsFromList(shows []tmdb.TMDBTVShow, source
 			}
 		}
 
+		// Fallback to TMDB external IDs if Cinemeta does not provide an IMDB ID
+		if imdbID == 0 && ts.tmdbClient != nil {
+			if externalIDs, err := ts.tmdbClient.GetTVExternalIDs(show.ID); err == nil && externalIDs != nil && externalIDs.IMDBID != "" {
+				normalized := strings.TrimPrefix(externalIDs.IMDBID, "tt")
+				if parsed, parseErr := strconv.ParseUint(normalized, 10, 32); parseErr == nil {
+					imdbID = uint(parsed)
+					log.Debugf("TMDB Service: Derived IMDB ID %s for TMDB series %d (%s) via TMDB external IDs",
+						externalIDs.IMDBID, show.ID, show.Name)
+				} else {
+					log.Debugf("TMDB Service: Failed to parse IMDB ID %s for TMDB series %d (%s): %v",
+						externalIDs.IMDBID, show.ID, show.Name, parseErr)
+				}
+			} else if err != nil {
+				log.Debugf("TMDB Service: Failed to fetch external IDs for TMDB series %d (%s): %v", show.ID, show.Name, err)
+			}
+		}
+
 		// Create MetaInfo for torrent search
 		metaInfo := &appmodel.MetaInfo{
 			Name:     show.Name,
@@ -436,7 +454,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		return
 	}
 
-	if ts.prowlarrClient == nil {
+		if ts.prowlarrClient == nil {
 		log.Warnf("TMDB Service: Cannot pre-cache TV show %s (%d) - Prowlarr client not available", metaInfo.Name, metaInfo.FromYear)
 		return
 	}

@@ -13,3 +13,4 @@ func setServiceUserData(service userDataSetter, ud UserDataInterface) {
 type userDataSetter interface {
 	setUserDataInternal(UserDataInterface)
 }
+

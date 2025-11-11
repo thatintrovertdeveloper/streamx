@@ -2359,11 +2359,6 @@ func (ts *TraktService) StopNightlyPreCaching() {
 		ts.backgroundStopFn = nil
 		ts.backgroundOnce = sync.Once{}
 	}
-
-	// Stop worker pool
-	if ts.workerPool != nil {
-		ts.workerPool.Stop()
-	}
 }
 
 // GetWorkerPoolStats returns worker pool statistics for monitoring
