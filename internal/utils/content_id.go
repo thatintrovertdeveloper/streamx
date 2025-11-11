@@ -48,9 +48,3 @@ func ParseContentID(contentID string) (baseID string, season int, episode int, o
 	ok = season > 0 && episode > 0
 	return baseID, season, episode, ok
 }
-
-
-
-
-
-

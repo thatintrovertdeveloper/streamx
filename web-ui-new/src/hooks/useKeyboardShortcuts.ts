@@ -52,10 +52,3 @@ export function useKeyboardShortcuts(shortcuts: KeyboardShortcuts) {
     }
   }, [shortcuts])
 }
-
-
-
-
-
-
-

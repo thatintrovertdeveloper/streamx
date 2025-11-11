@@ -12,13 +12,3 @@ export function extractYearFromTitle(title: string): number | undefined {
   if (m) return Number(m[1])
   return undefined
 }
-
-
-
-
-
-
-
-
-
-
