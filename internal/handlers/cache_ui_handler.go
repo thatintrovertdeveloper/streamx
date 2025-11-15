@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.com/dx616b/streamx/internal/cinemeta"
 	"gitlab.com/dx616b/streamx/internal/database"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
@@ -32,6 +33,7 @@ type CacheUIHandler struct {
 	cacheOptimizationService *services.CacheOptimizationService
 	traktService             *services.TraktService
 	tmdbService              *services.TMDBService
+	cinemetaClient           *cinemeta.CineMeta
 }
 
 // SSE clients for cache updates
@@ -127,7 +129,7 @@ func (h *CacheUIHandler) HandleEvents(c *fiber.Ctx) error {
 }
 
 // NewCacheUIHandler creates a new cache UI handler
-func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService, traktService *services.TraktService, tmdbService *services.TMDBService) *CacheUIHandler {
+func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService, traktService *services.TraktService, tmdbService *services.TMDBService, cinemetaClient *cinemeta.CineMeta) *CacheUIHandler {
 	cacheRequestService := services.NewCacheRequestService(db, prowlarr, cacheService, torrentService)
 	episodeDiscovery := services.NewEpisodeDiscoveryService(db, prowlarr, cacheService, nil)
 	return &CacheUIHandler{
@@ -138,6 +140,7 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 		cacheOptimizationService: cacheOptimizationService,
 		traktService:             traktService,
 		tmdbService:              tmdbService,
+		cinemetaClient:           cinemetaClient,
 	}
 }
 
@@ -822,6 +825,58 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 	// Normalize imdb id
 	normalizedID := h.normalizeIMDBID(req.IMDBID)
 
+	// Fetch year from metadata if not provided
+	if req.Year == 0 {
+		metaKey := "cinemeta_" + normalizedID
+		log.Debugf("Cache UI: Year is 0, attempting to fetch from metadata key: %s", metaKey)
+
+		// Try to get from database cache first
+		if metaBytes, err := h.database.GetMetadata(metaKey); err == nil && len(metaBytes) > 0 {
+			var meta appmodel.MetaInfo
+			if json.Unmarshal(metaBytes, &meta) == nil {
+				req.Year = meta.FromYear
+				log.Debugf("Cache UI: Successfully fetched year from cached metadata: %d", req.Year)
+			} else {
+				log.Warnf("Cache UI: Failed to unmarshal metadata for %s", metaKey)
+			}
+		} else {
+			// Metadata not in cache - fetch from CineMeta
+			log.Debugf("Cache UI: Metadata not in cache (err: %v), fetching from CineMeta for %s", err, normalizedID)
+			if h.cinemetaClient != nil {
+				if meta, err := h.cinemetaClient.GetMovieById(normalizedID); err == nil && meta != nil {
+					req.Year = meta.FromYear
+					log.Infof("Cache UI: Fetched year %d from CineMeta for %s", req.Year, normalizedID)
+
+					// Cache it for future use
+					if metaBytes, err := json.Marshal(meta); err == nil {
+						h.database.SetMetadata(metaKey, "cinemeta", metaBytes)
+						log.Debugf("Cache UI: Cached metadata for %s", metaKey)
+					}
+				} else {
+					log.Warnf("Cache UI: Failed to fetch metadata from CineMeta for %s (err: %v)", normalizedID, err)
+				}
+			} else {
+				log.Warn("Cache UI: CineMeta client not available, cannot fetch metadata")
+			}
+		}
+
+		// Final fallback: try to extract year from title
+		if req.Year == 0 && req.Title != "" {
+			re := regexp.MustCompile(`\b(19|20)\d{2}\b`)
+			if matches := re.FindStringSubmatch(req.Title); len(matches) > 0 {
+				if year, err := strconv.Atoi(matches[0]); err == nil {
+					req.Year = year
+					log.Infof("Cache UI: Extracted year %d from title '%s'", req.Year, req.Title)
+				}
+			}
+		}
+
+		// If still no year for movies, warn the user
+		if req.Year == 0 && req.ContentType == "movie" {
+			log.Warnf("Cache UI: Unable to determine year for movie '%s' (%s). Year validation will be skipped, which may result in incorrect torrents being cached. Consider providing the year explicitly.", req.Title, normalizedID)
+		}
+	}
+
 	// For series: ignore incoming title and derive canonical from DB/metadata
 	if req.ContentType == "series" {
 		// Try to decode incoming title if URL-encoded (best-effort for logs only)
@@ -851,7 +906,7 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 		req.Title = strings.TrimSpace(re.ReplaceAllString(req.Title, ""))
 	}
 
-	log.Debugf("Cache UI: Requesting cache for %s %s (%s)", req.ContentType, req.Title, req.IMDBID)
+	log.Debugf("Cache UI: Requesting cache for %s %s (%s) year %d", req.ContentType, req.Title, req.IMDBID, req.Year)
 
 	// Process cache request
 	result, err := h.cacheRequestService.ProcessCacheRequest(services.CacheRequest{
@@ -912,6 +967,58 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 	// Normalize imdb id
 	normalizedID := h.normalizeIMDBID(req.IMDBID)
 
+	// Fetch year from metadata if not provided
+	if req.Year == 0 {
+		metaKey := "cinemeta_" + normalizedID
+		log.Debugf("Cache UI: Year is 0, attempting to fetch from metadata key: %s", metaKey)
+
+		// Try to get from database cache first
+		if metaBytes, err := h.database.GetMetadata(metaKey); err == nil && len(metaBytes) > 0 {
+			var meta appmodel.MetaInfo
+			if json.Unmarshal(metaBytes, &meta) == nil {
+				req.Year = meta.FromYear
+				log.Debugf("Cache UI: Successfully fetched year from cached metadata: %d", req.Year)
+			} else {
+				log.Warnf("Cache UI: Failed to unmarshal metadata for %s", metaKey)
+			}
+		} else {
+			// Metadata not in cache - fetch from CineMeta
+			log.Debugf("Cache UI: Metadata not in cache (err: %v), fetching from CineMeta for %s", err, normalizedID)
+			if h.cinemetaClient != nil {
+				if meta, err := h.cinemetaClient.GetMovieById(normalizedID); err == nil && meta != nil {
+					req.Year = meta.FromYear
+					log.Infof("Cache UI: Fetched year %d from CineMeta for %s", req.Year, normalizedID)
+
+					// Cache it for future use
+					if metaBytes, err := json.Marshal(meta); err == nil {
+						h.database.SetMetadata(metaKey, "cinemeta", metaBytes)
+						log.Debugf("Cache UI: Cached metadata for %s", metaKey)
+					}
+				} else {
+					log.Warnf("Cache UI: Failed to fetch metadata from CineMeta for %s (err: %v)", normalizedID, err)
+				}
+			} else {
+				log.Warn("Cache UI: CineMeta client not available, cannot fetch metadata")
+			}
+		}
+
+		// Final fallback: try to extract year from title
+		if req.Year == 0 && req.Title != "" {
+			re := regexp.MustCompile(`\b(19|20)\d{2}\b`)
+			if matches := re.FindStringSubmatch(req.Title); len(matches) > 0 {
+				if year, err := strconv.Atoi(matches[0]); err == nil {
+					req.Year = year
+					log.Infof("Cache UI: Extracted year %d from title '%s'", req.Year, req.Title)
+				}
+			}
+		}
+
+		// If still no year for movies, warn the user
+		if req.Year == 0 && req.ContentType == "movie" {
+			log.Warnf("Cache UI: Unable to determine year for movie '%s' (%s). Year validation will be skipped, which may result in incorrect torrents being cached. Consider providing the year explicitly.", req.Title, normalizedID)
+		}
+	}
+
 	// For series: ignore incoming title and derive canonical from DB/metadata
 	if req.ContentType == "series" {
 		// Try to decode incoming title if URL-encoded (best-effort for logs only)
@@ -941,7 +1048,7 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 		req.Title = strings.TrimSpace(re.ReplaceAllString(req.Title, ""))
 	}
 
-	log.Debugf("Cache UI: Force refreshing cache for %s %s (%s)", req.ContentType, req.Title, req.IMDBID)
+	log.Debugf("Cache UI: Force refreshing cache for %s %s (%s) year %d", req.ContentType, req.Title, req.IMDBID, req.Year)
 
 	// Process cache request with force refresh (bypass existing cache check)
 	result, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
@@ -1024,14 +1131,29 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 	season := firstRecord.Season
 	episode := firstRecord.Episode
 
-	log.Infof("Cache UI: Refreshing %s %s (%s) - Season: %d, Episode: %d", contentType, title, imdbID, season, episode)
+	// Try to get year from metadata or from the MetaInfo in the record
+	year := 0
+	if firstRecord.MetaInfo != nil {
+		year = firstRecord.MetaInfo.FromYear
+	}
+	// Fallback to fetching from database if not in record
+	if year == 0 {
+		if metaBytes, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil && len(metaBytes) > 0 {
+			var meta appmodel.MetaInfo
+			if json.Unmarshal(metaBytes, &meta) == nil {
+				year = meta.FromYear
+			}
+		}
+	}
+
+	log.Infof("Cache UI: Refreshing %s %s (%s) year %d - Season: %d, Episode: %d", contentType, title, imdbID, year, season, episode)
 
 	// Process cache request with force refresh for this specific entry
 	result, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
 		IMDBID:      imdbID,
 		Title:       title,
 		ContentType: contentType,
-		Year:        0, // We don't have year info in cached records
+		Year:        year,
 	})
 
 	if err != nil {
@@ -1758,6 +1880,26 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 		})
 	}
 
+	// Validate IMDB ID before querying
+	if !utils.IsValidIMDBID(imdbID) {
+		log.Warnf("Cache UI: Invalid IMDB ID in movie details request: %s (groupKey: %s)", imdbID, groupKey)
+		return c.Status(400).JSON(fiber.Map{
+			"error": fmt.Sprintf("Invalid IMDB ID format: %s", imdbID),
+		})
+	}
+
+	// Normalize IMDB ID
+	normalizedIMDBID := h.normalizeIMDBID(imdbID)
+	if normalizedIMDBID == "" {
+		log.Warnf("Cache UI: Failed to normalize IMDB ID: %s (groupKey: %s)", imdbID, groupKey)
+		return c.Status(400).JSON(fiber.Map{
+			"error": fmt.Sprintf("Failed to normalize IMDB ID: %s", imdbID),
+		})
+	}
+
+	// Get optional expected title from query parameter
+	expectedTitle := strings.TrimSpace(c.Query("title", ""))
+
 	// Query all entries for this movie
 	query := `
         SELECT cache_key, imdb_id, title, content_type, torrents, created_at
@@ -1765,7 +1907,7 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
         WHERE imdb_id = $1 AND content_type = 'movie' AND scope = 'global'
         ORDER BY created_at DESC
     `
-	rows, err := h.database.Query(query, imdbID)
+	rows, err := h.database.Query(query, normalizedIMDBID)
 	if err != nil {
 		log.Errorf("Cache UI: Failed to query movie details: %v", err)
 		return c.Status(500).JSON(fiber.Map{
@@ -1787,6 +1929,7 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 	var entries []MovieEntry
 	var seriesTitle string
 	var totalTorrents int
+	var filteredOutCount int
 
 	for rows.Next() {
 		var cacheKey, rid, title, ctype string
@@ -1796,6 +1939,15 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 		if err := rows.Scan(&cacheKey, &rid, &title, &ctype, &torrentsData, &createdAtStr); err != nil {
 			log.Errorf("Cache UI: Failed to scan movie detail row: %v", err)
 			continue
+		}
+
+		// If expected title is provided, filter by title similarity
+		if expectedTitle != "" {
+			if !h.titlesMatch(title, expectedTitle) {
+				log.Debugf("Cache UI: Filtering out entry with mismatched title: '%s' (expected: '%s', IMDB: %s)", title, expectedTitle, normalizedIMDBID)
+				filteredOutCount++
+				continue
+			}
 		}
 
 		// Parse timestamp string if available
@@ -1810,7 +1962,17 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 		tcArr, err := h.unmarshalTorrentArray(torrentsData)
 		count := 0
 		if err == nil {
-			count = len(tcArr)
+			// If expected title is provided, filter torrents within this entry
+			if expectedTitle != "" {
+				filteredTorrents := h.filterTorrentsByTitle(tcArr, expectedTitle, normalizedIMDBID)
+				count = len(filteredTorrents)
+				// Update torrentsData with filtered torrents for accurate count
+				if count != len(tcArr) {
+					log.Debugf("Cache UI: Filtered %d/%d torrents for entry '%s'", count, len(tcArr), title)
+				}
+			} else {
+				count = len(tcArr)
+			}
 		}
 		totalTorrents += count
 		entries = append(entries, MovieEntry{
@@ -1821,6 +1983,10 @@ func (h *CacheUIHandler) HandleGetMovieDetails(c *fiber.Ctx) error {
 			TorrentCount: count,
 			CreatedAt:    createdAt,
 		})
+	}
+
+	if filteredOutCount > 0 {
+		log.Warnf("Cache UI: Filtered out %d entries with mismatched titles for IMDB %s (expected: '%s')", filteredOutCount, normalizedIMDBID, expectedTitle)
 	}
 
 	return c.JSON(fiber.Map{
@@ -2888,6 +3054,171 @@ func (h *CacheUIHandler) isEpisodeTitle(title string) bool {
 	}
 
 	return false
+}
+
+// titlesMatch checks if two titles match using token-based matching with year validation
+// Uses the same logic as cache_request_service.titleMatchesTokens for consistency
+func (h *CacheUIHandler) titlesMatch(torrentTitle, expectedTitle string) bool {
+	if torrentTitle == "" || expectedTitle == "" {
+		return false
+	}
+
+	// Extract years from both titles first
+	torrentYear := h.extractYearFromTitle(torrentTitle)
+	expectedYear := h.extractYearFromTitle(expectedTitle)
+
+	// If both have years, they must match exactly (strict year matching)
+	if torrentYear > 0 && expectedYear > 0 {
+		if torrentYear != expectedYear {
+			return false
+		}
+	}
+
+	torrentTokens := h.normalizeTokens(torrentTitle)
+	expectedTokens := h.normalizeTokens(expectedTitle)
+
+	if len(expectedTokens) == 0 {
+		return false
+	}
+
+	// Count matching tokens (excluding year tokens)
+	matchedTokens := 0
+	nonYearTokens := 0
+	torrentSet := make(map[string]bool)
+
+	for _, token := range torrentTokens {
+		if !h.isYearToken(token) {
+			torrentSet[token] = true
+		}
+	}
+
+	for _, token := range expectedTokens {
+		if h.isYearToken(token) {
+			continue
+		}
+		nonYearTokens++
+
+		if len(token) > 2 && torrentSet[token] {
+			matchedTokens++
+		}
+	}
+
+	// If only year tokens, check year match
+	if nonYearTokens == 0 {
+		return torrentYear > 0 && expectedYear > 0 && torrentYear == expectedYear
+	}
+
+	// Require at least 50% of non-year tokens to match, or at least 2 tokens
+	matchRatio := float64(matchedTokens) / float64(nonYearTokens)
+	return matchRatio >= 0.5 || matchedTokens >= 2
+}
+
+// extractYearFromTitle extracts 4-digit year from title
+func (h *CacheUIHandler) extractYearFromTitle(title string) int {
+	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	matches := yearPattern.FindStringSubmatch(title)
+	if len(matches) > 1 {
+		if year, err := strconv.Atoi(matches[1]); err == nil {
+			return year
+		}
+	}
+	return 0
+}
+
+// normalizeTokens splits title into normalized tokens for matching
+// Uses the same logic as cache_request_service.normalizeTokens for consistency
+func (h *CacheUIHandler) normalizeTokens(title string) []string {
+	normalized := strings.ToLower(title)
+	normalized = regexp.MustCompile(`[^\w\s]`).ReplaceAllString(normalized, " ")
+	normalized = regexp.MustCompile(`\s+`).ReplaceAllString(normalized, " ")
+
+	tokens := strings.Fields(normalized)
+	result := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if len(token) > 0 {
+			result = append(result, token)
+		}
+	}
+	return result
+}
+
+// isYearToken checks if a token is a 4-digit year
+func (h *CacheUIHandler) isYearToken(token string) bool {
+	if len(token) != 4 {
+		return false
+	}
+	if year, err := strconv.Atoi(token); err == nil {
+		return year >= 1900 && year <= 2099
+	}
+	return false
+}
+
+// filterTorrentsByTitle filters torrents based on title matching using the same logic as pre-caching
+func (h *CacheUIHandler) filterTorrentsByTitle(torrents []interface{}, expectedTitle, expectedIMDBID string) []interface{} {
+	if len(torrents) == 0 || expectedTitle == "" {
+		return torrents
+	}
+
+	filtered := make([]interface{}, 0, len(torrents))
+	expectedIMDBInt := h.parseIMDBIDToUint(expectedIMDBID)
+
+	for _, torrent := range torrents {
+		torrentMap, ok := torrent.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		// Priority 1: Check IMDB ID match (most reliable)
+		if expectedIMDBInt != 0 {
+			if torrentInfo, ok := torrentMap["Torrent"].(map[string]interface{}); ok {
+				if imdb, ok := torrentInfo["imdb"].(float64); ok && uint(imdb) == expectedIMDBInt {
+					filtered = append(filtered, torrent)
+					continue
+				}
+			}
+		}
+
+		// Priority 2: Check title match using token-based matching
+		torrentTitle := ""
+		if torrentInfo, ok := torrentMap["Torrent"].(map[string]interface{}); ok {
+			if title, ok := torrentInfo["title"].(string); ok {
+				torrentTitle = title
+			}
+		}
+		if torrentTitle == "" {
+			if titleInfo, ok := torrentMap["TitleInfo"].(map[string]interface{}); ok {
+				if title, ok := titleInfo["Title"].(string); ok {
+					torrentTitle = title
+				}
+			}
+		}
+		if torrentTitle == "" {
+			if metaInfo, ok := torrentMap["MetaInfo"].(map[string]interface{}); ok {
+				if name, ok := metaInfo["Name"].(string); ok {
+					torrentTitle = name
+				}
+			}
+		}
+
+		if torrentTitle != "" && h.titlesMatch(torrentTitle, expectedTitle) {
+			filtered = append(filtered, torrent)
+		}
+	}
+
+	return filtered
+}
+
+// parseIMDBIDToUint converts IMDB ID string to unsigned integer
+func (h *CacheUIHandler) parseIMDBIDToUint(imdbID string) uint {
+	if imdbID == "" {
+		return 0
+	}
+	imdbID = strings.TrimPrefix(imdbID, "tt")
+	if id, err := strconv.ParseUint(imdbID, 10, 32); err == nil {
+		return uint(id)
+	}
+	return 0
 }
 
 // parseSeasonEpisode extracts season and episode numbers from title

@@ -200,7 +200,12 @@ func main() {
 	applyYAMLConfiguration(yamlCfg, add, "startup")
 
 	// Initialize cache UI handler after configuration is applied
-	cacheUIHandler := handlers.NewCacheUIHandler(add.GetDatabase(), add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService(), add.GetTraktService(), add.GetTMDBService())
+	// Ensure database is available before creating handler
+	db := add.GetDatabase()
+	if db == nil {
+		log.Fatalf("Fatal: Database is nil when initializing CacheUIHandler - this should never happen")
+	}
+	cacheUIHandler := handlers.NewCacheUIHandler(db, add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService(), add.GetTraktService(), add.GetTMDBService(), add.GetCinemetaClient())
 
 	// After applying YAML, log final consolidated configuration status so only
 	// the final state (env + YAML) is reported to avoid contradictions.
@@ -252,7 +257,7 @@ func main() {
 	// Database health
 	if db := add.GetDatabase(); db != nil {
 		if err := db.HealthCheck(); err == nil {
-			log.Infof("Final: Database healthy (SQLite)")
+			log.Infof("Final: Database healthy (PostgreSQL)")
 		} else {
 			log.Warnf("Final: Database health check failed: %v", err)
 		}

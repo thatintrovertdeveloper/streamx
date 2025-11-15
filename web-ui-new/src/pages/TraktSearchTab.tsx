@@ -45,29 +45,18 @@ export default function TraktSearchTab() {
     [years, genres, languages, ratings]
   )
   
-  // Auto-search when filters change (for filtered discovery)
+  // Reset page when search parameters change (but not when page itself changes)
   useEffect(() => {
-    if (mode === 'search' && !submittedQuery) {
-      if (hasActiveFilters) {
-        setSubmittedQuery('') // Trigger search with empty query but filters
-        setPage(1)
-      }
+    setPage(1)
+  }, [submittedQuery, contentType, mode, years, genres, languages, ratings])
+  
+  // Auto-search when filters change (for filtered discovery) - only in search mode
+  useEffect(() => {
+    if (mode === 'search' && hasActiveFilters && !submittedQuery) {
+      // Filters are active but no query - trigger search with empty query
+      // This will be handled by the queryKey which includes filters
     }
   }, [mode, hasActiveFilters, submittedQuery])
-  useEffect(() => {
-    if (mode !== 'search') return
-    if (query.trim()) return
-    if (hasActiveFilters) return
-    if (!submittedQuery) return
-    setSubmittedQuery('')
-    setPage(1)
-  }, [mode, query, hasActiveFilters, submittedQuery])
-
-
-  // Reset page when search parameters change
-  useEffect(() => {
-    setPage(1)
-  }, [submittedQuery, contentType, years, genres, languages, ratings])
   
   const searchInputRef = useRef<HTMLInputElement>(null)
 
@@ -108,7 +97,7 @@ export default function TraktSearchTab() {
   const searchQuery = useQuery<TraktSearchResponse>({
     queryKey: mode === 'search'
       ? ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings]
-      : ['trakt-search-tab', mode, submittedQuery, contentType, page],
+      : ['trakt-search-tab', mode, contentType, page],
     enabled: true, // Always enabled to show popular content by default
     staleTime: 2 * 60 * 1000, // Cache Trakt results for 2 minutes in memory
     gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
@@ -131,19 +120,21 @@ export default function TraktSearchTab() {
         
         let res
         if (mode === 'trending') {
-          // Trending endpoint only accepts type and limit
+          // Trending endpoint accepts type, limit, and page
           // Convert singular to plural for backend compatibility
           const trendingParams = {
             type: contentType === 'movie' ? 'movies' : 'shows',
-            limit: searchParams.limit
+            limit: searchParams.limit,
+            page: searchParams.page
           }
           res = await api.get('/trakt/trending', trendingParams)
         } else if (mode === 'anticipated') {
-          // Anticipated endpoint only accepts type and limit
+          // Anticipated endpoint accepts type, limit, and page
           // Convert singular to plural for backend compatibility
           const anticipatedParams = {
             type: contentType === 'movie' ? 'movies' : 'shows',
-            limit: searchParams.limit
+            limit: searchParams.limit,
+            page: searchParams.page
           }
           res = await api.get('/trakt/anticipated', anticipatedParams)
         } else {

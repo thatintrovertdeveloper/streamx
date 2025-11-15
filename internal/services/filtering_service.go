@@ -27,6 +27,10 @@ type FilteringService struct{}
 // globalFilteringService is the singleton instance of FilteringService
 var globalFilteringService *FilteringService
 
+// tsQualityRegex is a compiled regex for detecting "ts" as a quality indicator
+// (standalone, not part of words like "bits"). Compiled once for performance.
+var tsQualityRegex = regexp.MustCompile(`\bts\b|\bts\s|\bts\d`)
+
 // GetFilteringService returns the singleton FilteringService instance
 // Since FilteringService is stateless, it's safe to share across all services
 func GetFilteringService() *FilteringService {
@@ -136,17 +140,24 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 		torrent := r.GetTorrent()
 		titleInfo := r.GetTitleInfo()
 
-		// Avoided qualities
+		// Avoided qualities - use user's configured excluded qualities (single source of truth)
 		titleLower := strings.ToLower(torrent.Title)
-		for _, q := range []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr"} {
-			if strings.Contains(titleLower, q) {
-				return true
-			}
-		}
 		if ud != nil && ud.GetExcludedQualities() != "" {
 			for _, q := range strings.Split(strings.ToLower(ud.GetExcludedQualities()), ",") {
 				q = strings.TrimSpace(q)
-				if q != "" && strings.Contains(titleLower, q) {
+				if q == "" {
+					continue
+				}
+				// Handle special case: "ts" as a quality indicator (standalone, not part of words like "bits")
+				if q == "ts" {
+					if tsQualityRegex.MatchString(titleLower) {
+						if !strings.Contains(titleLower, "bits") {
+							log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: 'ts'", torrent.Title)
+							return true
+						}
+					}
+				} else if strings.Contains(titleLower, q) {
+					log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: '%s'", torrent.Title, q)
 					return true
 				}
 			}
@@ -270,8 +281,9 @@ func getenvFloat(key string) float64 {
 // FallbackTop returns up to `max` best records from the provided list when filters
 // would otherwise yield no results. For series requests it prioritizes exact
 // season/episode matches when `contentID` encodes them as "ttXXXX_season_episode".
-// Always drops 0-seeder entries even in fallback mode.
-func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, contentID string, max int) []FilterRecord {
+// Always drops 0-seeder entries and excluded qualities even in fallback mode.
+// userData is optional - if provided, excluded qualities will be respected.
+func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, contentID string, max int, userData interface{}) []FilterRecord {
 	if max <= 0 {
 		max = 5
 	}
@@ -279,12 +291,48 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 		return records
 	}
 
-	// Filter out 0-seeder entries even in fallback mode
+	// Filter out 0-seeder entries and excluded qualities even in fallback mode
+	// This ensures fallback doesn't bypass user's quality preferences
 	filteredRecords := make([]FilterRecord, 0, len(records))
 	for _, r := range records {
-		if r != nil && r.GetTorrent() != nil && r.GetTorrent().Seeders > 0 {
-			filteredRecords = append(filteredRecords, r)
+		if r == nil || r.GetTorrent() == nil || r.GetTorrent().Seeders == 0 {
+			continue
 		}
+
+		// Check for excluded qualities in fallback mode too (respect user's config)
+		if userData != nil {
+			ud, ok := userData.(interface{ GetExcludedQualities() string })
+			if ok && ud.GetExcludedQualities() != "" {
+				titleLower := strings.ToLower(r.GetTorrent().Title)
+				excluded := false
+				excludedQuality := ""
+				for _, q := range strings.Split(strings.ToLower(ud.GetExcludedQualities()), ",") {
+					q = strings.TrimSpace(q)
+					if q == "" {
+						continue
+					}
+					// Handle special case: "ts" as a quality indicator
+					if q == "ts" {
+						if tsQualityRegex.MatchString(titleLower) {
+							if !strings.Contains(titleLower, "bits") {
+								excluded = true
+								excludedQuality = "ts"
+								break
+							}
+						}
+					} else if strings.Contains(titleLower, q) {
+						excluded = true
+						excludedQuality = q
+						break
+					}
+				}
+				if excluded {
+					log.Debugf("FilteringService (fallback): Excluded torrent '%s' - matched excluded quality: '%s'", r.GetTorrent().Title, excludedQuality)
+					continue
+				}
+			}
+		}
+		filteredRecords = append(filteredRecords, r)
 	}
 
 	if len(filteredRecords) == 0 {

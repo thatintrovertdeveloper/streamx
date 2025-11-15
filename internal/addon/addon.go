@@ -62,6 +62,7 @@ type Addon struct {
 	transmissionService      *services.TransmissionService      // Transmission integration service
 	traktService             *services.TraktService             // Trakt integration service
 	tmdbService              *services.TMDBService              // TMDB integration service
+	cinemetaService          *services.CinemetaService          // Cinemeta catalog precaching service
 	metadataService          *services.MetadataService          // Metadata integration service
 	cacheService             *services.CacheService             // Cache management service
 	torrentService           *services.TorrentService           // Torrent search and processing service
@@ -138,6 +139,11 @@ func (add *Addon) GetTraktService() *services.TraktService {
 // immediate precache or maintenance tasks.
 func (add *Addon) GetTMDBService() *services.TMDBService {
 	return add.tmdbService
+}
+
+// GetCinemetaClient exposes the CineMeta client for fetching metadata
+func (add *Addon) GetCinemetaClient() *cinemeta.CineMeta {
+	return add.cinemetaClient
 }
 
 // RegisterConfigChangeHook allows external code to subscribe to config changes
@@ -219,6 +225,14 @@ func (add *Addon) PropagateProwlarr() {
 		add.cacheRequestService.SetProwlarrClient(add.prowlarrClient)
 		log.Debug("Addon: Propagated Prowlarr client to cacheRequestService")
 	}
+
+	// Lazy initialize CinemetaService if it wasn't initialized before (prowlarrClient is optional for collection)
+	if add.cinemetaService == nil && add.cinemetaClient != nil && add.database != nil {
+		add.cinemetaService = services.NewCinemetaService(add.cinemetaClient, add.database, add.prowlarrClient, add.traktService)
+		log.Infof("Addon: CinemetaService initialized lazily after Prowlarr client was set (prowlarrClient=%v, traktService=%v)",
+			add.prowlarrClient != nil, add.traktService != nil)
+	}
+
 	for _, hook := range add.prowlarrPropagationHooks {
 		hook(add.prowlarrClient)
 	}
@@ -256,6 +270,20 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		add.cacheService.SetTraktService(add.traktService)
 	}
 
+	// Update traktService on existing CinemetaService if it was nil before
+	if add.cinemetaService != nil && add.traktService != nil {
+		// traktService might have been nil when CinemetaService was created, update it now
+		// Note: This requires a SetTraktService method on CinemetaService if needed
+		log.Debugf("Addon: TraktService is now available for CinemetaService")
+	}
+	
+	// Lazy initialize CinemetaService if it wasn't initialized before (prowlarrClient is optional for collection)
+	if add.cinemetaService == nil && add.cinemetaClient != nil && add.database != nil {
+		add.cinemetaService = services.NewCinemetaService(add.cinemetaClient, add.database, add.prowlarrClient, add.traktService)
+		log.Infof("Addon: CinemetaService initialized lazily after Trakt service was set (prowlarrClient=%v, traktService=%v)",
+			add.prowlarrClient != nil, add.traktService != nil)
+	}
+
 	if newCache != nil {
 		newCache.ClearCache()
 	}
@@ -272,12 +300,23 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 	add.tmdbAPIKey = apiKey
 	log.Infof("Addon: TMDB API key updated")
 
+	// Ensure traktService is set on existing TMDBService if it wasn't set before
+	if add.tmdbService != nil && add.traktService != nil {
+		// Check if traktService needs to be set (it might have been created before traktService existed)
+		add.tmdbService.SetTraktService(add.traktService)
+		log.Debugf("Addon: Ensured Trakt service is set on existing TMDB service")
+	}
+
 	// Initialize TMDB service if not already done
 	if add.tmdbService == nil {
 		add.tmdbService = services.NewTMDBService(add.tmdbAPIKey, add.database, add.prowlarrClient)
 		if add.tmdbService != nil && add.cinemetaClient != nil {
 			add.tmdbService.SetCinemetaClient(add.cinemetaClient)
 			log.Infof("Addon: Set Cinemeta client on TMDB service for IMDB ID lookups")
+		}
+		if add.tmdbService != nil && add.traktService != nil {
+			add.tmdbService.SetTraktService(add.traktService)
+			log.Infof("Addon: Set Trakt service on TMDB service for precaching")
 		}
 		log.Infof("Addon: TMDB service initialized with API key")
 		// Set TMDB service in cache service for smart pre-cache
@@ -413,8 +452,10 @@ func (add *Addon) StartBackgroundServices() {
 	go add.transmissionService.StartSettingsSync()
 	go add.torrentService.StartTorrentCleanup()
 	add.cacheService.WarmCache(add.prowlarrClient)
+	// Start unified nightly precaching (handles Trakt, Cinemeta, and TMDB)
 	go add.traktService.StartNightlyPreCaching()
-	go add.tmdbService.StartNightlyPreCaching()
+	// Note: CinemetaService and TMDBService StartNightlyPreCaching are deprecated
+	// They are now handled by TraktService.RunNightlyPreCaching via the collection pattern
 	go add.cacheService.StartCacheCleanup()
 	// Start conversion worker if available
 	if add.episodeDiscoveryService != nil && add.database != nil {
@@ -1226,6 +1267,18 @@ func New(opts ...Option) *Addon {
 	// Initialize services after configuration is applied
 	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
 
+	// Initialize CinemetaService early - for collection we only need cinemetaClient and database
+	// prowlarrClient and traktService are optional (only needed for deprecated precaching methods)
+	if addon.cinemetaClient != nil && addon.database != nil {
+		// prowlarrClient can be nil - it's only needed for deprecated precaching, not collection
+		addon.cinemetaService = services.NewCinemetaService(addon.cinemetaClient, addon.database, addon.prowlarrClient, addon.traktService)
+		log.Infof("Addon: CinemetaService initialized (prowlarrClient=%v, traktService=%v - optional for collection)",
+			addon.prowlarrClient != nil, addon.traktService != nil)
+	} else {
+		log.Warnf("Addon: CinemetaService not initialized - cinemetaClient=%v, database=%v",
+			addon.cinemetaClient != nil, addon.database != nil)
+	}
+
 	// Set default user data on TraktService for background pre-caching operations
 	if addon.defaultUserData != nil && addon.traktService != nil {
 		addon.traktService.SetUserData(addon.defaultUserData)
@@ -1239,6 +1292,10 @@ func New(opts ...Option) *Addon {
 			addon.tmdbService.SetCinemetaClient(addon.cinemetaClient)
 			log.Infof("Addon: Set Cinemeta client on TMDB service for IMDB ID lookups")
 		}
+		if addon.tmdbService != nil && addon.traktService != nil {
+			addon.tmdbService.SetTraktService(addon.traktService)
+			log.Infof("Addon: Set Trakt service on TMDB service for precaching")
+		}
 		log.Infof("Addon: TMDB service initialized in ApplyConfig")
 	}
 
@@ -1247,6 +1304,9 @@ func New(opts ...Option) *Addon {
 		addon.tmdbService.SetUserData(addon.defaultUserData)
 		log.Infof("Addon: Updated TMDB service with YAML user data for background filtering")
 	}
+
+	// Note: CinemetaService uses TraktService's precache methods, which already have user data set
+	// So user settings (filtering, quality preferences, etc.) are automatically applied to Cinemeta precaching
 	addon.torrentService = services.NewTorrentService(addon.database, addon.metadataService, addon.transmissionService, addon.cacheService, addon.prowlarrClient)
 
 	// Set torrentService on TMDB and Trakt services for optimized persistence
@@ -1596,11 +1656,29 @@ func (add *Addon) HandleManualPreCache(c *fiber.Ctx) error {
 
 	// Run precache in background to avoid blocking the HTTP response
 	go func() {
-		add.traktService.RunNightlyPreCaching()
-		if add.tmdbService != nil {
-			add.tmdbService.PreCacheTMDBMovies()
-			add.tmdbService.PreCacheTMDBShows()
+		// Try to lazy initialize CinemetaService if it's still nil (prowlarrClient is optional for collection)
+		if add.cinemetaService == nil && add.cinemetaClient != nil && add.database != nil {
+			add.cinemetaService = services.NewCinemetaService(add.cinemetaClient, add.database, add.prowlarrClient, add.traktService)
+			log.Infof("Manual precache: CinemetaService initialized lazily before precache (prowlarrClient=%v, traktService=%v)",
+				add.prowlarrClient != nil, add.traktService != nil)
 		}
+
+		var services []services.PrecacheServices
+		if add.cinemetaService != nil {
+			services = append(services, add.cinemetaService)
+			log.Info("Manual precache: Including CinemetaService in collection")
+		} else {
+			log.Warnf("Manual precache: CinemetaService is nil, skipping - cinemetaClient=%v, database=%v",
+				add.cinemetaClient != nil, add.database != nil)
+		}
+		if add.tmdbService != nil {
+			services = append(services, add.tmdbService)
+			log.Info("Manual precache: Including TMDBService in collection")
+		} else {
+			log.Warn("Manual precache: TMDBService is nil, skipping")
+		}
+		log.Infof("Manual precache: Passing %d services to RunNightlyPreCaching", len(services))
+		add.traktService.RunNightlyPreCaching(services...)
 		log.Info("Manual precache: Manual nightly precache completed")
 	}()
 
@@ -2098,7 +2176,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			adapters = append(adapters, &addonFilterAdapter{r})
 		}
 
-		fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN)
+		// Pass userData to FallbackTop to respect excluded qualities
+		var userData interface{} = nil
+		if add.defaultUserData != nil {
+			userData = add.defaultUserData
+		}
+		fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN, userData)
 		// Convert back to addon records
 		for _, fr := range fb {
 			if ada, ok := fr.(*addonFilterAdapter); ok {

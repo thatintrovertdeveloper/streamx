@@ -48,6 +48,16 @@ func NewWithDSN(dsn string) (*Database, error) {
 		return nil, fmt.Errorf("failed to ping database: %v", err)
 	}
 
+	// Configure connection pool to prevent "too many clients" errors
+	// PostgreSQL default max_connections is typically 100
+	// Set max open connections to a safe limit (leave room for other connections)
+	db.SetMaxOpenConns(25)  // Maximum number of open connections to the database
+	db.SetMaxIdleConns(5)   // Maximum number of connections in the idle connection pool
+	db.SetConnMaxLifetime(5 * time.Minute) // Maximum amount of time a connection may be reused
+	db.SetConnMaxIdleTime(1 * time.Minute) // Maximum amount of time a connection may be idle
+
+	log.Infof("Database: Connection pool configured - MaxOpen: 25, MaxIdle: 5, MaxLifetime: 5m, MaxIdleTime: 1m")
+
 	// Calculate optimal cache size based on available memory
 	cacheSize := getOptimalCacheSize()
 

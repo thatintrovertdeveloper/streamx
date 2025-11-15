@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-resty/resty/v2"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
@@ -1670,165 +1671,193 @@ func (t *Trakt) GetPopularMoviesWithFilters(limit int, genres, years, languages,
 	log.Infof("Trakt: Fetching %d popular movies with filters (genres: %s, years: %s, languages: %s, ratings: %s)",
 		limit, genres, years, languages, ratings)
 
-	// Use the same approach as GetPopularMovies to handle the API response structure
-	var rawResponse interface{}
-	req := t.client.R().
-		SetQueryParam("limit", strconv.Itoa(limit)).
-		SetQueryParam("extended", "full").
-		SetResult(&rawResponse)
+	var allMovies []*TraktMovie
+	page := 1
+	itemsPerPage := 100 // Trakt API limit per page
+	time.Sleep(100 * time.Millisecond) // Rate limiting
 
-	// Add optional filters
-	if genres != "" {
-		req = req.SetQueryParam("genres", genres)
-	}
-	if years != "" {
-		req = req.SetQueryParam("years", years)
-	}
-	if languages != "" {
-		req = req.SetQueryParam("languages", languages)
-	}
-	if ratings != "" {
-		req = req.SetQueryParam("ratings", ratings)
-	}
+	for len(allMovies) < limit {
+		remaining := limit - len(allMovies)
+		currentLimit := itemsPerPage
+		if remaining < itemsPerPage {
+			currentLimit = remaining
+		}
 
-	resp, err := req.Get("/movies/popular")
+		// Use the same approach as GetPopularMovies to handle the API response structure
+		var rawResponse interface{}
+		req := t.client.R().
+			SetQueryParam("limit", strconv.Itoa(currentLimit)).
+			SetQueryParam("page", strconv.Itoa(page)).
+			SetQueryParam("extended", "full").
+			SetResult(&rawResponse)
 
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch popular movies with filters: %v", err)
-	}
+		// Add optional filters
+		if genres != "" {
+			req = req.SetQueryParam("genres", genres)
+		}
+		if years != "" {
+			req = req.SetQueryParam("years", years)
+		}
+		if languages != "" {
+			req = req.SetQueryParam("languages", languages)
+		}
+		if ratings != "" {
+			req = req.SetQueryParam("ratings", ratings)
+		}
 
-	if resp.IsError() {
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
+		resp, err := req.Get("/movies/popular")
 
-	// Parse the response similar to GetPopularMovies
-	var movies []*TraktMovie
-	if moviesArray, ok := rawResponse.([]interface{}); ok {
-		for _, item := range moviesArray {
-			if itemMap, ok := item.(map[string]interface{}); ok {
-				// Check if this is a popular response with movie field (same as trending)
-				if movieData, ok := itemMap["movie"].(map[string]interface{}); ok {
-					movie := &TraktMovie{}
-					if title, ok := movieData["title"].(string); ok {
-						movie.Title = title
-					}
-					if year, ok := movieData["year"].(float64); ok {
-						movie.Year = int(year)
-					}
-					// Parse IDs
-					if ids, ok := movieData["ids"].(map[string]interface{}); ok {
-						if trakt, ok := ids["trakt"].(float64); ok {
-							movie.IDs.Trakt = int(trakt)
+		if err != nil {
+			log.Errorf("Trakt: Network error fetching popular movies with filters (page %d): %v", page, err)
+			break
+		}
+
+		if resp.IsError() {
+			log.Errorf("Trakt: HTTP error %d fetching popular movies with filters (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		// Parse the response similar to GetPopularMovies
+		var movies []*TraktMovie
+		if moviesArray, ok := rawResponse.([]interface{}); ok {
+			for _, item := range moviesArray {
+				if itemMap, ok := item.(map[string]interface{}); ok {
+					// Check if this is a popular response with movie field (same as trending)
+					if movieData, ok := itemMap["movie"].(map[string]interface{}); ok {
+						movie := &TraktMovie{}
+						if title, ok := movieData["title"].(string); ok {
+							movie.Title = title
 						}
-						if slug, ok := ids["slug"].(string); ok {
-							movie.IDs.Slug = slug
+						if year, ok := movieData["year"].(float64); ok {
+							movie.Year = int(year)
 						}
-						if imdb, ok := ids["imdb"].(string); ok {
-							movie.IDs.IMDB = imdb
-						}
-						if tmdb, ok := ids["tmdb"].(float64); ok {
-							movie.IDs.TMDB = int(tmdb)
-						}
-					}
-					// Parse other fields
-					if overview, ok := movieData["overview"].(string); ok {
-						movie.Overview = overview
-					}
-					if released, ok := movieData["released"].(string); ok {
-						movie.Released = released
-					}
-					if runtime, ok := movieData["runtime"].(float64); ok {
-						movie.Runtime = int(runtime)
-					}
-					if country, ok := movieData["country"].(string); ok {
-						movie.Country = country
-					}
-					if trailer, ok := movieData["trailer"].(string); ok {
-						movie.Trailer = trailer
-					}
-					if homepage, ok := movieData["homepage"].(string); ok {
-						movie.Homepage = homepage
-					}
-					if language, ok := movieData["language"].(string); ok {
-						movie.Language = language
-					}
-					if certification, ok := movieData["certification"].(string); ok {
-						movie.Certification = certification
-					}
-					// Parse genres
-					if genres, ok := movieData["genres"].([]interface{}); ok {
-						for _, genre := range genres {
-							if genreStr, ok := genre.(string); ok {
-								movie.Genres = append(movie.Genres, genreStr)
+						// Parse IDs
+						if ids, ok := movieData["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								movie.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								movie.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								movie.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								movie.IDs.TMDB = int(tmdb)
 							}
 						}
-					}
-					movies = append(movies, movie)
-				} else {
-					// Direct movie object (from popular endpoint)
-					movie := &TraktMovie{}
-					if title, ok := itemMap["title"].(string); ok {
-						movie.Title = title
-					}
-					if year, ok := itemMap["year"].(float64); ok {
-						movie.Year = int(year)
-					}
-					// Parse IDs
-					if ids, ok := itemMap["ids"].(map[string]interface{}); ok {
-						if trakt, ok := ids["trakt"].(float64); ok {
-							movie.IDs.Trakt = int(trakt)
+						// Parse other fields
+						if overview, ok := movieData["overview"].(string); ok {
+							movie.Overview = overview
 						}
-						if slug, ok := ids["slug"].(string); ok {
-							movie.IDs.Slug = slug
+						if released, ok := movieData["released"].(string); ok {
+							movie.Released = released
 						}
-						if imdb, ok := ids["imdb"].(string); ok {
-							movie.IDs.IMDB = imdb
+						if runtime, ok := movieData["runtime"].(float64); ok {
+							movie.Runtime = int(runtime)
 						}
-						if tmdb, ok := ids["tmdb"].(float64); ok {
-							movie.IDs.TMDB = int(tmdb)
+						if country, ok := movieData["country"].(string); ok {
+							movie.Country = country
 						}
-					}
-					// Parse other fields
-					if overview, ok := itemMap["overview"].(string); ok {
-						movie.Overview = overview
-					}
-					if released, ok := itemMap["released"].(string); ok {
-						movie.Released = released
-					}
-					if runtime, ok := itemMap["runtime"].(float64); ok {
-						movie.Runtime = int(runtime)
-					}
-					if country, ok := itemMap["country"].(string); ok {
-						movie.Country = country
-					}
-					if trailer, ok := itemMap["trailer"].(string); ok {
-						movie.Trailer = trailer
-					}
-					if homepage, ok := itemMap["homepage"].(string); ok {
-						movie.Homepage = homepage
-					}
-					if language, ok := itemMap["language"].(string); ok {
-						movie.Language = language
-					}
-					if certification, ok := itemMap["certification"].(string); ok {
-						movie.Certification = certification
-					}
-					// Parse genres
-					if genres, ok := itemMap["genres"].([]interface{}); ok {
-						for _, genre := range genres {
-							if genreStr, ok := genre.(string); ok {
-								movie.Genres = append(movie.Genres, genreStr)
+						if trailer, ok := movieData["trailer"].(string); ok {
+							movie.Trailer = trailer
+						}
+						if homepage, ok := movieData["homepage"].(string); ok {
+							movie.Homepage = homepage
+						}
+						if language, ok := movieData["language"].(string); ok {
+							movie.Language = language
+						}
+						if certification, ok := movieData["certification"].(string); ok {
+							movie.Certification = certification
+						}
+						// Parse genres
+						if genres, ok := movieData["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									movie.Genres = append(movie.Genres, genreStr)
+								}
 							}
 						}
+						movies = append(movies, movie)
+					} else {
+						// Direct movie object (from popular endpoint)
+						movie := &TraktMovie{}
+						if title, ok := itemMap["title"].(string); ok {
+							movie.Title = title
+						}
+						if year, ok := itemMap["year"].(float64); ok {
+							movie.Year = int(year)
+						}
+						// Parse IDs
+						if ids, ok := itemMap["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								movie.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								movie.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								movie.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								movie.IDs.TMDB = int(tmdb)
+							}
+						}
+						// Parse other fields
+						if overview, ok := itemMap["overview"].(string); ok {
+							movie.Overview = overview
+						}
+						if released, ok := itemMap["released"].(string); ok {
+							movie.Released = released
+						}
+						if runtime, ok := itemMap["runtime"].(float64); ok {
+							movie.Runtime = int(runtime)
+						}
+						if country, ok := itemMap["country"].(string); ok {
+							movie.Country = country
+						}
+						if trailer, ok := itemMap["trailer"].(string); ok {
+							movie.Trailer = trailer
+						}
+						if homepage, ok := itemMap["homepage"].(string); ok {
+							movie.Homepage = homepage
+						}
+						if language, ok := itemMap["language"].(string); ok {
+							movie.Language = language
+						}
+						if certification, ok := itemMap["certification"].(string); ok {
+							movie.Certification = certification
+						}
+						// Parse genres
+						if genres, ok := itemMap["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									movie.Genres = append(movie.Genres, genreStr)
+								}
+							}
+						}
+						movies = append(movies, movie)
 					}
-					movies = append(movies, movie)
 				}
 			}
 		}
+
+		if len(movies) == 0 {
+			break // No more results
+		}
+
+		allMovies = append(allMovies, movies...)
+		page++
+
+		// Rate limiting: small delay between requests
+		if len(allMovies) < limit {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 
-	log.Infof("Trakt: Retrieved %d popular movies with filters", len(movies))
-	return movies, nil
+	log.Infof("Trakt: Retrieved %d popular movies with filters", len(allMovies))
+	return allMovies[:utils.Min(len(allMovies), limit)], nil
 }
 
 // GetPopularShowsWithFilters fetches popular shows with additional filters
@@ -1844,169 +1873,197 @@ func (t *Trakt) GetPopularShowsWithFilters(limit int, genres, years, languages, 
 	log.Infof("Trakt: Fetching %d popular shows with filters (genres: %s, years: %s, languages: %s, ratings: %s)",
 		limit, genres, years, languages, ratings)
 
-	// Use the same approach as GetPopularShows to handle the API response structure
-	var rawResponse interface{}
-	req := t.client.R().
-		SetQueryParam("limit", strconv.Itoa(limit)).
-		SetQueryParam("extended", "full").
-		SetResult(&rawResponse)
+	var allShows []*TraktShow
+	page := 1
+	itemsPerPage := 100 // Trakt API limit per page
+	time.Sleep(100 * time.Millisecond) // Rate limiting
 
-	// Add optional filters
-	if genres != "" {
-		req = req.SetQueryParam("genres", genres)
-	}
-	if years != "" {
-		req = req.SetQueryParam("years", years)
-	}
-	if languages != "" {
-		req = req.SetQueryParam("languages", languages)
-	}
-	if ratings != "" {
-		req = req.SetQueryParam("ratings", ratings)
-	}
+	for len(allShows) < limit {
+		remaining := limit - len(allShows)
+		currentLimit := itemsPerPage
+		if remaining < itemsPerPage {
+			currentLimit = remaining
+		}
 
-	resp, err := req.Get("/shows/popular")
+		// Use the same approach as GetPopularShows to handle the API response structure
+		var rawResponse interface{}
+		req := t.client.R().
+			SetQueryParam("limit", strconv.Itoa(currentLimit)).
+			SetQueryParam("page", strconv.Itoa(page)).
+			SetQueryParam("extended", "full").
+			SetResult(&rawResponse)
 
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch popular shows with filters: %v", err)
-	}
+		// Add optional filters
+		if genres != "" {
+			req = req.SetQueryParam("genres", genres)
+		}
+		if years != "" {
+			req = req.SetQueryParam("years", years)
+		}
+		if languages != "" {
+			req = req.SetQueryParam("languages", languages)
+		}
+		if ratings != "" {
+			req = req.SetQueryParam("ratings", ratings)
+		}
 
-	if resp.IsError() {
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
+		resp, err := req.Get("/shows/popular")
 
-	// Parse the response similar to GetPopularShows
-	var shows []*TraktShow
-	if showsArray, ok := rawResponse.([]interface{}); ok {
-		for _, item := range showsArray {
-			if itemMap, ok := item.(map[string]interface{}); ok {
-				// Check if this is a popular response with show field (same as trending)
-				if showData, ok := itemMap["show"].(map[string]interface{}); ok {
-					show := &TraktShow{}
-					if title, ok := showData["title"].(string); ok {
-						show.Title = title
-					}
-					if year, ok := showData["year"].(float64); ok {
-						show.Year = int(year)
-					}
-					// Parse IDs
-					if ids, ok := showData["ids"].(map[string]interface{}); ok {
-						if trakt, ok := ids["trakt"].(float64); ok {
-							show.IDs.Trakt = int(trakt)
+		if err != nil {
+			log.Errorf("Trakt: Network error fetching popular shows with filters (page %d): %v", page, err)
+			break
+		}
+
+		if resp.IsError() {
+			log.Errorf("Trakt: HTTP error %d fetching popular shows with filters (page %d): %s", resp.StatusCode(), page, string(resp.Body()))
+			break
+		}
+
+		// Parse the response similar to GetPopularShows
+		var shows []*TraktShow
+		if showsArray, ok := rawResponse.([]interface{}); ok {
+			for _, item := range showsArray {
+				if itemMap, ok := item.(map[string]interface{}); ok {
+					// Check if this is a popular response with show field (same as trending)
+					if showData, ok := itemMap["show"].(map[string]interface{}); ok {
+						show := &TraktShow{}
+						if title, ok := showData["title"].(string); ok {
+							show.Title = title
 						}
-						if slug, ok := ids["slug"].(string); ok {
-							show.IDs.Slug = slug
+						if year, ok := showData["year"].(float64); ok {
+							show.Year = int(year)
 						}
-						if imdb, ok := ids["imdb"].(string); ok {
-							show.IDs.IMDB = imdb
-						}
-						if tmdb, ok := ids["tmdb"].(float64); ok {
-							show.IDs.TMDB = int(tmdb)
-						}
-						if tvdb, ok := ids["tvdb"].(float64); ok {
-							show.IDs.TVDB = int(tvdb)
-						}
-					}
-					// Parse other fields
-					if overview, ok := showData["overview"].(string); ok {
-						show.Overview = overview
-					}
-					if firstAired, ok := showData["first_aired"].(string); ok {
-						show.FirstAired = firstAired
-					}
-					if runtime, ok := showData["runtime"].(float64); ok {
-						show.Runtime = int(runtime)
-					}
-					if country, ok := showData["country"].(string); ok {
-						show.Country = country
-					}
-					if network, ok := showData["network"].(string); ok {
-						show.Network = network
-					}
-					if status, ok := showData["status"].(string); ok {
-						show.Status = status
-					}
-					if language, ok := showData["language"].(string); ok {
-						show.Language = language
-					}
-					if certification, ok := showData["certification"].(string); ok {
-						show.Certification = certification
-					}
-					// Parse genres
-					if genres, ok := showData["genres"].([]interface{}); ok {
-						for _, genre := range genres {
-							if genreStr, ok := genre.(string); ok {
-								show.Genres = append(show.Genres, genreStr)
+						// Parse IDs
+						if ids, ok := showData["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								show.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								show.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								show.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								show.IDs.TMDB = int(tmdb)
+							}
+							if tvdb, ok := ids["tvdb"].(float64); ok {
+								show.IDs.TVDB = int(tvdb)
 							}
 						}
-					}
-					shows = append(shows, show)
-				} else {
-					// Direct show object (from popular endpoint)
-					show := &TraktShow{}
-					if title, ok := itemMap["title"].(string); ok {
-						show.Title = title
-					}
-					if year, ok := itemMap["year"].(float64); ok {
-						show.Year = int(year)
-					}
-					// Parse IDs
-					if ids, ok := itemMap["ids"].(map[string]interface{}); ok {
-						if trakt, ok := ids["trakt"].(float64); ok {
-							show.IDs.Trakt = int(trakt)
+						// Parse other fields
+						if overview, ok := showData["overview"].(string); ok {
+							show.Overview = overview
 						}
-						if slug, ok := ids["slug"].(string); ok {
-							show.IDs.Slug = slug
+						if firstAired, ok := showData["first_aired"].(string); ok {
+							show.FirstAired = firstAired
 						}
-						if imdb, ok := ids["imdb"].(string); ok {
-							show.IDs.IMDB = imdb
+						if runtime, ok := showData["runtime"].(float64); ok {
+							show.Runtime = int(runtime)
 						}
-						if tmdb, ok := ids["tmdb"].(float64); ok {
-							show.IDs.TMDB = int(tmdb)
+						if country, ok := showData["country"].(string); ok {
+							show.Country = country
 						}
-						if tvdb, ok := ids["tvdb"].(float64); ok {
-							show.IDs.TVDB = int(tvdb)
+						if network, ok := showData["network"].(string); ok {
+							show.Network = network
 						}
-					}
-					// Parse other fields
-					if overview, ok := itemMap["overview"].(string); ok {
-						show.Overview = overview
-					}
-					if firstAired, ok := itemMap["first_aired"].(string); ok {
-						show.FirstAired = firstAired
-					}
-					if runtime, ok := itemMap["runtime"].(float64); ok {
-						show.Runtime = int(runtime)
-					}
-					if country, ok := itemMap["country"].(string); ok {
-						show.Country = country
-					}
-					if network, ok := itemMap["network"].(string); ok {
-						show.Network = network
-					}
-					if status, ok := itemMap["status"].(string); ok {
-						show.Status = status
-					}
-					if language, ok := itemMap["language"].(string); ok {
-						show.Language = language
-					}
-					if certification, ok := itemMap["certification"].(string); ok {
-						show.Certification = certification
-					}
-					// Parse genres
-					if genres, ok := itemMap["genres"].([]interface{}); ok {
-						for _, genre := range genres {
-							if genreStr, ok := genre.(string); ok {
-								show.Genres = append(show.Genres, genreStr)
+						if status, ok := showData["status"].(string); ok {
+							show.Status = status
+						}
+						if language, ok := showData["language"].(string); ok {
+							show.Language = language
+						}
+						if certification, ok := showData["certification"].(string); ok {
+							show.Certification = certification
+						}
+						// Parse genres
+						if genres, ok := showData["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									show.Genres = append(show.Genres, genreStr)
+								}
 							}
 						}
+						shows = append(shows, show)
+					} else {
+						// Direct show object (from popular endpoint)
+						show := &TraktShow{}
+						if title, ok := itemMap["title"].(string); ok {
+							show.Title = title
+						}
+						if year, ok := itemMap["year"].(float64); ok {
+							show.Year = int(year)
+						}
+						// Parse IDs
+						if ids, ok := itemMap["ids"].(map[string]interface{}); ok {
+							if trakt, ok := ids["trakt"].(float64); ok {
+								show.IDs.Trakt = int(trakt)
+							}
+							if slug, ok := ids["slug"].(string); ok {
+								show.IDs.Slug = slug
+							}
+							if imdb, ok := ids["imdb"].(string); ok {
+								show.IDs.IMDB = imdb
+							}
+							if tmdb, ok := ids["tmdb"].(float64); ok {
+								show.IDs.TMDB = int(tmdb)
+							}
+							if tvdb, ok := ids["tvdb"].(float64); ok {
+								show.IDs.TVDB = int(tvdb)
+							}
+						}
+						// Parse other fields
+						if overview, ok := itemMap["overview"].(string); ok {
+							show.Overview = overview
+						}
+						if firstAired, ok := itemMap["first_aired"].(string); ok {
+							show.FirstAired = firstAired
+						}
+						if runtime, ok := itemMap["runtime"].(float64); ok {
+							show.Runtime = int(runtime)
+						}
+						if country, ok := itemMap["country"].(string); ok {
+							show.Country = country
+						}
+						if network, ok := itemMap["network"].(string); ok {
+							show.Network = network
+						}
+						if status, ok := itemMap["status"].(string); ok {
+							show.Status = status
+						}
+						if language, ok := itemMap["language"].(string); ok {
+							show.Language = language
+						}
+						if certification, ok := itemMap["certification"].(string); ok {
+							show.Certification = certification
+						}
+						// Parse genres
+						if genres, ok := itemMap["genres"].([]interface{}); ok {
+							for _, genre := range genres {
+								if genreStr, ok := genre.(string); ok {
+									show.Genres = append(show.Genres, genreStr)
+								}
+							}
+						}
+						shows = append(shows, show)
 					}
-					shows = append(shows, show)
 				}
 			}
 		}
+
+		if len(shows) == 0 {
+			break // No more results
+		}
+
+		allShows = append(allShows, shows...)
+		page++
+
+		// Rate limiting: small delay between requests
+		if len(allShows) < limit {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 
-	log.Infof("Trakt: Retrieved %d popular shows with filters", len(shows))
-	return shows, nil
+	log.Infof("Trakt: Retrieved %d popular shows with filters", len(allShows))
+	return allShows[:utils.Min(len(allShows), limit)], nil
 }

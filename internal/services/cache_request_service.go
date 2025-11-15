@@ -30,9 +30,15 @@ type CacheRequestService struct {
 // SetUserData sets the global user data (defaults) for caching filters
 func (s *CacheRequestService) SetUserData(ud UserDataInterface) {
 	if ud == nil {
+		log.Warn("CacheRequestService.SetUserData: Received nil userData - filtering will not work!")
 		return
 	}
 	s.userData = ud
+
+	// Log what's configured
+	log.Infof("CacheRequestService.SetUserData: User data received - excludedQualities=%s, minSeeders=%s, minSize=%s, maxSize=%s",
+		ud.GetExcludedQualities(), ud.GetMinSeeders(), ud.GetMinSize(), ud.GetMaxSize())
+
 	// Create separate pipelines for movies and series
 	var pipelineUserData PipelineUserDataInterface
 	if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
@@ -44,6 +50,7 @@ func (s *CacheRequestService) SetUserData(ud UserDataInterface) {
 	// Create movie and series pipelines
 	s.moviePipeline = NewMovieFilteringPipeline(pipelineUserData)
 	s.seriesPipeline = NewSeriesFilteringPipeline(pipelineUserData)
+	log.Infof("CacheRequestService.SetUserData: Created movie and series filtering pipelines successfully")
 }
 
 // NewCacheRequestService creates a new cache request service
@@ -75,15 +82,44 @@ func (s *CacheRequestService) SendMagnetToDownloader(magnetURL, name string) err
 
 // validateRecordsWithSmartMatching validates torrents using IMDB match + less strict title matching
 // Same pattern as pre-caching for consistency
-func (s *CacheRequestService) validateRecordsWithSmartMatching(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string) []appmodel.CachedStreamRecord {
+func (s *CacheRequestService) validateRecordsWithSmartMatching(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string, expectedYear int) []appmodel.CachedStreamRecord {
 	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
 	expectedIMDBInt := s.parseIMDBIDToUint(expectedIMDBID)
 
-	log.Debugf("Cache Request: Smart validation for '%s' (IMDB: %s, type: %s) - %d records", expectedTitle, expectedIMDBID, contentType, len(records))
+	log.Debugf("Cache Request: Smart validation for '%s' (IMDB: %s, year: %d, type: %s) - %d records", expectedTitle, expectedIMDBID, expectedYear, contentType, len(records))
 
 	for i, record := range records {
 		if record.Torrent == nil {
 			continue
+		}
+
+		// Extract year from torrent title for comparison
+		torrentYear := s.extractYearFromTitle(record.Torrent.Title)
+
+		// If user provided a year, validate it strictly
+		if expectedYear > 0 {
+			// For movies: exact year match required (strict validation)
+			if contentType == "movie" {
+				// If expected year is provided but torrent has no year in title, reject it
+				// This is especially important for unreleased movies (future years)
+				if torrentYear == 0 {
+					log.Debugf("Cache Request: Record %d rejected - no year found in torrent title '%s' (expected: %d, type: %s)", i, record.Torrent.Title, expectedYear, contentType)
+					continue
+				}
+
+				// Movies require exact year match
+				if torrentYear != expectedYear {
+					log.Debugf("Cache Request: Record %d rejected - year mismatch (torrent: %d, expected: %d, type: %s) for '%s'", i, torrentYear, expectedYear, contentType, record.Torrent.Title)
+					continue
+				}
+			} else if contentType == "series" && torrentYear > 0 {
+				// For series: allow torrents from start year onwards (series can span multiple years)
+				// Only reject if torrent year is BEFORE the series start year (with -1 year tolerance for edge cases)
+				if torrentYear < expectedYear-1 {
+					log.Debugf("Cache Request: Record %d rejected - series torrent year too old (torrent: %d, series start: %d) for '%s'", i, torrentYear, expectedYear, record.Torrent.Title)
+					continue
+				}
+			}
 		}
 
 		// Priority 1: IMDB ID match (most reliable)
@@ -245,10 +281,13 @@ func (s *CacheRequestService) parseIMDBIDToUint(imdbID string) uint {
 
 // fallbackTopRecords provides a fallback when user filtering removes all records
 func (s *CacheRequestService) fallbackTopRecords(records []appmodel.CachedStreamRecord, max int) []appmodel.CachedStreamRecord {
+	log.Warnf("CacheRequestService: Using fallback filtering (no quality filters applied) - returning top %d by seeders from %d torrents", max, len(records))
+
 	if len(records) <= max {
 		return records
 	}
-	// Sort by seeders and return top N
+
+	// Sort by seeders and return top N (no quality filtering in fallback mode)
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].Torrent != nil && records[j].Torrent != nil {
 			return records[i].Torrent.Seeders > records[j].Torrent.Seeders
@@ -392,7 +431,7 @@ func (s *CacheRequestService) processCacheRequestAsyncForce(result *CacheRequest
 
 // performCaching performs the actual content caching
 func (s *CacheRequestService) performCaching(imdbID, title, contentType string, year int) (int, error) {
-	log.Debugf("Cache Request: Caching %s %s (%s)", contentType, title, imdbID)
+	log.Debugf("Cache Request: Caching %s %s (%s) with year=%d", contentType, title, imdbID, year)
 
 	// Defensive: ensure we have a Prowlarr client before performing searches.
 	if s.prowlarr == nil {
@@ -428,6 +467,11 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 
 	// Search for torrents based on content type with improved search queries
 	searchQuery := s.buildImprovedSearchQuery(title, year)
+	if year > 0 {
+		log.Infof("Cache Request: Searching Prowlarr for '%s' with year %d in query: '%s'", title, year, searchQuery)
+	} else {
+		log.Warnf("Cache Request: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
+	}
 
 	switch contentType {
 	case "movie":
@@ -493,9 +537,11 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		return 0, fmt.Errorf("no usable torrents parsed for %s", title)
 	}
 
+	log.Debugf("Cache Request: Starting validation for %s - %d records, year=%d, contentType=%s", title, len(allRecords), year, contentType)
+
 	// Apply smart validation: IMDB match (most reliable) + less strict title matching
 	// Same pattern as pre-caching for consistency
-	validRecords := s.validateRecordsWithSmartMatching(allRecords, title, imdbID, contentType)
+	validRecords := s.validateRecordsWithSmartMatching(allRecords, title, imdbID, contentType, year)
 
 	if len(validRecords) == 0 {
 		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
@@ -503,7 +549,6 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 
 	// Use content-type-specific filtering pipeline (same as pre-caching) for consistency
 	var filteredRecords []appmodel.CachedStreamRecord
-	var result FilteringResult
 
 	options := PreCachingOptions()
 	options.ContentID = imdbID
@@ -512,21 +557,33 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	switch contentType {
 	case "movie":
 		if s.moviePipeline == nil {
-			log.Debugf("Cache Request: No movie pipeline available, using fallback filtering (top 5)")
+			log.Warnf("Cache Request: No movie pipeline available for '%s', using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
 			filteredRecords = s.fallbackTopRecords(validRecords, 5)
 		} else {
-			filteredRecords, result = s.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
-			log.Debugf("Cache Request: Movie pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
-				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
+			excludedQuals := "none"
+			if s.userData != nil {
+				excludedQuals = s.userData.GetExcludedQualities()
+			}
+			log.Infof("Cache Request: Applying movie pipeline filters for '%s' with %d records (excludedQualities=%s)",
+				title, len(validRecords), excludedQuals)
+			filteredRecords, _ = s.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Infof("Cache Request: Movie pipeline filtered %d → %d records for '%s'",
+				len(validRecords), len(filteredRecords), title)
 		}
 	case "series":
 		if s.seriesPipeline == nil {
-			log.Debugf("Cache Request: No series pipeline available, using fallback filtering (top 5)")
+			log.Warnf("Cache Request: No series pipeline available for '%s', using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
 			filteredRecords = s.fallbackTopRecords(validRecords, 5)
 		} else {
-			filteredRecords, result = s.seriesPipeline.ProcessCachedStreamRecords(validRecords, options)
-			log.Debugf("Cache Request: Series pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
-				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
+			excludedQuals := "none"
+			if s.userData != nil {
+				excludedQuals = s.userData.GetExcludedQualities()
+			}
+			log.Infof("Cache Request: Applying series pipeline filters for '%s' with %d records (excludedQualities=%s)",
+				title, len(validRecords), excludedQuals)
+			filteredRecords, _ = s.seriesPipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Infof("Cache Request: Series pipeline filtered %d → %d records for '%s'",
+				len(validRecords), len(filteredRecords), title)
 		}
 	default:
 		log.Warnf("Cache Request: Unknown content type %s, using fallback filtering", contentType)
@@ -641,6 +698,11 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 
 	// Search for torrents based on content type with improved search queries
 	searchQuery := s.buildImprovedSearchQuery(title, year)
+	if year > 0 {
+		log.Infof("Cache Request: Searching Prowlarr for '%s' with year %d in query: '%s'", title, year, searchQuery)
+	} else {
+		log.Warnf("Cache Request: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
+	}
 
 	switch contentType {
 	case "movie":
@@ -706,9 +768,11 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		return 0, fmt.Errorf("no usable torrents parsed for %s", title)
 	}
 
+	log.Debugf("Cache Request: Starting validation for %s - %d records, year=%d, contentType=%s", title, len(allRecords), year, contentType)
+
 	// Apply smart validation: IMDB match (most reliable) + less strict title matching
 	// Same pattern as pre-caching for consistency
-	validRecords := s.validateRecordsWithSmartMatching(allRecords, title, imdbID, contentType)
+	validRecords := s.validateRecordsWithSmartMatching(allRecords, title, imdbID, contentType, year)
 
 	if len(validRecords) == 0 {
 		return 0, fmt.Errorf("no usable torrents with correct metadata for %s", title)
@@ -716,7 +780,6 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 
 	// Use content-type-specific filtering pipeline (same as pre-caching) for consistency
 	var filteredRecords []appmodel.CachedStreamRecord
-	var result FilteringResult
 
 	options := PreCachingOptions()
 	options.ContentID = imdbID
@@ -725,21 +788,33 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	switch contentType {
 	case "movie":
 		if s.moviePipeline == nil {
-			log.Debugf("Cache Request: No movie pipeline available, using fallback filtering (top 5)")
+			log.Warnf("Cache Request: No movie pipeline available for '%s', using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
 			filteredRecords = s.fallbackTopRecords(validRecords, 5)
 		} else {
-			filteredRecords, result = s.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
-			log.Debugf("Cache Request: Movie pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
-				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
+			excludedQuals := "none"
+			if s.userData != nil {
+				excludedQuals = s.userData.GetExcludedQualities()
+			}
+			log.Infof("Cache Request: Applying movie pipeline filters for '%s' with %d records (excludedQualities=%s)",
+				title, len(validRecords), excludedQuals)
+			filteredRecords, _ = s.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Infof("Cache Request: Movie pipeline filtered %d → %d records for '%s'",
+				len(validRecords), len(filteredRecords), title)
 		}
 	case "series":
 		if s.seriesPipeline == nil {
-			log.Debugf("Cache Request: No series pipeline available, using fallback filtering (top 5)")
+			log.Warnf("Cache Request: No series pipeline available for '%s', using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
 			filteredRecords = s.fallbackTopRecords(validRecords, 5)
 		} else {
-			filteredRecords, result = s.seriesPipeline.ProcessCachedStreamRecords(validRecords, options)
-			log.Debugf("Cache Request: Series pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
-				len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
+			excludedQuals := "none"
+			if s.userData != nil {
+				excludedQuals = s.userData.GetExcludedQualities()
+			}
+			log.Infof("Cache Request: Applying series pipeline filters for '%s' with %d records (excludedQualities=%s)",
+				title, len(validRecords), excludedQuals)
+			filteredRecords, _ = s.seriesPipeline.ProcessCachedStreamRecords(validRecords, options)
+			log.Infof("Cache Request: Series pipeline filtered %d → %d records for '%s'",
+				len(validRecords), len(filteredRecords), title)
 		}
 	default:
 		log.Warnf("Cache Request: Unknown content type %s, using fallback filtering", contentType)

@@ -106,6 +106,7 @@ export default function DatabaseTab() {
       }
       try {
         const endpoint = safe.startsWith('series_') ? `/api/cache/series/${encodeURIComponent(safe)}` : `/api/cache/movies/${encodeURIComponent(safe)}`
+        // Note: Title parameter can be added here if available for title-based filtering
         const details = await api.get<any>(endpoint)
         const data = details.data || {}
         const fromEpisodes = Array.isArray(data.episodes) ? data.episodes : []

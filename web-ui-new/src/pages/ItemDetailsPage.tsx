@@ -92,10 +92,21 @@ const ItemDetailsPage: React.FC = () => {
   // Pre-cache mutation
   const cacheMutation = useMutation({
     mutationFn: async (item: {type: string, imdb_id: string, title: string}) => {
+      // Extract year from imdbData if available
+      let year: number | undefined
+      if (imdbData?.Year) {
+        // Parse year - could be "2025" or "2019-2023" for series
+        const yearMatch = imdbData.Year.match(/\d{4}/)
+        if (yearMatch) {
+          year = parseInt(yearMatch[0], 10)
+        }
+      }
+      
       const response = await api.post('/api/cache/request', {
         imdb_id: item.imdb_id,
         title: item.title,
-        content_type: item.type === 'series' ? 'series' : 'movie'
+        content_type: item.type === 'series' ? 'series' : 'movie',
+        year: year  // Include year from IMDB data
       })
       return response.data
     },
@@ -189,7 +200,14 @@ const ItemDetailsPage: React.FC = () => {
         cacheKey = `${type}_${imdbId}`
       }
       
-      const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`)
+      // Include title as query parameter for title-based filtering
+      const title = itemDetails?.title || ''
+      const params: any = {}
+      if (title) {
+        params.title = encodeURIComponent(title)
+      }
+      
+      const response = await api.get(`/api/cache/content/${encodeURIComponent(cacheKey)}`, params)
       
       if (response.data && response.data.data && response.data.data.torrents) {
         setTorrents(response.data.data.torrents)

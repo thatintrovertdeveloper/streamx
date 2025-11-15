@@ -26,6 +26,7 @@ type TMDBService struct {
 	database         *database.Database
 	prowlarrClient   *prowlarr.Prowlarr
 	cinemetaClient   *cinemeta.CineMeta
+	traktService     *TraktService // Reuse TraktService precache methods (which uses user settings)
 	userData         UserDataInterface
 	filteringService *FilteringService
 	moviePipeline    *MovieFilteringPipeline
@@ -97,41 +98,361 @@ func (ts *TMDBService) SetCinemetaClient(cinemetaClient *cinemeta.CineMeta) {
 	ts.cinemetaClient = cinemetaClient
 }
 
-// StartNightlyPreCaching starts the nightly TMDB pre-caching routine
+// SetTraktService sets the Trakt service for precaching (similar to CinemetaService)
+func (ts *TMDBService) SetTraktService(traktService *TraktService) {
+	ts.traktService = traktService
+}
+
+// StartNightlyPreCaching is deprecated - TMDB precaching is now handled by TraktService.RunNightlyPreCaching
+// This method is kept for backward compatibility but does nothing
 func (ts *TMDBService) StartNightlyPreCaching() {
+	log.Info("TMDB Service: StartNightlyPreCaching is deprecated - precaching is now handled by TraktService.RunNightlyPreCaching")
+}
+
+// CollectMovies collects all movie titles from TMDB sources without precaching
+func (ts *TMDBService) CollectMovies(collection *PrecacheCollection) {
 	if !ts.IsAvailable() {
-		log.Warn("TMDB Service: Nightly pre-caching not started - service not available")
+		log.Warnf("TMDB Service: Skipping CollectMovies - service not available (tmdbClient=%v, tmdbCache=%v, database=%v)",
+			ts.tmdbClient != nil, ts.tmdbCache != nil, ts.database != nil)
+		return
+	}
+	if ts.traktService == nil {
+		log.Warn("TMDB Service: Skipping CollectMovies - traktService not set")
+		return
+	}
+	log.Info("TMDB Service: Collecting movies...")
+
+	// Step 1: Collect all TMDB movies into a slice (without converting yet)
+	var allMovies []tmdb.TMDBMovie
+
+	// Collect popular movies
+	for page := 1; page <= 5; page++ {
+		if movies, err := ts.tmdbCache.GetPopularMovies(page); err == nil {
+			allMovies = append(allMovies, movies...)
+		}
+	}
+
+	// Collect top rated movies
+	for page := 1; page <= 5; page++ {
+		if movies, err := ts.tmdbCache.GetTopRatedMovies(page); err == nil {
+			allMovies = append(allMovies, movies...)
+		}
+	}
+
+	// Collect upcoming movies
+	for page := 1; page <= 3; page++ {
+		if movies, err := ts.tmdbCache.GetUpcomingMovies(page); err == nil {
+			allMovies = append(allMovies, movies...)
+		}
+	}
+
+	// Collect now playing movies
+	for page := 1; page <= 3; page++ {
+		if movies, err := ts.tmdbCache.GetNowPlayingMovies(page); err == nil {
+			allMovies = append(allMovies, movies...)
+		}
+	}
+
+	// Collect movies by genre
+	genres := map[string]int{
+		"Action": 28,
+		"Comedy": 35,
+		"Drama":  18,
+		"Horror": 27,
+		"Sci-Fi": 878,
+	}
+	for _, genreID := range genres {
+		for page := 1; page <= 2; page++ {
+			if movies, err := ts.tmdbCache.GetMoviesByGenre(genreID, page); err == nil {
+				allMovies = append(allMovies, movies...)
+			}
+		}
+	}
+
+	// Collect movies by year
+	currentYear := time.Now().Year()
+	for year := currentYear; year >= currentYear-2; year-- {
+		for page := 1; page <= 2; page++ {
+			if movies, err := ts.tmdbCache.GetMoviesByYear(year, page); err == nil {
+				allMovies = append(allMovies, movies...)
+			}
+		}
+	}
+
+	log.Infof("TMDB Service: Collected %d raw movies, processing in parallel batches...", len(allMovies))
+
+	// Step 2: Process movies in parallel batches with rate limiting
+	ts.processMoviesInParallel(allMovies, collection)
+}
+
+// CollectShows collects all show titles from TMDB sources without precaching
+func (ts *TMDBService) CollectShows(collection *PrecacheCollection) {
+	if !ts.IsAvailable() {
+		log.Warnf("TMDB Service: Skipping CollectShows - service not available (tmdbClient=%v, tmdbCache=%v, database=%v)",
+			ts.tmdbClient != nil, ts.tmdbCache != nil, ts.database != nil)
+		return
+	}
+	if ts.traktService == nil {
+		log.Warn("TMDB Service: Skipping CollectShows - traktService not set")
+		return
+	}
+	log.Info("TMDB Service: Collecting shows...")
+
+	// Step 1: Collect all TMDB shows into a slice (without converting yet)
+	var allShows []tmdb.TMDBTVShow
+
+	// Collect popular TV shows
+	for page := 1; page <= 5; page++ {
+		if shows, err := ts.tmdbCache.GetPopularTVShows(page); err == nil {
+			allShows = append(allShows, shows...)
+		}
+	}
+
+	// Collect top rated TV shows
+	for page := 1; page <= 5; page++ {
+		if shows, err := ts.tmdbCache.GetTopRatedTVShows(page); err == nil {
+			allShows = append(allShows, shows...)
+		}
+	}
+
+	// Collect on the air TV shows
+	for page := 1; page <= 3; page++ {
+		if shows, err := ts.tmdbCache.GetOnTheAirTVShows(page); err == nil {
+			allShows = append(allShows, shows...)
+		}
+	}
+
+	// Collect airing today TV shows
+	for page := 1; page <= 3; page++ {
+		if shows, err := ts.tmdbCache.GetAiringTodayTVShows(page); err == nil {
+			allShows = append(allShows, shows...)
+		}
+	}
+
+	// Collect TV shows by genre
+	genres := map[string]int{
+		"Action": 10759,
+		"Comedy": 35,
+		"Drama":  18,
+		"Horror": 9648,
+		"Sci-Fi": 10765,
+	}
+	for _, genreID := range genres {
+		for page := 1; page <= 2; page++ {
+			if shows, err := ts.tmdbCache.GetTVShowsByGenre(genreID, page); err == nil {
+				allShows = append(allShows, shows...)
+			}
+		}
+	}
+
+	log.Infof("TMDB Service: Collected %d raw shows, processing in parallel batches...", len(allShows))
+
+	// Step 2: Process shows in parallel batches with rate limiting
+	ts.processShowsInParallel(allShows, collection)
+}
+
+// processMoviesInParallel processes movies in parallel batches with rate limiting
+func (ts *TMDBService) processMoviesInParallel(movies []tmdb.TMDBMovie, collection *PrecacheCollection) {
+	if len(movies) == 0 {
 		return
 	}
 
-	log.Info("TMDB Service: Starting nightly pre-caching routine")
+	const (
+		maxConcurrency = 10              // Max concurrent workers
+		rateLimit      = 40              // Max requests per second
+		batchSize      = 100             // Process in batches of 100
+	)
 
-	// Calculate time until 2:00 AM
-	now := time.Now()
-	targetTime := time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
-	if targetTime.Before(now) {
-		targetTime = targetTime.Add(24 * time.Hour)
+	startTime := time.Now()
+	// Shared rate limiter: tick every 1/rateLimit seconds (25ms for 40 req/sec)
+	rateLimiter := time.NewTicker(time.Second / rateLimit)
+	defer rateLimiter.Stop()
+
+	semaphore := make(chan struct{}, maxConcurrency)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	processedCount := 0
+	successCount := 0
+
+	// Process in batches to show progress
+	for batchStart := 0; batchStart < len(movies); batchStart += batchSize {
+		batchEnd := batchStart + batchSize
+		if batchEnd > len(movies) {
+			batchEnd = len(movies)
+		}
+		batch := movies[batchStart:batchEnd]
+
+		for _, movie := range batch {
+			wg.Add(1)
+			semaphore <- struct{}{} // Acquire semaphore
+
+			go func(m tmdb.TMDBMovie) {
+				defer wg.Done()
+				defer func() { <-semaphore }() // Release semaphore
+
+				// Rate limiting: wait for next tick (shared across all workers)
+				<-rateLimiter.C
+
+				traktMovie := ts.convertTMDBMovieToTrakt(m)
+				if traktMovie != nil && traktMovie.IDs.IMDB != "" {
+					mu.Lock()
+					collection.AddMovie(traktMovie)
+					successCount++
+					mu.Unlock()
+				}
+
+				mu.Lock()
+				processedCount++
+				if processedCount%50 == 0 {
+					log.Infof("TMDB Service: Processed %d/%d movies (%d with IMDB IDs)", processedCount, len(movies), successCount)
+				}
+				mu.Unlock()
+			}(movie)
+		}
+
+		// Wait for batch to complete before starting next batch
+		wg.Wait()
 	}
-	duration := targetTime.Sub(now)
 
-	log.Infof("TMDB Service: Next TMDB pre-caching scheduled in %v at %v", duration, targetTime.Format("2006-01-02 15:04:05"))
+	duration := time.Since(startTime)
+	log.Infof("TMDB Service: Completed processing %d movies in %v (%d with IMDB IDs, %.1f req/sec)",
+		len(movies), duration, successCount, float64(len(movies))/duration.Seconds())
+}
 
-	// Wait until 2:00 AM
-	time.Sleep(duration)
-
-	// Run pre-caching every 24 hours
-	ticker := time.NewTicker(24 * time.Hour)
-	defer ticker.Stop()
-
-	for {
-		log.Info("TMDB Service: Starting scheduled TMDB pre-caching")
-		ts.PreCacheTMDBMovies()
-		ts.PreCacheTMDBShows()
-		log.Info("TMDB Service: Scheduled TMDB pre-caching completed")
-
-		// Wait for next tick
-		<-ticker.C
+// processShowsInParallel processes shows in parallel batches with rate limiting
+func (ts *TMDBService) processShowsInParallel(shows []tmdb.TMDBTVShow, collection *PrecacheCollection) {
+	if len(shows) == 0 {
+		return
 	}
+
+	const (
+		maxConcurrency = 10              // Max concurrent workers
+		rateLimit      = 40              // Max requests per second
+		batchSize      = 100             // Process in batches of 100
+	)
+
+	startTime := time.Now()
+	// Shared rate limiter: tick every 1/rateLimit seconds (25ms for 40 req/sec)
+	rateLimiter := time.NewTicker(time.Second / rateLimit)
+	defer rateLimiter.Stop()
+
+	semaphore := make(chan struct{}, maxConcurrency)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	processedCount := 0
+	successCount := 0
+
+	// Process in batches to show progress
+	for batchStart := 0; batchStart < len(shows); batchStart += batchSize {
+		batchEnd := batchStart + batchSize
+		if batchEnd > len(shows) {
+			batchEnd = len(shows)
+		}
+		batch := shows[batchStart:batchEnd]
+
+		for _, show := range batch {
+			wg.Add(1)
+			semaphore <- struct{}{} // Acquire semaphore
+
+			go func(s tmdb.TMDBTVShow) {
+				defer wg.Done()
+				defer func() { <-semaphore }() // Release semaphore
+
+				// Rate limiting: wait for next tick (shared across all workers)
+				<-rateLimiter.C
+
+				traktShow := ts.convertTMDBShowToTrakt(s)
+				if traktShow != nil && traktShow.IDs.IMDB != "" {
+					mu.Lock()
+					collection.AddShow(traktShow)
+					successCount++
+					mu.Unlock()
+				}
+
+				mu.Lock()
+				processedCount++
+				if processedCount%50 == 0 {
+					log.Infof("TMDB Service: Processed %d/%d shows (%d with IMDB IDs)", processedCount, len(shows), successCount)
+				}
+				mu.Unlock()
+			}(show)
+		}
+
+		// Wait for batch to complete before starting next batch
+		wg.Wait()
+	}
+
+	duration := time.Since(startTime)
+	log.Infof("TMDB Service: Completed processing %d shows in %v (%d with IMDB IDs, %.1f req/sec)",
+		len(shows), duration, successCount, float64(len(shows))/duration.Seconds())
+}
+
+// convertTMDBMovieToTrakt converts a TMDB movie to TraktMovie format and resolves IMDB ID
+func (ts *TMDBService) convertTMDBMovieToTrakt(movie tmdb.TMDBMovie) *trakt.TraktMovie {
+	traktMovie := &trakt.TraktMovie{
+		Title: movie.Title,
+		Year:  ts.extractYearFromDate(movie.ReleaseDate),
+		IDs: struct {
+			Trakt int    `json:"trakt"`
+			Slug  string `json:"slug"`
+			IMDB  string `json:"imdb"`
+			TMDB  int    `json:"tmdb"`
+		}{
+			TMDB: movie.ID,
+		},
+	}
+
+	// Try to get IMDB ID from TMDB external IDs first (faster, direct API call)
+	if ts.tmdbClient != nil {
+		if externalIDs, err := ts.tmdbClient.GetMovieExternalIDs(movie.ID); err == nil && externalIDs != nil && externalIDs.IMDBID != "" {
+			traktMovie.IDs.IMDB = externalIDs.IMDBID
+			return traktMovie
+		}
+	}
+
+	// Fallback to Cinemeta if TMDB external IDs don't have IMDB ID
+	if ts.cinemetaClient != nil {
+		tmdbIDStr := strconv.Itoa(movie.ID)
+		if metaInfoFromCine, err := ts.cinemetaClient.GetMovieById(tmdbIDStr); err == nil && metaInfoFromCine != nil {
+			traktMovie.IDs.IMDB = fmt.Sprintf("tt%d", metaInfoFromCine.IMDBID)
+		}
+	}
+
+	return traktMovie
+}
+
+// convertTMDBShowToTrakt converts a TMDB TV show to TraktShow format and resolves IMDB ID
+func (ts *TMDBService) convertTMDBShowToTrakt(show tmdb.TMDBTVShow) *trakt.TraktShow {
+	traktShow := &trakt.TraktShow{
+		Title: show.Name,
+		Year:  ts.extractYearFromDate(show.FirstAirDate),
+		IDs: struct {
+			Trakt int    `json:"trakt"`
+			Slug  string `json:"slug"`
+			IMDB  string `json:"imdb"`
+			TMDB  int    `json:"tmdb"`
+			TVDB  int    `json:"tvdb"`
+		}{
+			TMDB: show.ID,
+		},
+	}
+
+	// Try to get IMDB ID from Cinemeta using TMDB ID
+	if ts.cinemetaClient != nil {
+		tmdbIDStr := strconv.Itoa(show.ID)
+		if metaInfoFromCine, err := ts.cinemetaClient.GetSeriesById(tmdbIDStr); err == nil && metaInfoFromCine != nil {
+			traktShow.IDs.IMDB = fmt.Sprintf("tt%d", metaInfoFromCine.IMDBID)
+		}
+	}
+
+	// Fallback to TMDB external IDs if Cinemeta does not provide an IMDB ID
+	if traktShow.IDs.IMDB == "" && ts.tmdbClient != nil {
+		if externalIDs, err := ts.tmdbClient.GetTVExternalIDs(show.ID); err == nil && externalIDs != nil && externalIDs.IMDBID != "" {
+			traktShow.IDs.IMDB = externalIDs.IMDBID
+		}
+	}
+
+	return traktShow
 }
 
 // PreCacheTMDBMovies pre-caches movies from TMDB

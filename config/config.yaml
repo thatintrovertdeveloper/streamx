@@ -4,7 +4,7 @@ downloads:
     enabled: false
     mode: whitelist
     tags: private
-logLevel: info
+logLevel: debug
 prowlarr:
     apiKey: 65da93ff12bc41ae9572f9a77c5f0492
     tags: ""

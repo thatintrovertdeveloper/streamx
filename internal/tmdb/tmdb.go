@@ -50,6 +50,11 @@ type TMDBTVShow struct {
 	OriginCountry    []string `json:"origin_country"`
 }
 
+// TMDBMovieExternalIDs represents external IDs for a movie
+type TMDBMovieExternalIDs struct {
+	IMDBID string `json:"imdb_id"`
+}
+
 // TMDBTVExternalIDs represents external IDs for a TV show
 type TMDBTVExternalIDs struct {
 	IMDBID string `json:"imdb_id"`
@@ -421,6 +426,31 @@ func (t *TMDB) GetTVShowsByGenre(genreID int, page int) ([]TMDBTVShow, error) {
 
 	log.Infof("TMDB: Retrieved %d TV shows for genre %d from page %d", len(response.Results), genreID, page)
 	return response.Results, nil
+}
+
+// GetMovieExternalIDs fetches the external IDs (including IMDB ID) for a movie
+func (t *TMDB) GetMovieExternalIDs(movieID int) (*TMDBMovieExternalIDs, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Debugf("TMDB: Fetching external IDs for movie %d", movieID)
+
+	var response TMDBMovieExternalIDs
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetResult(&response).
+		Get(fmt.Sprintf("/movie/%d/external_ids", movieID))
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch external IDs for movie %d: %v", movieID, err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	return &response, nil
 }
 
 // GetTVExternalIDs fetches the external IDs (including IMDB ID) for a TV show

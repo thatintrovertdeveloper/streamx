@@ -135,8 +135,8 @@ func (fp *FilteringPipeline) ProcessTorrents(
 			log.Debugf("FilteringPipeline: No records passed filtering, applying fallback to %d original records", len(originalRecords))
 		}
 
-		// Use stored original records for fallback
-		records = fp.filteringService.FallbackTop(originalRecords, options.ContentType, options.ContentID, fp.getTopN(options))
+		// Use stored original records for fallback (pass userData to respect excluded qualities)
+		records = fp.filteringService.FallbackTop(originalRecords, options.ContentType, options.ContentID, fp.getTopN(options), fp.userData)
 		result.AppliedFallback = true
 
 		if options.LogFiltering {
@@ -156,8 +156,16 @@ func (fp *FilteringPipeline) ProcessTorrents(
 
 	// Step 5: Apply top N limiting (after score filtering)
 	topN := fp.getTopN(options)
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline: Applying topN=%d (after score filtering, %d records remaining)", topN, len(records))
+	}
 	if topN > 0 && len(records) > topN {
 		records = records[:topN]
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: Pruned to topN=%d records", len(records))
+		}
+	} else if options.LogFiltering && len(records) > 0 {
+		log.Debugf("FilteringPipeline: Only %d records remaining after filtering (topN=%d requested), keeping all", len(records), topN)
 	}
 
 	// Step 6: Fallback if score filtering removed all results
@@ -166,7 +174,7 @@ func (fp *FilteringPipeline) ProcessTorrents(
 			log.Debugf("FilteringPipeline: Score filtering removed all records, applying fallback to %d original records", len(originalRecords))
 		}
 		// Use fallback but still apply top N
-		records = fp.filteringService.FallbackTop(originalRecords, options.ContentType, options.ContentID, topN)
+		records = fp.filteringService.FallbackTop(originalRecords, options.ContentType, options.ContentID, topN, fp.userData)
 		result.AppliedFallback = true
 		if options.LogFiltering {
 			log.Debugf("FilteringPipeline: Fallback returned %d records after score filtering", len(records))
@@ -213,18 +221,33 @@ func (fp *FilteringPipeline) ProcessCachedStreamRecords(
 // getTopN returns the top N value to use, considering user config and options
 func (fp *FilteringPipeline) getTopN(options FilteringOptions) int {
 	if options.TopN > 0 {
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline.getTopN: Using options.TopN=%d", options.TopN)
+		}
 		return options.TopN
 	}
 
 	if fp.userData != nil {
 		if v := fp.userData.GetPruneTopN(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				if options.LogFiltering {
+					log.Debugf("FilteringPipeline.getTopN: Using userData.GetPruneTopN()=%s (parsed as %d)", v, n)
+				}
 				return n
+			} else if options.LogFiltering {
+				log.Debugf("FilteringPipeline.getTopN: Failed to parse GetPruneTopN()='%s': %v", v, err)
 			}
+		} else if options.LogFiltering {
+			log.Debugf("FilteringPipeline.getTopN: userData.GetPruneTopN() returned empty string")
 		}
+	} else if options.LogFiltering {
+		log.Debugf("FilteringPipeline.getTopN: fp.userData is nil")
 	}
 
 	// Default fallback
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline.getTopN: Using default fallback=5")
+	}
 	return 5
 }
 

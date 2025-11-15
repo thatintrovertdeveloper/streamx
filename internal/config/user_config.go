@@ -43,11 +43,11 @@ func DefaultUserConfig() *UserConfig {
 		MinSizeGB:         0.5,  // 0.5GB minimum to avoid low quality
 		MaxSizeGB:         25.0, // 25GB maximum to avoid oversized files
 		MinSeeders:        10,   // 10 seeders minimum for reliability
-		ExcludedQualities: []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "tc", "ppvrip", "r5", "vhsscr"},
+		ExcludedQualities: []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "hdts", "tc", "telecine", "ppvrip", "r5", "vhsscr", "ts hc", "ts-hc"},
 		SearchTimeout:     60,        // 60 seconds for good balance
 		SortMethod:        "quality", // Quality score method
 		PruneTopN:         5,         // Keep top 5 torrents per cache entry
-		MinScore:          -999,      // Sentinel value: not set (will default to 30.0 in ApplyDefaults)
+		MinScore:          30.0,      // Minimum quality score
 		CacheMinSeeders:   10,        // Minimum seeders for cache optimization
 	}
 }
@@ -92,13 +92,9 @@ func (uc *UserConfig) ApplyDefaults() {
 	if uc.PruneTopN == 0 {
 		uc.PruneTopN = defaults.PruneTopN
 	}
-	// MinScore: only apply default if not explicitly set
-	// Allow 0 or negative values to disable score filtering
-	// Use a sentinel value (-999) to track if it was never set
-	if uc.MinScore == -999 {
-		uc.MinScore = 30.0 // Default threshold
+	if uc.MinScore == 0 {
+		uc.MinScore = defaults.MinScore
 	}
-	// If MinScore is 0 or negative (< 0), keep it as-is (means disabled)
 	if uc.CacheMinSeeders == 0 {
 		uc.CacheMinSeeders = defaults.CacheMinSeeders
 	}
@@ -106,9 +102,7 @@ func (uc *UserConfig) ApplyDefaults() {
 
 // FromYAMLConfig creates UserConfig from YAML configuration
 func FromYAMLConfig(yamlConfig Config) *UserConfig {
-	config := &UserConfig{
-		MinScore: -999, // Sentinel: not set yet
-	}
+	config := &UserConfig{}
 
 	// Prowlarr settings
 	if prowlarr, ok := yamlConfig["prowlarr"].(map[string]interface{}); ok {
@@ -176,37 +170,12 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		}
 		if pruneTopN, ok := cache["pruneTopN"].(int); ok {
 			config.PruneTopN = pruneTopN
-		} else if pruneTopNStr, ok := cache["pruneTopN"].(string); ok {
-			// Also support string format in YAML
-			if val, err := strconv.Atoi(pruneTopNStr); err == nil && val > 0 {
-				config.PruneTopN = val
-			}
 		}
 		if minScore, ok := cache["minScore"].(float64); ok {
-			// Allow 0 or negative values to disable score filtering
 			config.MinScore = minScore
-		} else if minScoreStr, ok := cache["minScore"].(string); ok {
-			// Also support string format in YAML
-			if val, err := strconv.ParseFloat(minScoreStr, 64); err == nil {
-				config.MinScore = val
-			}
 		}
 		if cacheMinSeeders, ok := cache["cacheMinSeeders"].(int); ok {
 			config.CacheMinSeeders = cacheMinSeeders
-		}
-	}
-	
-	// Backward compatibility: also check search section for pruneTopN (if not found in cache)
-	if config.PruneTopN == 0 {
-		if search, ok := yamlConfig["search"].(map[string]interface{}); ok {
-			if pruneTopN, ok := search["pruneTopN"].(int); ok {
-				config.PruneTopN = pruneTopN
-			} else if pruneTopNStr, ok := search["pruneTopN"].(string); ok {
-				// Support string format in YAML
-				if val, err := strconv.Atoi(pruneTopNStr); err == nil && val > 0 {
-					config.PruneTopN = val
-				}
-			}
 		}
 	}
 
@@ -272,8 +241,9 @@ func (uc *UserConfig) Validate() error {
 	if uc.PruneTopN < 1 {
 		return fmt.Errorf("prune_top_n must be at least 1")
 	}
-	// Allow negative values or 0 to disable score filtering
-	// No validation needed for MinScore - negative/0 = disabled, positive = enabled
+	if uc.MinScore < 0 {
+		return fmt.Errorf("min_score cannot be negative")
+	}
 
 	validSortMethods := []string{"quality", "size", "seeders", "resolution", "date"}
 	if !contains(validSortMethods, uc.SortMethod) {
@@ -290,7 +260,15 @@ func (uc *UserConfig) GetExcludedQualitiesString() string {
 
 // SetExcludedQualitiesFromString sets excluded qualities from comma-separated string
 func (uc *UserConfig) SetExcludedQualitiesFromString(qualities string) {
-	uc.ExcludedQualities = parseCommaSeparatedString(qualities)
+	if qualities == "" {
+		uc.ExcludedQualities = []string{}
+		return
+	}
+	uc.ExcludedQualities = strings.Split(qualities, ",")
+	// Trim whitespace from each quality
+	for i, quality := range uc.ExcludedQualities {
+		uc.ExcludedQualities[i] = strings.TrimSpace(quality)
+	}
 }
 
 // Clone creates a deep copy of the UserConfig
