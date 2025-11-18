@@ -105,7 +105,7 @@ func (t *TMDB) GetPopularMovies(page int) ([]TMDBMovie, error) {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Infof("TMDB: Fetching popular movies (page: %d)", page)
+	log.Debugf("TMDB: Fetching popular movies (page: %d)", page)
 
 	var response TMDBResponse
 	resp, err := t.client.R().
@@ -122,7 +122,7 @@ func (t *TMDB) GetPopularMovies(page int) ([]TMDBMovie, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
-	log.Infof("TMDB: Retrieved %d popular movies from page %d", len(response.Results), page)
+	log.Debugf("TMDB: Retrieved %d popular movies from page %d", len(response.Results), page)
 	return response.Results, nil
 }
 
@@ -159,7 +159,7 @@ func (t *TMDB) GetUpcomingMovies(page int) ([]TMDBMovie, error) {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Infof("TMDB: Fetching upcoming movies (page: %d)", page)
+	log.Debugf("TMDB: Fetching upcoming movies (page: %d)", page)
 
 	var response TMDBResponse
 	resp, err := t.client.R().
@@ -176,7 +176,7 @@ func (t *TMDB) GetUpcomingMovies(page int) ([]TMDBMovie, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
-	log.Infof("TMDB: Retrieved %d upcoming movies from page %d", len(response.Results), page)
+	log.Debugf("TMDB: Retrieved %d upcoming movies from page %d", len(response.Results), page)
 	return response.Results, nil
 }
 
@@ -213,7 +213,7 @@ func (t *TMDB) GetTrendingMovies(page int) ([]TMDBMovie, error) {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Infof("TMDB: Fetching trending movies (page: %d)", page)
+	log.Debugf("TMDB: Fetching trending movies (page: %d)", page)
 
 	var response TMDBResponse
 	resp, err := t.client.R().
@@ -230,7 +230,7 @@ func (t *TMDB) GetTrendingMovies(page int) ([]TMDBMovie, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
-	log.Infof("TMDB: Retrieved %d trending movies from page %d", len(response.Results), page)
+	log.Debugf("TMDB: Retrieved %d trending movies from page %d", len(response.Results), page)
 	return response.Results, nil
 }
 
@@ -325,7 +325,7 @@ func (t *TMDB) GetPopularTVShows(page int) ([]TMDBTVShow, error) {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Infof("TMDB: Fetching popular TV shows (page: %d)", page)
+	log.Debugf("TMDB: Fetching popular TV shows (page: %d)", page)
 
 	var response TMDBTVResponse
 	resp, err := t.client.R().
@@ -342,7 +342,7 @@ func (t *TMDB) GetPopularTVShows(page int) ([]TMDBTVShow, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
-	log.Infof("TMDB: Retrieved %d popular TV shows from page %d", len(response.Results), page)
+	log.Debugf("TMDB: Retrieved %d popular TV shows from page %d", len(response.Results), page)
 	return response.Results, nil
 }
 
@@ -379,7 +379,7 @@ func (t *TMDB) GetTrendingTVShows(page int) ([]TMDBTVShow, error) {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Infof("TMDB: Fetching trending TV shows (page: %d)", page)
+	log.Debugf("TMDB: Fetching trending TV shows (page: %d)", page)
 
 	var response TMDBTVResponse
 	resp, err := t.client.R().
@@ -396,7 +396,7 @@ func (t *TMDB) GetTrendingTVShows(page int) ([]TMDBTVShow, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
-	log.Infof("TMDB: Retrieved %d trending TV shows from page %d", len(response.Results), page)
+	log.Debugf("TMDB: Retrieved %d trending TV shows from page %d", len(response.Results), page)
 	return response.Results, nil
 }
 
@@ -406,7 +406,7 @@ func (t *TMDB) GetOnTheAirTVShows(page int) ([]TMDBTVShow, error) {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Infof("TMDB: Fetching on the air TV shows (page: %d)", page)
+	log.Debugf("TMDB: Fetching on the air TV shows (page: %d)", page)
 
 	var response TMDBTVResponse
 	resp, err := t.client.R().
@@ -423,7 +423,7 @@ func (t *TMDB) GetOnTheAirTVShows(page int) ([]TMDBTVShow, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
-	log.Infof("TMDB: Retrieved %d on the air TV shows from page %d", len(response.Results), page)
+	log.Debugf("TMDB: Retrieved %d on the air TV shows from page %d", len(response.Results), page)
 	return response.Results, nil
 }
 

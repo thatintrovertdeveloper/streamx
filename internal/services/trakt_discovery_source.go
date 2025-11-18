@@ -8,6 +8,7 @@ import (
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/trakt"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // TraktDiscoverySource implements DiscoverySource for Trakt
@@ -290,7 +291,12 @@ func (t *TraktDiscoverySource) convertMovieToDiscoveryItem(movie *trakt.TraktMov
 	// Check cache status (deferred to avoid excessive DB queries - can be done in batch later)
 	// For now, set cache key but don't check status to avoid N+1 query problem
 	if item.IMDBID != "" {
-		item.CacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
+		// Normalize IMDB ID for cache key to ensure consistency
+		if normalizedID, err := utils.NormalizeIMDBID(item.IMDBID); err == nil && normalizedID != "" {
+			item.CacheKey = fmt.Sprintf("movie_%s", normalizedID)
+		} else {
+			item.CacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
+		}
 		// Cache status check can be done in batch after all items are collected
 		item.HasCache = false // Will be set later if needed
 	}
@@ -342,7 +348,12 @@ func (t *TraktDiscoverySource) convertShowToDiscoveryItem(show *trakt.TraktShow)
 	// Check cache status (deferred to avoid excessive DB queries - can be done in batch later)
 	// For now, set cache key but don't check status to avoid N+1 query problem
 	if item.IMDBID != "" {
-		item.CacheKey = fmt.Sprintf("series_%s", item.IMDBID)
+		// Normalize IMDB ID for cache key to ensure consistency
+		if normalizedID, err := utils.NormalizeIMDBID(item.IMDBID); err == nil && normalizedID != "" {
+			item.CacheKey = fmt.Sprintf("series_%s", normalizedID)
+		} else {
+			item.CacheKey = fmt.Sprintf("series_%s", item.IMDBID)
+		}
 		// Cache status check can be done in batch after all items are collected
 		item.HasCache = false // Will be set later if needed
 	}

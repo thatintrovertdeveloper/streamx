@@ -11,6 +11,7 @@ import (
 	"gitlab.com/dx616b/streamx/internal/database"
 	"gitlab.com/dx616b/streamx/internal/trakt"
 	"gitlab.com/dx616b/streamx/internal/tmdb"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 // TMDBDiscoverySource implements DiscoverySource for TMDB
@@ -332,11 +333,29 @@ func (t *TMDBDiscoverySource) GetAnticipated(ctx context.Context, contentType st
 		}
 	}
 
-	// For series, TMDB doesn't have an "anticipated" equivalent, so return empty
-	if contentType == "series" {
-		return []DiscoveryItem{}, nil
+	// For series, use "on the air" as an anticipated equivalent
+	if contentType == "series" || contentType == "" {
+		for page := 1; page <= pagesNeeded && len(items) < limit; page++ {
+			shows, err := t.tmdbCache.GetOnTheAirTVShows(page)
+			if err != nil {
+				log.Warnf("TMDBDiscoverySource: Failed to get on the air shows page %d: %v", page, err)
+				continue
+			}
+			for _, show := range shows {
+				if len(items) >= limit {
+					break
+				}
+				item := t.convertShowToDiscoveryItem(show)
+				if item != nil {
+					items = append(items, *item)
+				}
+			}
+		}
 	}
 
+	if len(items) == 0 {
+		return []DiscoveryItem{}, nil
+	}
 	return items[:min(len(items), limit)], nil
 }
 
@@ -440,7 +459,12 @@ func (t *TMDBDiscoverySource) convertMovieToDiscoveryItem(movie tmdb.TMDBMovie) 
 	// Check cache status (deferred to avoid excessive DB queries - can be done in batch later)
 	// For now, set cache key but don't check status to avoid N+1 query problem
 	if item.IMDBID != "" {
-		item.CacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
+		// Normalize IMDB ID for cache key to ensure consistency
+		if normalizedID, err := utils.NormalizeIMDBID(item.IMDBID); err == nil && normalizedID != "" {
+			item.CacheKey = fmt.Sprintf("movie_%s", normalizedID)
+		} else {
+			item.CacheKey = fmt.Sprintf("movie_%s", item.IMDBID)
+		}
 		// Cache status check can be done in batch after all items are collected
 		item.HasCache = false // Will be set later if needed
 	}
@@ -500,7 +524,12 @@ func (t *TMDBDiscoverySource) convertShowToDiscoveryItem(show tmdb.TMDBTVShow) *
 	// Check cache status (deferred to avoid excessive DB queries - can be done in batch later)
 	// For now, set cache key but don't check status to avoid N+1 query problem
 	if item.IMDBID != "" {
-		item.CacheKey = fmt.Sprintf("series_%s", item.IMDBID)
+		// Normalize IMDB ID for cache key to ensure consistency
+		if normalizedID, err := utils.NormalizeIMDBID(item.IMDBID); err == nil && normalizedID != "" {
+			item.CacheKey = fmt.Sprintf("series_%s", normalizedID)
+		} else {
+			item.CacheKey = fmt.Sprintf("series_%s", item.IMDBID)
+		}
 		// Cache status check can be done in batch after all items are collected
 		item.HasCache = false // Will be set later if needed
 	}

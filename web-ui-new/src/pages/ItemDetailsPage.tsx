@@ -143,15 +143,12 @@ const ItemDetailsPage: React.FC = () => {
     queryKey: ['imdb-data', imdbIdForQuery],
     queryFn: async () => {
       if (!imdbIdForQuery) {
-        console.log('IMDB query: No IMDB ID provided')
         return null
       }
-      console.log('IMDB query: Fetching data for', imdbIdForQuery)
       try {
         const controller = new AbortController()
         const timeoutId = setTimeout(() => {
           controller.abort()
-          console.log('IMDB query: Request timeout after 15 seconds')
         }, 15000) // 15 second timeout
         
         try {
@@ -165,7 +162,6 @@ const ItemDetailsPage: React.FC = () => {
           }
           
           const data = await response.json()
-          console.log('IMDB query: Response received', data)
           
           if (data.Response === 'False') {
             console.error('IMDB query: API returned error', data.Error)
@@ -200,14 +196,6 @@ const ItemDetailsPage: React.FC = () => {
       console.error('IMDB query error:', imdbQuery.error)
     }
   }, [imdbQuery.data, imdbQuery.isError, imdbQuery.error])
-  
-  // Debug: Log when imdbIdForQuery changes
-  useEffect(() => {
-    if (imdbIdForQuery) {
-      console.log('IMDB ID for query set:', imdbIdForQuery)
-    }
-  }, [imdbIdForQuery])
-
 
   const handleRefresh = () => {
     if (!itemDetails) return
@@ -252,7 +240,7 @@ const ItemDetailsPage: React.FC = () => {
             }
           }
         } catch (tmdbError) {
-          console.log('TMDB API not available, falling back to YouTube search', tmdbError)
+          // TMDB API not available, falling back to YouTube search
         }
       }
       
@@ -261,65 +249,10 @@ const ItemDetailsPage: React.FC = () => {
         ? `${itemDetails.title} ${imdbData.Year.split('-')[0]} trailer`
         : `${itemDetails.title} trailer`
       
-      // Try multiple CORS proxy services as fallback
-      const proxies = [
-        `https://api.allorigins.win/get?url=${encodeURIComponent(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`)}`,
-        `https://corsproxy.io/?${encodeURIComponent(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`)}`,
-        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`)}`
-      ]
-      
-      let videoId: string | null = null
-      
-      for (const proxyUrl of proxies) {
-        try {
-          const response = await fetch(proxyUrl, {
-            method: 'GET',
-            headers: {
-              'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-            }
-          })
-          
-          if (!response.ok) continue
-          
-          // Handle both JSON and HTML responses
-          const contentType = response.headers.get('content-type') || ''
-          let html = ''
-          
-          if (contentType.includes('application/json')) {
-            const data = await response.json()
-            html = data.contents || data || ''
-          } else {
-            html = await response.text()
-          }
-          
-          if (!html) continue
-          
-          // Extract video ID from YouTube search results
-          const patterns = [
-            /"videoId":"([^"]{11})"/,
-            /watch\?v=([^"&]{11})/,
-            /\/embed\/([^"&?]{11})/,
-            /youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})/,
-            /"videoId"\s*:\s*"([^"]{11})"/
-          ]
-          
-          for (const pattern of patterns) {
-            const match = html.match(pattern)
-            if (match && match[1] && match[1].length === 11) {
-              videoId = match[1]
-              break
-            }
-          }
-          
-          if (videoId) break
-        } catch (err) {
-          console.log('Proxy attempt failed, trying next...', err)
-          continue
-        }
-      }
-      
-      if (videoId) {
-        setTrailerVideoId(videoId)
+      // Use backend endpoint to avoid CORS issues
+      const response = await api.get('/api/youtube/trailer', { q: searchQuery })
+      if (response.data && response.data.videoId) {
+        setTrailerVideoId(response.data.videoId)
       } else {
         setTrailerVideoId(null)
       }

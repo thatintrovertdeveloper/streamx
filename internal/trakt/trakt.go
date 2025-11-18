@@ -199,7 +199,7 @@ func (t *Trakt) IsConfigured() bool {
 
 // GetTrendingMovies fetches trending movies from Trakt with pagination support
 func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
-	log.Infof("Trakt: Fetching %d trending movies", limit)
+	log.Debugf("Trakt: Fetching %d trending movies", limit)
 
 	var allMovies []*TraktMovie
 	page := 1
@@ -404,13 +404,13 @@ func (t *Trakt) GetTrendingMovies(limit int) ([]*TraktMovie, error) {
 		}
 	}
 
-	log.Infof("Trakt: Successfully fetched %d trending movies", len(allMovies))
+	log.Debugf("Trakt: Successfully fetched %d trending movies", len(allMovies))
 	return allMovies, nil
 }
 
 // GetTrendingShows fetches trending TV shows from Trakt with pagination support
 func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
-	log.Infof("Trakt: Fetching %d trending shows", limit)
+	log.Debugf("Trakt: Fetching %d trending shows", limit)
 
 	var allShows []*TraktShow
 	page := 1
@@ -468,13 +468,13 @@ func (t *Trakt) GetTrendingShows(limit int) ([]*TraktShow, error) {
 		}
 	}
 
-	log.Infof("Trakt: Successfully fetched %d trending shows", len(allShows))
+	log.Debugf("Trakt: Successfully fetched %d trending shows", len(allShows))
 	return allShows, nil
 }
 
 // GetPopularMovies fetches popular movies from Trakt with pagination support
 func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
-	log.Infof("Trakt: Fetching %d popular movies", limit)
+	log.Debugf("Trakt: Fetching %d popular movies", limit)
 
 	var allMovies []*TraktMovie
 	page := 1
@@ -675,13 +675,13 @@ func (t *Trakt) GetPopularMovies(limit int) ([]*TraktMovie, error) {
 		}
 	}
 
-	log.Infof("Trakt: Successfully fetched %d popular movies", len(allMovies))
+	log.Debugf("Trakt: Successfully fetched %d popular movies", len(allMovies))
 	return allMovies, nil
 }
 
 // GetPopularShows fetches popular TV shows from Trakt with pagination support
 func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
-	log.Infof("Trakt: Fetching %d popular shows", limit)
+	log.Debugf("Trakt: Fetching %d popular shows", limit)
 
 	var allShows []*TraktShow
 	page := 1
@@ -725,7 +725,7 @@ func (t *Trakt) GetPopularShows(limit int) ([]*TraktShow, error) {
 		}
 	}
 
-	log.Infof("Trakt: Successfully fetched %d popular shows", len(allShows))
+	log.Debugf("Trakt: Successfully fetched %d popular shows", len(allShows))
 	return allShows, nil
 }
 
@@ -1668,7 +1668,7 @@ func (t *Trakt) GetPopularMoviesWithFilters(limit int, genres, years, languages,
 		limit = 50
 	}
 
-	log.Infof("Trakt: Fetching %d popular movies with filters (genres: %s, years: %s, languages: %s, ratings: %s)",
+	log.Debugf("Trakt: Fetching %d popular movies with filters (genres: %s, years: %s, languages: %s, ratings: %s)",
 		limit, genres, years, languages, ratings)
 
 	var allMovies []*TraktMovie
@@ -1856,7 +1856,7 @@ func (t *Trakt) GetPopularMoviesWithFilters(limit int, genres, years, languages,
 		}
 	}
 
-	log.Infof("Trakt: Retrieved %d popular movies with filters", len(allMovies))
+	log.Debugf("Trakt: Retrieved %d popular movies with filters", len(allMovies))
 	return allMovies[:utils.Min(len(allMovies), limit)], nil
 }
 
@@ -1870,7 +1870,7 @@ func (t *Trakt) GetPopularShowsWithFilters(limit int, genres, years, languages, 
 		limit = 50
 	}
 
-	log.Infof("Trakt: Fetching %d popular shows with filters (genres: %s, years: %s, languages: %s, ratings: %s)",
+	log.Debugf("Trakt: Fetching %d popular shows with filters (genres: %s, years: %s, languages: %s, ratings: %s)",
 		limit, genres, years, languages, ratings)
 
 	var allShows []*TraktShow
@@ -2064,6 +2064,6 @@ func (t *Trakt) GetPopularShowsWithFilters(limit int, genres, years, languages, 
 		}
 	}
 
-	log.Infof("Trakt: Retrieved %d popular shows with filters", len(allShows))
+	log.Debugf("Trakt: Retrieved %d popular shows with filters", len(allShows))
 	return allShows[:utils.Min(len(allShows), limit)], nil
 }

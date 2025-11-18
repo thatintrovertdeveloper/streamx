@@ -19,7 +19,6 @@ export default function SettingsTab() {
   const [lastSaved, setLastSaved] = React.useState<any>(null)
   const [errors, setErrors] = React.useState<string[]>([])
   const [toast, setToast] = React.useState<string | null>(null)
-  const [activeTab, setActiveTab] = React.useState<'settings' | 'docs'>('settings')
   const [pruneDialogOpen, setPruneDialogOpen] = React.useState(false)
   const [pruneWorking, setPruneWorking] = React.useState(false)
   const [precacheDialogOpen, setPrecacheDialogOpen] = React.useState(false)
@@ -394,20 +393,6 @@ export default function SettingsTab() {
       <div className="tab-header">
         <h2>Settings</h2>
         <p>Configure your StreamX instance</p>
-        <div className="tab-nav">
-          <button 
-            className={activeTab === 'settings' ? 'active' : ''} 
-            onClick={() => setActiveTab('settings')}
-          >
-            Configuration
-          </button>
-          <button 
-            className={activeTab === 'docs' ? 'active' : ''} 
-            onClick={() => setActiveTab('docs')}
-          >
-            API Documentation
-          </button>
-        </div>
       </div>
 
       {cfg.isLoading ? (
@@ -416,10 +401,8 @@ export default function SettingsTab() {
           <p>Loading configuration...</p>
         </div>
       ) : (
-        <>
-          {activeTab === 'settings' && (
-            <div className="settings-content">
-              <div className="settings-grid">
+        <div className="settings-content">
+          <div className="settings-grid">
             <SettingsSection title="Prowlarr">
               <SettingsRow label="URL">
                 <Input value={form.pUrl||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pUrl', e.target.value)} placeholder="http://prowlarr:9696"/>
@@ -691,15 +674,7 @@ export default function SettingsTab() {
               </div>
             </SettingsSection>
           </div>
-            </div>
-          )}
-          
-          {activeTab === 'docs' && (
-            <div className="docs-content">
-              <DocsPage />
-            </div>
-          )}
-        </>
+        </div>
       )}
       <ConfirmationDialog
         isOpen={pruneDialogOpen}
@@ -739,117 +714,4 @@ function SettingsRow({ label, children }: { label: string; children: React.React
 
 function Input(props: any) {
   return <input {...props} className="settings-input" />
-}
-
-function DocsPage() {
-  const apiEndpoints = [
-    {
-      category: "Trakt API",
-      endpoints: [
-        { method: "GET", path: "/trakt/trending", description: "Get trending movies/shows", params: "?type=movies&limit=20" },
-        { method: "GET", path: "/trakt/popular", description: "Get popular movies/shows", params: "?type=movies&limit=20" },
-        { method: "GET", path: "/trakt/anticipated", description: "Get anticipated movies/shows", params: "?type=movies&limit=20" },
-        { method: "GET", path: "/trakt/search", description: "Search movies/shows", params: "?q=query&type=movie&limit=25&strict=false" },
-        { method: "GET", path: "/trakt/debug", description: "Debug Trakt configuration" }
-      ]
-    },
-    {
-      category: "TMDB API",
-      endpoints: [
-        { method: "GET", path: "/api/tmdb/images/:tmdbId", description: "Get TMDB images for movie/show (cached)", params: "?type=movie" },
-        { method: "DELETE", path: "/api/tmdb/images/cache", description: "Clear TMDB images cache", params: "?tmdb_id=123&type=movie (optional)" }
-      ]
-    },
-    {
-      category: "Cache Management",
-      endpoints: [
-        { method: "GET", path: "/api/cache/stats", description: "Get cache statistics" },
-        { method: "GET", path: "/api/cache/content", description: "Get cached content", params: "?page=1&limit=20&type=movie&search=query" },
-        { method: "GET", path: "/api/cache/content/:cacheKey", description: "Get specific cached item details" },
-        { method: "DELETE", path: "/api/cache/content/:cacheKey", description: "Delete cached content" },
-        { method: "DELETE", path: "/api/cache/clear", description: "Clear all cache" },
-        { method: "POST", path: "/cache-refresh", description: "Refresh cache", params: "?type=trakt" },
-        { method: "POST", path: "/api/cache/cleanup-duplicates", description: "Cleanup duplicate cache entries" },
-        { method: "POST", path: "/api/cache/cleanup-ambiguous-series", description: "Cleanup ambiguous series entries" },
-        { method: "POST", path: "/api/cache/fix-corrupted-imdb-ids", description: "Fix corrupted IMDB IDs (with colons)" },
-        { method: "POST", path: "/api/cache/fix-malformed-imdb-ids", description: "Fix malformed IMDB IDs (wrong format)" },
-        { method: "POST", path: "/api/cache/fix-all-issues", description: "Fix all cache issues (comprehensive cleanup)" },
-        { method: "POST", path: "/api/cache/force-precache-refresh", description: "Force refresh all precached content" },
-        { method: "POST", path: "/api/cache/force-refresh-movies", description: "Force refresh movies only" },
-        { method: "POST", path: "/api/cache/force-refresh-shows", description: "Force refresh shows only" }
-      ]
-    },
-    {
-      category: "Configuration",
-      endpoints: [
-        { method: "GET", path: "/api/v1/config/yaml", description: "Get YAML configuration" },
-        { method: "POST", path: "/api/v1/config/yaml", description: "Save YAML configuration" },
-        { method: "GET", path: "/api/v1/config/validate", description: "Validate configuration file" },
-        { method: "POST", path: "/config/reload", description: "Reload configuration" },
-        { method: "GET", path: "/debug/config", description: "Debug configuration" }
-      ]
-    },
-    {
-      category: "System",
-      endpoints: [
-        { method: "GET", path: "/api/v1/system/health", description: "Health check" },
-        { method: "GET", path: "/api/v1/system/info", description: "System information" },
-        { method: "GET", path: "/debug/certs", description: "SSL certificate status" },
-        { method: "POST", path: "/api/v1/certs/refresh", description: "Refresh SSL certificates" }
-      ]
-    },
-    {
-      category: "Logging",
-      endpoints: [
-        { method: "GET", path: "/api/logging/level", description: "Get log level" },
-        { method: "POST", path: "/api/logging/level", description: "Set log level", params: "?level=debug" },
-        { method: "GET", path: "/api/v1/logs", description: "Get logs", params: "?limit=100" },
-        { method: "DELETE", path: "/api/v1/logs", description: "Clear logs" }
-      ]
-    },
-    {
-      category: "Stremio Addon",
-      endpoints: [
-        { method: "GET", path: "/manifest.json", description: "Addon manifest" },
-        { method: "GET", path: "/:userData/manifest.json", description: "User-specific manifest" },
-        { method: "GET", path: "/stream/:type/:id.json", description: "Get streams for content" },
-        { method: "GET", path: "/:userData/stream/:type/:id.json", description: "User-specific streams" },
-        { method: "GET", path: "/logo", description: "Addon logo" }
-      ]
-    }
-  ]
-
-  return (
-    <div className="docs-page">
-      <div className="docs-header">
-        <h3>StreamX API Documentation</h3>
-        <p>Complete reference for all available API endpoints</p>
-      </div>
-      
-      <div className="docs-sections">
-        {apiEndpoints.map((section, index) => (
-          <div key={index} className="docs-section">
-            <h4>{section.category}</h4>
-            <div className="endpoints-list">
-              {section.endpoints.map((endpoint, idx) => (
-                <div key={idx} className="endpoint-item">
-                  <div className="endpoint-header">
-                    <span className={`method method-${endpoint.method.toLowerCase()}`}>
-                      {endpoint.method}
-                    </span>
-                    <code className="endpoint-path">{endpoint.path}</code>
-                    {endpoint.params && (
-                      <code className="endpoint-params">{endpoint.params}</code>
-                    )}
-                  </div>
-                  <p className="endpoint-description">{endpoint.description}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-      
-    </div>
-  )
 }

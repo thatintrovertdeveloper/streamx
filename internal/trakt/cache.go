@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	traktCacheExpiry = 30 * 24 * 60 * 60 // 30 days - build a persistent database of content
-	defaultLimit     = 500               // Default number of items to fetch (increased from 100)
+	traktCacheExpiry = 24 * 60 * 60 // 24 hours - cache popular/trending/anticipated for 24h
+	defaultLimit     = 500          // Default number of items to fetch (increased from 100)
 )
 
 type TraktCache struct {

@@ -388,7 +388,13 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 				item.HasCache = ts.database.HasTorrentResults(cacheKey)
 				log.Debugf("Trakt Service: Cache check for %s (key: %s) = %v", item.Title, cacheKey, item.HasCache)
 				if item.HasCache {
-					item.CacheStatus = "cached"
+					// For series, set simple cache status
+					if item.Type == "series" {
+						item.CacheStatus = "episodes cached"
+					} else {
+						// For movies, simple cached status
+						item.CacheStatus = "cached"
+					}
 				}
 			} else {
 				// Invalid IMDB ID - skip cache check but still return the item

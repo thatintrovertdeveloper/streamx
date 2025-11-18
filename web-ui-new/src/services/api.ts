@@ -74,7 +74,6 @@ class ApiClient {
       const response = await this.get(`/api/tmdb/images/${tmdbId}?type=${type}`)
       return response
     } catch (error) {
-      console.log('TMDB API not available, using placeholder')
       return { data: null }
     }
   }

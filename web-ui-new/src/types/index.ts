@@ -80,6 +80,7 @@ export type TraktResult = {
   fanart?: string
   country?: string
   cache_status?: string
+  source?: string
 }
 
 export type TraktSearchResponse = {

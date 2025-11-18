@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -409,8 +410,13 @@ func (add *Addon) HandleGetTmdbImages(c *fiber.Ctx) error {
 	}
 
 	// Cache miss or error - fetch from TMDB API
-	log.Debugf("TMDB: Fetching images from API for %s/%s", tmdbId, mediaType)
-	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s/images?api_key=%s", mediaType, tmdbId, add.tmdbAPIKey)
+	// TMDB API uses "tv" for series, not "series"
+	tmdbType := mediaType
+	if mediaType == "series" {
+		tmdbType = "tv"
+	}
+	log.Debugf("TMDB: Fetching images from API for %s/%s (TMDB type: %s)", tmdbId, mediaType, tmdbType)
+	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s/images?api_key=%s", tmdbType, tmdbId, add.tmdbAPIKey)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(url)
@@ -466,9 +472,15 @@ func (add *Addon) HandleGetTmdbVideos(c *fiber.Ctx) error {
 		})
 	}
 
+	// TMDB API uses "tv" for series, not "series"
+	tmdbType := mediaType
+	if mediaType == "series" {
+		tmdbType = "tv"
+	}
+
 	// Fetch from TMDB API
-	log.Debugf("TMDB: Fetching videos from API for %s/%s", tmdbId, mediaType)
-	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s/videos?api_key=%s", mediaType, tmdbId, add.tmdbAPIKey)
+	log.Debugf("TMDB: Fetching videos from API for %s/%s (TMDB type: %s)", tmdbId, mediaType, tmdbType)
+	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s/videos?api_key=%s", tmdbType, tmdbId, add.tmdbAPIKey)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(url)
@@ -496,6 +508,93 @@ func (add *Addon) HandleGetTmdbVideos(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(tmdbResponse)
+}
+
+// HandleSearchYouTubeTrailer handles requests for YouTube trailer search
+func (add *Addon) HandleSearchYouTubeTrailer(c *fiber.Ctx) error {
+	query := c.Query("q")
+	if query == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "Search query is required",
+		})
+	}
+
+	// Try multiple CORS proxy services as fallback
+	proxies := []string{
+		fmt.Sprintf("https://api.allorigins.win/get?url=%s", url.QueryEscape(fmt.Sprintf("https://www.youtube.com/results?search_query=%s", url.QueryEscape(query)))),
+		fmt.Sprintf("https://corsproxy.io/?%s", url.QueryEscape(fmt.Sprintf("https://www.youtube.com/results?search_query=%s", url.QueryEscape(query)))),
+		fmt.Sprintf("https://api.codetabs.com/v1/proxy?quest=%s", url.QueryEscape(fmt.Sprintf("https://www.youtube.com/results?search_query=%s", url.QueryEscape(query)))),
+	}
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	var videoId string
+
+	for _, proxyUrl := range proxies {
+		resp, err := client.Get(proxyUrl)
+		if err != nil {
+			log.Debugf("YouTube search: Proxy %s failed: %v", proxyUrl, err)
+			continue
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != 200 {
+			log.Debugf("YouTube search: Proxy returned status %d", resp.StatusCode)
+			continue
+		}
+
+		// Handle both JSON and HTML responses
+		contentType := resp.Header.Get("content-type")
+		var html string
+
+		if strings.Contains(contentType, "application/json") {
+			var data map[string]interface{}
+			if err := json.NewDecoder(resp.Body).Decode(&data); err == nil {
+				if contents, ok := data["contents"].(string); ok {
+					html = contents
+				}
+			}
+		} else {
+			bodyBytes, err := io.ReadAll(resp.Body)
+			if err == nil {
+				html = string(bodyBytes)
+			}
+		}
+
+		if html == "" {
+			continue
+		}
+
+		// Extract video ID from YouTube search results
+		patterns := []*regexp.Regexp{
+			regexp.MustCompile(`"videoId":"([^"]{11})"`),
+			regexp.MustCompile(`watch\?v=([^"&]{11})`),
+			regexp.MustCompile(`/embed/([^"&?]{11})`),
+			regexp.MustCompile(`youtube\.com/watch\?v=([a-zA-Z0-9_-]{11})`),
+			regexp.MustCompile(`"videoId"\s*:\s*"([^"]{11})"`),
+		}
+
+		for _, pattern := range patterns {
+			matches := pattern.FindStringSubmatch(html)
+			if len(matches) > 1 && len(matches[1]) == 11 {
+				videoId = matches[1]
+				break
+			}
+		}
+
+		if videoId != "" {
+			break
+		}
+	}
+
+	if videoId == "" {
+		return c.Status(404).JSON(fiber.Map{
+			"error": "Trailer not found",
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"videoId": videoId,
+	})
 }
 
 // HandleClearTmdbImagesCache handles clearing TMDB images cache

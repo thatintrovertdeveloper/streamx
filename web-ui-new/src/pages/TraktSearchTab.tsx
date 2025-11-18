@@ -396,9 +396,24 @@ export default function TraktSearchTab() {
     return item.has_cache ? 'btn-secondary' : 'btn-success'
   }
 
-  const getCacheStatusText = (_item: TraktResult) => '✅ Cached'
+  const getCacheStatusText = (item: TraktResult) => {
+    if (!item.has_cache) return ''
+    
+    // Always show simple message - ignore cache_status field content completely
+    // For series, show simple "episodes cached" message
+    if (item.type === 'series') {
+      return '✅ Episodes cached'
+    }
+    
+    // For movies, show simple cached message
+    return '✅ Cached'
+  }
 
-  const getCacheStatusClass = (_item: TraktResult) => 'full'
+  const getCacheStatusClass = (item: TraktResult) => {
+    if (!item.has_cache) return ''
+    // Always return 'full' for cached items (no partial/full distinction)
+    return 'full'
+  }
 
   const renderItemCard = (item: TraktResult) => {
     const key = `${item.type}:${item.imdb_id || item.title}`
@@ -538,7 +553,7 @@ export default function TraktSearchTab() {
             type="text"
             placeholder={
               mode === 'search' 
-                ? 'Search Trakt titles or use filters below for discovery... (Ctrl+K to focus)' 
+                ? 'Search titles or use filters below for discovery... (Ctrl+K to focus)' 
                 : 'Optional filter...'
             }
             value={query}
@@ -818,7 +833,6 @@ const TraktImage: React.FC<{
           setHasError(true)
         }
       } catch (error) {
-        console.log('TMDB API not available (requires API key), using placeholder')
         setHasError(true)
       } finally {
         setIsLoading(false)

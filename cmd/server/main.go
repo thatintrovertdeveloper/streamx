@@ -1616,6 +1616,9 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
 	app.Get("/api/tmdb/videos/:tmdbId", add.HandleGetTmdbVideos)
 	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
+	
+	// YouTube trailer search endpoint
+	app.Get("/api/youtube/trailer", add.HandleSearchYouTubeTrailer)
 
 	// Web UI routes (SPA fallback - serves built React app)
 	// This should come after API routes to avoid conflicts
