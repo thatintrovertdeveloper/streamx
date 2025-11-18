@@ -5,7 +5,7 @@ import axios, { AxiosResponse } from 'axios'
 class ApiClient {
   private instance = axios.create({
     baseURL: window.location.origin, // Use the same origin as the current page
-    timeout: 15000,
+    timeout: 60000, // 60 seconds - increased for unified discovery with multiple sources and enrichment
     headers: { 'Content-Type': 'application/json' },
   })
 
@@ -77,6 +77,29 @@ class ApiClient {
       console.log('TMDB API not available, using placeholder')
       return { data: null }
     }
+  }
+
+  unifiedSearch(opts: { query?: string; type?: string; mode?: string; page?: number; limit?: number; sources?: string[]; years?: string; genres?: string; languages?: string; ratings?: string }) {
+    const params: any = {}
+    if (opts.query && opts.query.trim()) {
+      params.q = opts.query.trim()
+    }
+    if (opts.type && opts.type !== 'all') {
+      params.type = opts.type
+    }
+    if (opts.mode) {
+      params.mode = opts.mode
+    }
+    if (opts.page) params.page = opts.page
+    if (opts.limit) params.limit = opts.limit
+    if (opts.sources && opts.sources.length > 0) {
+      params.sources = opts.sources.join(',')
+    }
+    if (opts.years) params.years = opts.years
+    if (opts.genres) params.genres = opts.genres
+    if (opts.languages) params.languages = opts.languages
+    if (opts.ratings) params.ratings = opts.ratings
+    return this.get('/api/discover/search', params)
   }
 
 }

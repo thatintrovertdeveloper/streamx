@@ -676,6 +676,19 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		log.Debug("No TMDB config section found in YAML")
 	}
 
+	// Apply OMDB configuration
+	if omdb, ok := yamlCfg["omdb"].(map[string]interface{}); ok {
+		log.Debugf("OMDB config section found: %+v", omdb)
+		if apiKey, _ := omdb["apiKey"].(string); apiKey != "" {
+			add.SetOMDBAPIKey(apiKey)
+			log.Infof("Applied OMDB configuration from YAML (key length: %d)", len(apiKey))
+		} else {
+			log.Warn("OMDB config section found but apiKey is empty or not a string")
+		}
+	} else {
+		log.Debug("No OMDB config section found in YAML")
+	}
+
 	// Apply Transmission configuration
 	if transmission, ok := yamlCfg["transmission"].(map[string]interface{}); ok {
 		transmissionService := add.GetTransmissionService()
@@ -1429,12 +1442,17 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 		return c.JSON(resp)
 	})
 
-	// Trakt routes
+	// Trakt routes (kept for backward compatibility)
 	app.Get("/trakt/trending", add.HandleTraktTrending)
 	app.Get("/trakt/popular", add.HandleTraktPopular)
 	app.Get("/trakt/anticipated", add.HandleTraktAnticipated)
 	app.Get("/trakt/debug", add.HandleTraktDebug)
 	app.Get("/trakt/search", add.HandleTraktSearch)
+
+	// Unified discovery routes (multi-source)
+	app.Get("/discover/search", add.HandleUnifiedSearch)
+	app.Get("/api/discover/search", add.HandleUnifiedSearch) // Also available under /api prefix
+	app.Get("/api/discover/sources", add.HandleGetAvailableSources) // Get available discovery sources
 
 	// Debug routes
 	app.Get("/metadata/debug", add.HandleMetadataDebug)
@@ -1596,6 +1614,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// TMDB API endpoints
 	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
+	app.Get("/api/tmdb/videos/:tmdbId", add.HandleGetTmdbVideos)
 	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
 
 	// Web UI routes (SPA fallback - serves built React app)

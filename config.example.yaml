@@ -11,6 +11,14 @@ prowlarr:
 trakt:
   apiKey: "7d7c2d36da08ff0e1a4e04aca8cc4c3b72bea00e3977ac3a2c0d29dc1e85746c"
 
+# TMDB Configuration
+tmdb:
+  apiKey: ""
+
+# OMDB Configuration (for IMDB ratings)
+omdb:
+  apiKey: ""
+
 # Transmission Configuration
 transmission:
   url: "http://transmission:9091/transmission/rpc"

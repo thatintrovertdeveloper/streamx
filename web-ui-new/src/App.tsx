@@ -23,7 +23,7 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<TabType>(getActiveTab())
 
   const tabs = [
-    { id: 'trakt' as TabType, label: 'Trakt Search', icon: '🔍', path: '/' },
+    { id: 'trakt' as TabType, label: 'Search', icon: '🔍', path: '/' },
     { id: 'database' as TabType, label: 'Database', icon: '🗄️', path: '/database' },
     { id: 'settings' as TabType, label: 'Settings', icon: '⚙️', path: '/settings' },
   ]
@@ -41,7 +41,7 @@ function AppContent() {
   return (
     <div className="app-container">
       <header className="app-header">
-        <div className="app-title">
+        <div className="app-title" style={{ cursor: 'pointer' }} onClick={() => navigate('/')}>
           <img src={`${(import.meta as any).env?.BASE_URL || '/'}logo.svg`} alt="StreamX" style={{ width: 28, height: 28, marginRight: 8 }} />
           <h1>StreamX</h1>
           <span className="app-subtitle">Media Cache Management</span>

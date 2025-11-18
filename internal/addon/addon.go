@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -66,6 +67,7 @@ type Addon struct {
 	cacheService             *services.CacheService             // Cache management service
 	torrentService           *services.TorrentService           // Torrent search and processing service
 	cacheOptimizationService *services.CacheOptimizationService // Cache optimization service
+	unifiedDiscoveryService  *services.UnifiedDiscoveryService  // Unified multi-source discovery service
 
 	// Cache request service for full pipeline caching (parse->filter->persist)
 	cacheRequestService *services.CacheRequestService
@@ -269,6 +271,18 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		add.cacheService.SetTraktService(add.traktService)
 	}
 
+	// Update unified discovery service with new Trakt client
+	if add.unifiedDiscoveryService != nil {
+		traktSource := services.NewTraktDiscoverySource(newClient, newCache, add.database)
+		// Unregister old source if it exists
+		oldSource := add.unifiedDiscoveryService.GetSource("trakt")
+		if oldSource != nil {
+			log.Debugf("Addon: Re-registering Trakt discovery source with new API key")
+		}
+		add.unifiedDiscoveryService.RegisterSource(traktSource)
+		log.Infof("Addon: Updated Trakt discovery source with new API key")
+	}
+
 	// Update traktService on existing CinemetaService if it was nil before
 	if add.cinemetaService != nil && add.traktService != nil {
 		// traktService might have been nil when CinemetaService was created, update it now
@@ -326,6 +340,33 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 		if add.defaultUserData != nil {
 			add.tmdbService.SetUserData(add.defaultUserData)
 			log.Infof("Addon: Set default user data on newly created TMDB service")
+		}
+	}
+
+	// Update unified discovery service with TMDB source
+	if add.unifiedDiscoveryService != nil && add.tmdbService != nil {
+		tmdbClient := add.tmdbService.GetTMDBClient()
+		tmdbCache := add.tmdbService.GetTMDBCache()
+		if tmdbClient != nil && tmdbCache != nil && tmdbClient.IsConfigured() {
+			tmdbSource := services.NewTMDBDiscoverySource(tmdbClient, tmdbCache, add.database, add.cinemetaClient, add.traktClient)
+			if tmdbSource.IsConfigured() {
+				add.unifiedDiscoveryService.RegisterSource(tmdbSource)
+				log.Infof("Addon: Updated TMDB discovery source with API key")
+			} else {
+				log.Debugf("Addon: TMDB discovery source not properly configured")
+			}
+		}
+	}
+}
+
+// SetOMDBAPIKey updates OMDB API key for IMDB rating fetching
+func (add *Addon) SetOMDBAPIKey(apiKey string) {
+	if add.unifiedDiscoveryService != nil {
+		add.unifiedDiscoveryService.SetOMDBAPIKey(apiKey)
+		if apiKey != "" {
+			log.Infof("Addon: OMDB API key configured for IMDB rating fetching")
+		} else {
+			log.Debugf("Addon: OMDB API key cleared")
 		}
 	}
 }
@@ -403,6 +444,55 @@ func (add *Addon) HandleGetTmdbImages(c *fiber.Ctx) error {
 		}
 	} else {
 		log.Warnf("TMDB: Failed to marshal response for caching %s/%s: %v", tmdbId, mediaType, err)
+	}
+
+	return c.JSON(tmdbResponse)
+}
+
+// HandleGetTmdbVideos handles requests for TMDB videos (trailers)
+func (add *Addon) HandleGetTmdbVideos(c *fiber.Ctx) error {
+	tmdbId := c.Params("tmdbId")
+	mediaType := c.Query("type", "movie")
+
+	if tmdbId == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "TMDB ID is required",
+		})
+	}
+
+	if add.tmdbAPIKey == "" {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "TMDB API key not configured",
+		})
+	}
+
+	// Fetch from TMDB API
+	log.Debugf("TMDB: Fetching videos from API for %s/%s", tmdbId, mediaType)
+	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s/videos?api_key=%s", mediaType, tmdbId, add.tmdbAPIKey)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		log.Errorf("Failed to fetch TMDB videos: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to fetch TMDB videos",
+		})
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		log.Warnf("TMDB API returned status %d for videos", resp.StatusCode)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "TMDB API request failed",
+		})
+	}
+
+	var tmdbResponse map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&tmdbResponse); err != nil {
+		log.Warnf("Failed to decode TMDB videos response: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to parse TMDB response",
+		})
 	}
 
 	return c.JSON(tmdbResponse)
@@ -1382,6 +1472,45 @@ func New(opts ...Option) *Addon {
 		log.Debug("Addon: Connected TraktService to EpisodeDiscoveryService for shared search logic")
 	}
 
+	// Initialize unified discovery service and register sources
+	addon.unifiedDiscoveryService = services.NewUnifiedDiscoveryService()
+	// Set database for batch cache checking
+	if addon.database != nil {
+		addon.unifiedDiscoveryService.SetDatabase(addon.database)
+		// OMDB API key will be set from YAML config in applyYAMLConfiguration
+		// Fallback to environment variable if not in YAML
+		if omdbKey := os.Getenv("OMDB_API_KEY"); omdbKey != "" {
+			addon.unifiedDiscoveryService.SetOMDBAPIKey(omdbKey)
+			log.Infof("Addon: OMDB API key configured from environment variable for IMDB rating fetching")
+		}
+	}
+	
+	// Register Trakt discovery source (only if client is configured with API key)
+	if addon.traktClient != nil && addon.traktClient.IsConfigured() && addon.traktCache != nil {
+		traktSource := services.NewTraktDiscoverySource(addon.traktClient, addon.traktCache, addon.database)
+		addon.unifiedDiscoveryService.RegisterSource(traktSource)
+		log.Infof("Addon: Registered Trakt discovery source with API key")
+	} else if addon.traktClient != nil || addon.traktCache != nil {
+		log.Debugf("Addon: Trakt client exists but not configured with API key, skipping discovery source registration")
+	}
+	
+	// Register TMDB discovery source (only if service is configured with API key)
+	if addon.tmdbService != nil {
+		tmdbClient := addon.tmdbService.GetTMDBClient()
+		tmdbCache := addon.tmdbService.GetTMDBCache()
+		if tmdbClient != nil && tmdbCache != nil && tmdbClient.IsConfigured() {
+			tmdbSource := services.NewTMDBDiscoverySource(tmdbClient, tmdbCache, addon.database, addon.cinemetaClient, addon.traktClient)
+			if tmdbSource.IsConfigured() {
+				addon.unifiedDiscoveryService.RegisterSource(tmdbSource)
+				log.Infof("Addon: Registered TMDB discovery source with API key")
+			} else {
+				log.Debugf("Addon: TMDB service exists but not properly configured, skipping discovery source registration")
+			}
+		} else {
+			log.Debugf("Addon: TMDB service not available or not configured, skipping discovery source registration")
+		}
+	}
+
 	// Prowlarr client may be configured via environment variables or YAML/UI later.
 	// Do not log a warning here to avoid premature/contradictory messages during startup.
 	if addon.prowlarrClient != nil {
@@ -1540,6 +1669,29 @@ func (add *Addon) HandleTraktDebug(c *fiber.Ctx) error {
 
 func (add *Addon) HandleTraktSearch(c *fiber.Ctx) error {
 	return add.traktService.HandleTraktSearch(c)
+}
+
+// HandleUnifiedSearch handles unified search across multiple discovery sources
+func (add *Addon) HandleUnifiedSearch(c *fiber.Ctx) error {
+	if add.unifiedDiscoveryService == nil {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			"error": "Unified discovery service not available",
+		})
+	}
+	return add.unifiedDiscoveryService.HandleUnifiedSearch(c)
+}
+
+// HandleGetAvailableSources returns a list of configured discovery sources
+func (add *Addon) HandleGetAvailableSources(c *fiber.Ctx) error {
+	if add.unifiedDiscoveryService == nil {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			"error": "Unified discovery service not available",
+		})
+	}
+	sources := add.unifiedDiscoveryService.GetAvailableSources()
+	return c.JSON(fiber.Map{
+		"sources": sources,
+	})
 }
 
 func (add *Addon) HandleMetadataDebug(c *fiber.Ctx) error {

@@ -48,6 +48,8 @@ const ItemDetailsPage: React.FC = () => {
   const [returnMode, setReturnMode] = useState<string>('search')
   const [showNotification, setShowNotification] = useState<{type: 'success' | 'error', message: string} | null>(null)
   const [imdbIdForQuery, setImdbIdForQuery] = useState<string | null>(null)
+  const [showTrailer, setShowTrailer] = useState(false)
+  const [trailerVideoId, setTrailerVideoId] = useState<string | null>(null)
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
@@ -219,6 +221,114 @@ const ItemDetailsPage: React.FC = () => {
     refreshMutation.mutate(item)
   }
 
+  const handleTrailerClick = async () => {
+    if (!itemDetails) return
+    
+    setShowTrailer(true)
+    setTrailerVideoId(null) // Reset video ID
+    
+    try {
+      // First, try to get trailer from TMDB API (like IMDB and TMDB do)
+      if (itemDetails.tmdbId) {
+        try {
+          // Call backend endpoint to get TMDB videos
+          const response = await api.get(`/api/tmdb/videos/${itemDetails.tmdbId}`, { type: itemDetails.type })
+          
+          if (response.data && response.data.results && Array.isArray(response.data.results)) {
+            // Find trailer video (prefer official trailer, then any trailer)
+            const trailers = response.data.results.filter((v: any) => 
+              v.type === 'Trailer' && v.site === 'YouTube'
+            )
+            
+            if (trailers.length > 0) {
+              // Prefer official trailer, otherwise use first one
+              const officialTrailer = trailers.find((v: any) => v.name?.toLowerCase().includes('official'))
+              const trailer = officialTrailer || trailers[0]
+              
+              if (trailer && trailer.key) {
+                setTrailerVideoId(trailer.key)
+                return
+              }
+            }
+          }
+        } catch (tmdbError) {
+          console.log('TMDB API not available, falling back to YouTube search', tmdbError)
+        }
+      }
+      
+      // Fallback: Use YouTube search if TMDB doesn't have trailer
+      const searchQuery = imdbData?.Year 
+        ? `${itemDetails.title} ${imdbData.Year.split('-')[0]} trailer`
+        : `${itemDetails.title} trailer`
+      
+      // Try multiple CORS proxy services as fallback
+      const proxies = [
+        `https://api.allorigins.win/get?url=${encodeURIComponent(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`)}`,
+        `https://corsproxy.io/?${encodeURIComponent(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`)}`,
+        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`)}`
+      ]
+      
+      let videoId: string | null = null
+      
+      for (const proxyUrl of proxies) {
+        try {
+          const response = await fetch(proxyUrl, {
+            method: 'GET',
+            headers: {
+              'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+            }
+          })
+          
+          if (!response.ok) continue
+          
+          // Handle both JSON and HTML responses
+          const contentType = response.headers.get('content-type') || ''
+          let html = ''
+          
+          if (contentType.includes('application/json')) {
+            const data = await response.json()
+            html = data.contents || data || ''
+          } else {
+            html = await response.text()
+          }
+          
+          if (!html) continue
+          
+          // Extract video ID from YouTube search results
+          const patterns = [
+            /"videoId":"([^"]{11})"/,
+            /watch\?v=([^"&]{11})/,
+            /\/embed\/([^"&?]{11})/,
+            /youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})/,
+            /"videoId"\s*:\s*"([^"]{11})"/
+          ]
+          
+          for (const pattern of patterns) {
+            const match = html.match(pattern)
+            if (match && match[1] && match[1].length === 11) {
+              videoId = match[1]
+              break
+            }
+          }
+          
+          if (videoId) break
+        } catch (err) {
+          console.log('Proxy attempt failed, trying next...', err)
+          continue
+        }
+      }
+      
+      if (videoId) {
+        setTrailerVideoId(videoId)
+      } else {
+        setTrailerVideoId(null)
+      }
+    } catch (error) {
+      console.error('Failed to fetch trailer:', error)
+      setTrailerVideoId(null)
+    }
+  }
+
   if (loading) {
     return (
       <div className="details-page loading">
@@ -267,18 +377,24 @@ const ItemDetailsPage: React.FC = () => {
             const newSearch = newParams.toString()
             navigate(`${window.location.pathname}${newSearch ? `?${newSearch}` : ''}`, { replace: true })
           }} 
-          className="btn btn-primary"
+          className="btn btn-sm btn-secondary"
+          style={{ 
+            padding: '6px 12px', 
+            fontSize: '14px',
+            background: 'rgba(31, 41, 55, 0.8)',
+            border: '1px solid #374151',
+            borderRadius: '6px',
+            cursor: 'pointer'
+          }}
         >
-          ✕ Close
+          ✕
         </button>
-        <h1>{itemDetails.title}</h1>
       </div>
 
       <div className="details-content">
         {/* IMDB Information Section */}
         {imdbQuery.isLoading && (
           <div className="imdb-section">
-            <h2>🎬 IMDB Information</h2>
             <div className="imdb-content">
               <div className="imdb-header">
                 <div className="imdb-poster">
@@ -342,6 +458,14 @@ const ItemDetailsPage: React.FC = () => {
                       <i className={`fas ${refreshMutation.isPending ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`} style={{ marginRight: '4px' }}></i>
                       {refreshMutation.isPending ? 'Refreshing...' : 'Add/Refresh'}
                     </button>
+                    <button
+                      onClick={handleTrailerClick}
+                      className="btn btn-success"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center', backgroundColor: '#10b981', borderColor: '#10b981' }}
+                    >
+                      <i className="fab fa-youtube" style={{ marginRight: '4px' }}></i>
+                      Trailer
+                    </button>
                   </div>
                 </div>
                 <div className="imdb-info">
@@ -365,7 +489,6 @@ const ItemDetailsPage: React.FC = () => {
         )}
         {imdbQuery.isError && (
           <div className="imdb-section">
-            <h2>🎬 IMDB Information</h2>
             <div style={{ padding: '20px', textAlign: 'center', color: '#ef4444' }}>
               Failed to load IMDB information. {imdbQuery.error instanceof Error ? imdbQuery.error.message : 'Unknown error'}
             </div>
@@ -373,7 +496,6 @@ const ItemDetailsPage: React.FC = () => {
         )}
         {imdbData && (
           <div className="imdb-section">
-            <h2>🎬 IMDB Information</h2>
             <div className="imdb-content">
               <div className="imdb-header">
                 <div className="imdb-poster">
@@ -441,6 +563,14 @@ const ItemDetailsPage: React.FC = () => {
                       <i className={`fas ${refreshMutation.isPending ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`} style={{ marginRight: '4px' }}></i>
                       {refreshMutation.isPending ? 'Refreshing...' : 'Add/Refresh'}
                     </button>
+                    <button
+                      onClick={handleTrailerClick}
+                      className="btn btn-success"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center', backgroundColor: '#10b981', borderColor: '#10b981' }}
+                    >
+                      <i className="fab fa-youtube" style={{ marginRight: '4px' }}></i>
+                      Trailer
+                    </button>
                   </div>
                 </div>
                 <div className="imdb-info">
@@ -501,6 +631,77 @@ const ItemDetailsPage: React.FC = () => {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Trailer Player */}
+        {showTrailer && (
+          <div className="trailer-section" style={{ marginTop: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ margin: 0, color: '#e2e8f0', fontSize: '18px' }}>Trailer</h3>
+              <button
+                onClick={() => {
+                  setShowTrailer(false)
+                  setTrailerVideoId(null)
+                }}
+                className="btn btn-sm btn-secondary"
+                style={{ 
+                  padding: '4px 8px', 
+                  fontSize: '12px',
+                  background: 'rgba(31, 41, 55, 0.8)',
+                  border: '1px solid #374151',
+                  borderRadius: '4px',
+                  cursor: 'pointer'
+                }}
+              >
+                ✕ Close
+              </button>
+            </div>
+            {trailerVideoId ? (
+              <div style={{ position: 'relative', paddingBottom: '56.25%', height: 0, overflow: 'hidden', borderRadius: '8px' }}>
+                <iframe
+                  src={`https://www.youtube.com/embed/${trailerVideoId}?autoplay=1&rel=0`}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    border: 'none',
+                    borderRadius: '8px'
+                  }}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  title="Trailer"
+                />
+              </div>
+            ) : (
+              <div style={{ 
+                padding: '40px', 
+                textAlign: 'center', 
+                background: 'rgba(31, 41, 55, 0.5)',
+                borderRadius: '8px',
+                border: '1px solid #374151'
+              }}>
+                <p style={{ color: '#94a3b8', marginBottom: '16px' }}>Searching for trailer...</p>
+                <a
+                  href={`https://www.youtube.com/results?search_query=${encodeURIComponent(imdbData?.Year ? `${itemDetails?.title} ${imdbData.Year.split('-')[0]} trailer` : `${itemDetails?.title} trailer`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-success"
+                  style={{ 
+                    fontSize: '12px', 
+                    padding: '8px 16px',
+                    backgroundColor: '#10b981',
+                    borderColor: '#10b981',
+                    textDecoration: 'none',
+                    display: 'inline-block'
+                  }}
+                >
+                  Open YouTube Search
+                </a>
+              </div>
+            )}
           </div>
         )}
 

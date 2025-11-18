@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { CombinedRow, SelectedItem, TorrentDetail } from '../types'
 import api from '../services/api'
 import { useNotifications } from './NotificationProvider'
@@ -362,6 +363,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
 
 function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }: TorrentRowProps) {
   const { showNotification } = useNotifications()
+  const navigate = useNavigate()
   const [expanded, setExpanded] = useState(false)
   const [showEpisodes, setShowEpisodes] = useState(false)
   const [torrents, setTorrents] = useState<TorrentDetail[]>([])
@@ -594,10 +596,41 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
             {row.content_type}
           </span>
         </td>
+        <td style={{ padding: '12px', textAlign: 'center' }}>
+          {row.imdb_id && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                // Open details modal on current page (database tab)
+                const params = new URLSearchParams(window.location.search)
+                params.set('title', encodeURIComponent(row.title))
+                params.set('imdbId', row.imdb_id)
+                params.set('type', row.content_type)
+                params.set('mode', 'database')
+                if (row.traktItem?.tmdb_id) {
+                  params.set('tmdbId', row.traktItem.tmdb_id.toString())
+                }
+                if (row.traktItem?.poster) {
+                  params.set('poster', row.traktItem.poster)
+                }
+                navigate(`${window.location.pathname}?${params.toString()}`, { replace: false })
+              }}
+              className="btn btn-sm btn-primary"
+              style={{ 
+                fontSize: '11px', 
+                padding: '4px 8px',
+                whiteSpace: 'nowrap'
+              }}
+              title="View Details"
+            >
+              Details
+            </button>
+          )}
+        </td>
       </tr>
       {expanded && (
         <tr>
-          <td colSpan={4} style={{ padding: 0 }}>
+          <td colSpan={5} style={{ padding: 0 }}>
             <div style={{ 
               padding: '20px', 
               backgroundColor: '#111827', 
@@ -936,6 +969,16 @@ export default function DataTable({
               >
                 Type
               </button>
+            </th>
+            <th style={{ 
+              padding: '16px 12px', 
+              textAlign: 'center',
+              fontSize: '14px',
+              fontWeight: '600',
+              color: '#f9fafb',
+              width: '150px'
+            }}>
+              Actions
             </th>
           </tr>
         </thead>

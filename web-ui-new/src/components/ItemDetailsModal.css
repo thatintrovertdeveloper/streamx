@@ -4,34 +4,36 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background-color: rgba(0, 0, 0, 0.75);
+  background-color: rgba(0, 0, 0, 0.4);
   z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   overflow-y: auto;
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(2px);
 }
 
 .item-details-modal-container {
   position: relative;
   width: 100%;
-  max-width: 1200px;
-  max-height: 95vh;
+  max-width: 800px;
+  max-height: 90vh;
   margin: auto;
-  background-color: #111827;
-  border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  background-color: rgba(17, 24, 39, 0.7);
+  border: 1px solid #374151;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  backdrop-filter: blur(10px);
 }
 
 .item-details-modal-content {
   overflow-y: auto;
   flex: 1;
-  max-height: 95vh;
+  max-height: 90vh;
 }
 
 .item-details-modal-content::-webkit-scrollbar {
@@ -39,7 +41,7 @@
 }
 
 .item-details-modal-content::-webkit-scrollbar-track {
-  background: #1f2937;
+  background: transparent;
 }
 
 .item-details-modal-content::-webkit-scrollbar-thumb {
@@ -58,15 +60,24 @@
 }
 
 .item-details-modal-content .details-header {
-  position: sticky;
-  top: 0;
+  position: absolute;
+  top: 8px;
+  right: 8px;
   z-index: 10;
-  background-color: #111827;
-  border-bottom: 1px solid #374151;
-  padding: 1rem 1.5rem;
+  background: transparent;
+  border: none;
+  padding: 0;
 }
 
 .item-details-modal-content .details-content {
   padding: 1.5rem;
+}
+
+/* Remove nested box styling from imdb-section inside modal */
+.item-details-modal-content .imdb-section {
+  background: transparent;
+  border: none;
+  padding: 0;
+  backdrop-filter: none;
 }
 

@@ -34,6 +34,9 @@ export default function TraktSearchTab() {
   }, [searchParams, navigate])
   const [showFilters, setShowFilters] = useState(false)
   
+  // Source selection
+  const [selectedSources, setSelectedSources] = useState<string[]>(['trakt', 'tmdb'])
+  
   // Advanced filters
   const [years, setYears] = useState('')
   const [genres, setGenres] = useState('')
@@ -48,11 +51,22 @@ export default function TraktSearchTab() {
   // Reset page when search parameters change (but not when page itself changes)
   useEffect(() => {
     setPage(1)
-  }, [submittedQuery, contentType, mode, years, genres, languages, ratings])
+  }, [submittedQuery, contentType, mode, years, genres, languages, ratings, selectedSources.join(',')])
   
-  // Auto-search when filters change (for filtered discovery) - only in search mode
+  // Reset filters when mode changes
   useEffect(() => {
-    if (mode === 'search' && hasActiveFilters && !submittedQuery) {
+    setYears('')
+    setGenres('')
+    setLanguages('')
+    setRatings('')
+    setQuery('')
+    setSubmittedQuery('')
+    setPage(1)
+  }, [mode])
+  
+  // Auto-search when filters change (for filtered discovery) - works for all modes
+  useEffect(() => {
+    if (hasActiveFilters && !submittedQuery) {
       // Filters are active but no query - trigger search with empty query
       // This will be handled by the queryKey which includes filters
     }
@@ -95,9 +109,7 @@ export default function TraktSearchTab() {
   }, [cacheStorageKey])
 
   const searchQuery = useQuery<TraktSearchResponse>({
-    queryKey: mode === 'search'
-      ? ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings]
-      : ['trakt-search-tab', mode, contentType, page],
+    queryKey: ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings, selectedSources.join(',')],
     enabled: true, // Always enabled to show popular content by default
     staleTime: 2 * 60 * 1000, // Cache Trakt results for 2 minutes in memory
     gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
@@ -106,41 +118,21 @@ export default function TraktSearchTab() {
         const searchParams: any = {
           query: submittedQuery,
           type: contentType,
+          mode: mode, // Pass mode to backend: 'search', 'trending', 'anticipated', or empty for popular
           page,
           limit: 52, // Fetch only current page items
+          sources: selectedSources,
         }
         
-        // Add filter parameters for search mode (Trakt API doesn't support filters for trending/popular/anticipated)
-        if (mode === 'search') {
-          if (years.trim()) searchParams.years = years.trim()
-          if (genres.trim()) searchParams.genres = genres.trim()
-          if (languages.trim()) searchParams.languages = languages.trim()
-          if (ratings.trim()) searchParams.ratings = ratings.trim()
-        }
+        // Add filter parameters for all modes (filters are applied client-side to popular/trending/anticipated)
+        if (years.trim()) searchParams.years = years.trim()
+        if (genres.trim()) searchParams.genres = genres.trim()
+        if (languages.trim()) searchParams.languages = languages.trim()
+        if (ratings.trim()) searchParams.ratings = ratings.trim()
         
         let res
-        if (mode === 'trending') {
-          // Trending endpoint accepts type, limit, and page
-          // Convert singular to plural for backend compatibility
-          const trendingParams = {
-            type: contentType === 'movie' ? 'movies' : 'shows',
-            limit: searchParams.limit,
-            page: searchParams.page
-          }
-          res = await api.get('/trakt/trending', trendingParams)
-        } else if (mode === 'anticipated') {
-          // Anticipated endpoint accepts type, limit, and page
-          // Convert singular to plural for backend compatibility
-          const anticipatedParams = {
-            type: contentType === 'movie' ? 'movies' : 'shows',
-            limit: searchParams.limit,
-            page: searchParams.page
-          }
-          res = await api.get('/trakt/anticipated', anticipatedParams)
-        } else {
-          // Search mode - use the unified search endpoint
-          res = await api.traktSearch(searchParams)
-        }
+        // Use unified discovery endpoint for all modes
+        res = await api.unifiedSearch(searchParams)
         
         // Handle different response formats from different endpoints
         if (res.data) {
@@ -192,6 +184,7 @@ export default function TraktSearchTab() {
               fanart: fanart,
               country: item.country,
               cache_status: item.cache_status,
+              source: item.source || res.data.sources?.[0] || 'unknown', // Add source indicator
             }
           })
           
@@ -268,16 +261,10 @@ export default function TraktSearchTab() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (mode !== 'search') {
-      setSubmittedQuery('')
-      setPage(1)
-      searchQuery.refetch()
-      return
-    }
-
     const trimmed = query.trim()
 
-    // For search mode, allow empty query to reset back to popular discovery
+    // For all modes, allow query to be used as a filter
+    // For search mode, empty query without filters resets to popular
     if (mode === 'search') {
       if (!trimmed && !hasActiveFilters) {
         if (submittedQuery) {
@@ -288,11 +275,10 @@ export default function TraktSearchTab() {
         setPage(1)
         return
       }
-    } else if (!trimmed) {
-      showNotification('error', 'Enter a search term first')
-      return
     }
     
+    // For trending/anticipated/popular modes, query is used as a filter
+    // Empty query is allowed (just shows all results for that mode)
     setSubmittedQuery(trimmed)
     setPage(1)
   }
@@ -479,6 +465,7 @@ export default function TraktSearchTab() {
             {item.year && <span className="item-year">• {item.year}</span>}
             {item.runtime && <span className="item-runtime">• {item.runtime}m</span>}
             {item.language && <span className="item-language">• {item.language.toUpperCase()}</span>}
+            {item.source && <span className="item-source" style={{ fontSize: '11px', opacity: 0.7, textTransform: 'uppercase' }}>• {item.source}</span>}
           </div>
           {item.genres && item.genres.length > 0 && (
             <div className="item-genres">{item.genres.join(', ')}</div>
@@ -518,7 +505,7 @@ export default function TraktSearchTab() {
   return (
     <div className="trakt-search-tab">
       <div className="tab-header">
-        <h2>Trakt Discovery</h2>
+        <h2>Discovery</h2>
         <p>Search and discover content from Trakt.tv</p>
       </div>
 
@@ -556,7 +543,6 @@ export default function TraktSearchTab() {
             }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            disabled={mode !== 'search'}
             className="search-input"
           />
           <select
@@ -573,10 +559,48 @@ export default function TraktSearchTab() {
         </form>
 
         <div className="filter-controls">
+          <div className="source-selector" style={{ marginRight: '10px', display: 'inline-flex', alignItems: 'center' }}>
+            <label style={{ marginRight: '8px', fontSize: '14px' }}>Sources:</label>
+            <label style={{ marginRight: '12px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={selectedSources.includes('trakt')}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSelectedSources([...selectedSources.filter(s => s !== 'trakt'), 'trakt'])
+                  } else {
+                    const newSources = selectedSources.filter(s => s !== 'trakt')
+                    if (newSources.length > 0) {
+                      setSelectedSources(newSources)
+                    }
+                  }
+                }}
+                style={{ marginRight: '4px' }}
+              />
+              Trakt
+            </label>
+            <label style={{ cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={selectedSources.includes('tmdb')}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSelectedSources([...selectedSources.filter(s => s !== 'tmdb'), 'tmdb'])
+                  } else {
+                    const newSources = selectedSources.filter(s => s !== 'tmdb')
+                    if (newSources.length > 0) {
+                      setSelectedSources(newSources)
+                    }
+                  }
+                }}
+                style={{ marginRight: '4px' }}
+              />
+              TMDB
+            </label>
+          </div>
           <button
             className={`btn btn-sm ${showFilters ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setShowFilters(!showFilters)}
-            disabled={mode === 'trending' || mode === 'anticipated'}
           >
             🔧 Filters
           </button>
@@ -605,7 +629,7 @@ export default function TraktSearchTab() {
         </div>
 
         {/* Advanced Filters */}
-        {showFilters && mode === 'search' && (
+        {showFilters && (
           <div className="advanced-filters">
             <div className="filter-row">
               <label>Years:</label>

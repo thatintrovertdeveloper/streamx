@@ -207,6 +207,33 @@ func (t *TMDB) GetNowPlayingMovies(page int) ([]TMDBMovie, error) {
 	return response.Results, nil
 }
 
+// GetTrendingMovies fetches trending movies from TMDB
+func (t *TMDB) GetTrendingMovies(page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching trending movies (page: %d)", page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/trending/movie/day")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch trending movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d trending movies from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
 // GetMoviesByGenre fetches movies by genre from TMDB
 func (t *TMDB) GetMoviesByGenre(genreID int, page int) ([]TMDBMovie, error) {
 	if !t.IsConfigured() {
@@ -346,6 +373,33 @@ func (t *TMDB) GetTopRatedTVShows(page int) ([]TMDBTVShow, error) {
 	return response.Results, nil
 }
 
+// GetTrendingTVShows fetches trending TV shows from TMDB
+func (t *TMDB) GetTrendingTVShows(page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	log.Infof("TMDB: Fetching trending TV shows (page: %d)", page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/trending/tv/day")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch trending TV shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Retrieved %d trending TV shows from page %d", len(response.Results), page)
+	return response.Results, nil
+}
+
 // GetOnTheAirTVShows fetches currently airing TV shows from TMDB
 func (t *TMDB) GetOnTheAirTVShows(page int) ([]TMDBTVShow, error) {
 	if !t.IsConfigured() {
@@ -476,4 +530,68 @@ func (t *TMDB) GetTVExternalIDs(tvID int) (*TMDBTVExternalIDs, error) {
 	}
 
 	return &response, nil
+}
+
+// SearchMovies searches for movies by query
+func (t *TMDB) SearchMovies(query string, page int) ([]TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	if page <= 0 {
+		page = 1
+	}
+
+	log.Infof("TMDB: Searching movies with query '%s' (page: %d)", query, page)
+
+	var response TMDBResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("query", query).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/search/movie")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to search movies: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Found %d movies for query '%s'", len(response.Results), query)
+	return response.Results, nil
+}
+
+// SearchTVShows searches for TV shows by query
+func (t *TMDB) SearchTVShows(query string, page int) ([]TMDBTVShow, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	if page <= 0 {
+		page = 1
+	}
+
+	log.Infof("TMDB: Searching TV shows with query '%s' (page: %d)", query, page)
+
+	var response TMDBTVResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("query", query).
+		SetQueryParam("page", strconv.Itoa(page)).
+		SetResult(&response).
+		Get("/search/tv")
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to search TV shows: %v", err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	log.Infof("TMDB: Found %d TV shows for query '%s'", len(response.Results), query)
+	return response.Results, nil
 }

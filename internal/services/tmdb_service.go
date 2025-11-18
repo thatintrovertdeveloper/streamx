@@ -62,6 +62,16 @@ func (ts *TMDBService) IsAvailable() bool {
 	return ts.tmdbClient != nil && ts.tmdbCache != nil && ts.database != nil
 }
 
+// GetTMDBClient returns the TMDB client
+func (ts *TMDBService) GetTMDBClient() *tmdb.TMDB {
+	return ts.tmdbClient
+}
+
+// GetTMDBCache returns the TMDB cache
+func (ts *TMDBService) GetTMDBCache() *tmdb.TMDBCache {
+	return ts.tmdbCache
+}
+
 // SetUserData sets the user configuration for filtering
 func (ts *TMDBService) SetUserData(ud UserDataInterface) {
 	setServiceUserData(ts, ud)

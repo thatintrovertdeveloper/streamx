@@ -1012,9 +1012,9 @@ button:disabled {
 
 /* Item Details Page Styles */
 .details-page {
-  padding: 20px;
-  max-width: 1200px;
-  margin: 0 auto;
+  padding: 0;
+  max-width: 100%;
+  margin: 0;
   color: #e5e7eb;
 }
 
@@ -1031,10 +1031,11 @@ button:disabled {
 .details-header {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 20px;
-  margin-bottom: 30px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid #374151;
+  margin-bottom: 0;
+  padding: 0;
+  border: none;
 }
 
 .details-header h1 {
@@ -1047,15 +1048,24 @@ button:disabled {
 .details-content {
   display: flex;
   flex-direction: column;
-  gap: 30px;
+  gap: 0;
 }
 
 .imdb-section,
 .torrents-section {
-  background: #1f2937;
-  border-radius: 12px;
-  padding: 24px;
+  background: rgba(31, 41, 55, 0.6);
+  border-radius: 8px;
+  padding: 20px;
   border: 1px solid #374151;
+  backdrop-filter: blur(10px);
+}
+
+/* When inside modal, remove nested box styling */
+.item-details-modal-content .imdb-section {
+  background: transparent;
+  border: none;
+  padding: 0;
+  backdrop-filter: none;
 }
 
 .imdb-section h2,
