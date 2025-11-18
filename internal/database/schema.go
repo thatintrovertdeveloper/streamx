@@ -13,6 +13,7 @@ func getPostgreSQLSchemas() []string {
             episode INTEGER NOT NULL DEFAULT 0,
             title TEXT NOT NULL,
             content_type VARCHAR(20) NOT NULL,
+            year INTEGER DEFAULT 0,
             torrent_count INTEGER NOT NULL DEFAULT 0,
             best_quality VARCHAR(20),
             max_seeders INTEGER,

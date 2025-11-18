@@ -13,6 +13,166 @@ export function extractYearFromTitle(title: string): number | undefined {
   return undefined
 }
 
+export interface ParsedTorrentTitle {
+  fullTitle: string
+  parsedTitle: string
+  year: number | null
+  quality: string
+  resolution: number | null
+}
+
+export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
+  if (!fullTitle) {
+    return {
+      fullTitle: '',
+      parsedTitle: '',
+      year: null,
+      quality: 'Unknown',
+      resolution: null
+    }
+  }
+
+  let year: number | null = null
+  let quality = 'Unknown'
+  let resolution: number | null = null
+  let earliestMetadataIndex = fullTitle.length
+
+  // Find the earliest position where metadata starts (like backend does)
+  // This gives us the clean title as everything before that position
+
+  // Extract year - find any 4-digit number starting with 19 or 20
+  const currentYear = new Date().getFullYear()
+  const yearPattern = /(19\d{2}|20\d{2})/g
+  
+  let bestYear: { year: number; index: number } | null = null
+  
+  let match
+  while ((match = yearPattern.exec(fullTitle)) !== null) {
+    const yearValue = parseInt(match[1], 10)
+    if (yearValue >= 1900 && yearValue <= currentYear + 1) {
+      const matchIndex = match.index || 0
+      
+      // Skip years at the very beginning only if they're the first characters
+      // Allow years that appear after at least one character (for short titles like "9 (2009)")
+      // But skip if year is literally at the start (like "2001: A Space Odyssey")
+      if (matchIndex === 0) {
+        continue
+      }
+      
+      // Prefer the first year found (earlier position) - first year is usually the release year
+      // If multiple years, the first one is most likely the actual release year
+      if (!bestYear || matchIndex < bestYear.index) {
+        bestYear = { year: yearValue, index: matchIndex }
+      }
+    }
+  }
+  
+  if (bestYear) {
+    year = bestYear.year
+    // Set earliestMetadataIndex to the year position to cut title there
+    if (bestYear.index < earliestMetadataIndex) {
+      earliestMetadataIndex = bestYear.index
+    }
+  }
+
+  // Extract resolution and track earliest position
+  const resolutionPatterns = [
+    { pattern: /\b(4K|2160p)\b/i, value: 2160 },
+    { pattern: /\b(1080p)\b/i, value: 1080 },
+    { pattern: /\b(720p)\b/i, value: 720 },
+    { pattern: /\b(480p)\b/i, value: 480 },
+    { pattern: /\b(360p)\b/i, value: 360 },
+    { pattern: /\b(\d{3,4})p\b/i, value: null }
+  ]
+
+  for (const { pattern, value } of resolutionPatterns) {
+    const regex = new RegExp(pattern.source, 'g')
+    let match
+    while ((match = regex.exec(fullTitle)) !== null) {
+      if (resolution === null) {
+        if (value !== null) {
+          resolution = value
+        } else if (match[1]) {
+          const resValue = parseInt(match[1], 10)
+          if (resValue >= 240 && resValue <= 4320) {
+            resolution = resValue
+          }
+        }
+      }
+      const matchIndex = match.index || 0
+      if (matchIndex < earliestMetadataIndex) {
+        earliestMetadataIndex = matchIndex
+      }
+    }
+  }
+
+  // Extract quality and track earliest position
+  const qualityPatterns = [
+    { pattern: /\b(Blu-?ray\s*Remux|BRRemux|BDRemux)\b/i, value: 'BluRay REMUX' },
+    { pattern: /\b(Blu-?ray|BRRip|BDRip)\b/i, value: 'BluRay' },
+    { pattern: /\b(WEB-?DL|WEB-?Rip)\b/i, value: 'WEB-DL' },
+    { pattern: /\b(HD-?Rip|HDRip)\b/i, value: 'HDRip' },
+    { pattern: /\b(DVDRip|DVD-?Rip)\b/i, value: 'DVDRip' },
+    { pattern: /\b(HD-?CAM|CAM)\b/i, value: 'CAM' },
+    { pattern: /\b(HD-?T(?:ELE)?S(?:YNC)?|TS-?Rip)\b/i, value: 'Telesync' },
+    { pattern: /\b(HDTV)\b/i, value: 'HDTV' },
+    { pattern: /\b(REMUX|Remux)\b/i, value: 'REMUX' },
+    { pattern: /\b(DVD)\b/i, value: 'DVD' }
+  ]
+
+  for (const { pattern, value } of qualityPatterns) {
+    const regex = new RegExp(pattern.source, 'g')
+    let match
+    while ((match = regex.exec(fullTitle)) !== null) {
+      if (quality === 'Unknown') {
+        quality = value
+      }
+      const matchIndex = match.index || 0
+      if (matchIndex < earliestMetadataIndex) {
+        earliestMetadataIndex = matchIndex
+      }
+    }
+  }
+
+  // Also check for common metadata patterns that indicate end of title
+  const metadataPatterns = [
+    /\b(x264|x265|h264|h265|HEVC|AVC|XviD|DivX)\b/i,
+    /\b(AC3|DTS|AAC|MP3|FLAC|TrueHD|Atmos)\b/i,
+    /\b(MKV|MP4|AVI|M4V)\b/i,
+    /\b(RARBG|ORARBG|YTS|YIFY|GalaxyRG|Garthock|TGx|ETRG|EVO|AMZN|NF|HMAX|DSNP|HULU|ATVP|DDP|RiPRG|GECKOS|DTOne)\b/i,
+  ]
+
+  for (const pattern of metadataPatterns) {
+    const regex = new RegExp(pattern.source, 'g')
+    let match
+    while ((match = regex.exec(fullTitle)) !== null) {
+      const matchIndex = match.index || 0
+      if (matchIndex < earliestMetadataIndex) {
+        earliestMetadataIndex = matchIndex
+      }
+    }
+  }
+
+  // Extract clean title as everything before the earliest metadata
+  let parsedTitle = fullTitle.substring(0, earliestMetadataIndex).trim()
+  
+  // Clean up trailing separators
+  parsedTitle = parsedTitle.replace(/[.\-_\[\]()+\s]+$/, '').trim()
+
+  // If parsed title is empty or too short, use full title
+  if (!parsedTitle || parsedTitle.length < 3) {
+    parsedTitle = fullTitle
+  }
+
+  return {
+    fullTitle,
+    parsedTitle,
+    year,
+    quality: quality || 'Unknown',
+    resolution
+  }
+}
+
 
 
 

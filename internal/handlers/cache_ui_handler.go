@@ -827,36 +827,59 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 
 	// Fetch year from metadata if not provided
 	if req.Year == 0 {
-		metaKey := "cinemeta_" + normalizedID
-		log.Debugf("Cache UI: Year is 0, attempting to fetch from metadata key: %s", metaKey)
-
-		// Try to get from database cache first
-		if metaBytes, err := h.database.GetMetadata(metaKey); err == nil && len(metaBytes) > 0 {
-			var meta appmodel.MetaInfo
-			if json.Unmarshal(metaBytes, &meta) == nil {
-				req.Year = meta.FromYear
-				log.Debugf("Cache UI: Successfully fetched year from cached metadata: %d", req.Year)
-			} else {
-				log.Warnf("Cache UI: Failed to unmarshal metadata for %s", metaKey)
-			}
+		// First, try to get year from existing cache entries
+		if dbYear, err := h.database.GetTorrentCacheYearByIMDB(normalizedID, req.ContentType); err == nil && dbYear > 0 {
+			req.Year = dbYear
+			log.Debugf("Cache UI: Got year %d from existing cache entry for %s %s", req.Year, req.ContentType, normalizedID)
 		} else {
-			// Metadata not in cache - fetch from CineMeta
-			log.Debugf("Cache UI: Metadata not in cache (err: %v), fetching from CineMeta for %s", err, normalizedID)
-			if h.cinemetaClient != nil {
-				if meta, err := h.cinemetaClient.GetMovieById(normalizedID); err == nil && meta != nil {
-					req.Year = meta.FromYear
-					log.Infof("Cache UI: Fetched year %d from CineMeta for %s", req.Year, normalizedID)
-
-					// Cache it for future use
-					if metaBytes, err := json.Marshal(meta); err == nil {
-						h.database.SetMetadata(metaKey, "cinemeta", metaBytes)
-						log.Debugf("Cache UI: Cached metadata for %s", metaKey)
+			// If still 0, try cached Cinemeta metadata
+			if req.Year == 0 {
+				metaKey := "cinemeta_" + normalizedID
+				if metaBytes, err := h.database.GetMetadata(metaKey); err == nil && len(metaBytes) > 0 {
+					var meta appmodel.MetaInfo
+					if json.Unmarshal(metaBytes, &meta) == nil && meta.FromYear > 1900 {
+						req.Year = meta.FromYear
+						log.Debugf("Cache UI: Successfully fetched year %d from cached metadata", req.Year)
+						// Update cache entries with this year
+						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
 					}
-				} else {
-					log.Warnf("Cache UI: Failed to fetch metadata from CineMeta for %s (err: %v)", normalizedID, err)
 				}
-			} else {
-				log.Warn("Cache UI: CineMeta client not available, cannot fetch metadata")
+			}
+
+			// If still 0, fetch from Cinemeta
+			if req.Year == 0 && h.cinemetaClient != nil {
+				switch req.ContentType {
+				case "movie":
+					if meta, err := h.cinemetaClient.GetMovieById(normalizedID); err == nil && meta != nil && meta.FromYear > 1900 {
+						req.Year = meta.FromYear
+						log.Infof("Cache UI: Fetched year %d from Cinemeta for movie %s", req.Year, normalizedID)
+
+						// Cache it for future use
+						if metaBytes, err := json.Marshal(meta); err == nil {
+							h.database.SetMetadata("cinemeta_"+normalizedID, "cinemeta", metaBytes)
+						}
+						// Update cache entries with this year
+						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
+					}
+				case "series":
+					if meta, err := h.cinemetaClient.GetSeriesById(normalizedID); err == nil && meta != nil && meta.FromYear > 1900 {
+						req.Year = meta.FromYear
+						log.Infof("Cache UI: Fetched year %d from Cinemeta for series %s", req.Year, normalizedID)
+
+						// Cache it for future use
+						if metaBytes, err := json.Marshal(meta); err == nil {
+							h.database.SetMetadata("cinemeta_"+normalizedID, "cinemeta", metaBytes)
+						}
+						// Update cache entries with this year
+						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
+					}
+				}
 			}
 		}
 
@@ -867,6 +890,10 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 				if year, err := strconv.Atoi(matches[0]); err == nil {
 					req.Year = year
 					log.Infof("Cache UI: Extracted year %d from title '%s'", req.Year, req.Title)
+					// Update cache entries with this year
+					if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+						log.Debugf("Cache UI: Updated cache entries with year %d from title", req.Year)
+					}
 				}
 			}
 		}
@@ -969,36 +996,59 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 
 	// Fetch year from metadata if not provided
 	if req.Year == 0 {
-		metaKey := "cinemeta_" + normalizedID
-		log.Debugf("Cache UI: Year is 0, attempting to fetch from metadata key: %s", metaKey)
-
-		// Try to get from database cache first
-		if metaBytes, err := h.database.GetMetadata(metaKey); err == nil && len(metaBytes) > 0 {
-			var meta appmodel.MetaInfo
-			if json.Unmarshal(metaBytes, &meta) == nil {
-				req.Year = meta.FromYear
-				log.Debugf("Cache UI: Successfully fetched year from cached metadata: %d", req.Year)
-			} else {
-				log.Warnf("Cache UI: Failed to unmarshal metadata for %s", metaKey)
-			}
+		// First, try to get year from existing cache entries
+		if dbYear, err := h.database.GetTorrentCacheYearByIMDB(normalizedID, req.ContentType); err == nil && dbYear > 0 {
+			req.Year = dbYear
+			log.Debugf("Cache UI: Got year %d from existing cache entry for %s %s", req.Year, req.ContentType, normalizedID)
 		} else {
-			// Metadata not in cache - fetch from CineMeta
-			log.Debugf("Cache UI: Metadata not in cache (err: %v), fetching from CineMeta for %s", err, normalizedID)
-			if h.cinemetaClient != nil {
-				if meta, err := h.cinemetaClient.GetMovieById(normalizedID); err == nil && meta != nil {
-					req.Year = meta.FromYear
-					log.Infof("Cache UI: Fetched year %d from CineMeta for %s", req.Year, normalizedID)
-
-					// Cache it for future use
-					if metaBytes, err := json.Marshal(meta); err == nil {
-						h.database.SetMetadata(metaKey, "cinemeta", metaBytes)
-						log.Debugf("Cache UI: Cached metadata for %s", metaKey)
+			// If still 0, try cached Cinemeta metadata
+			if req.Year == 0 {
+				metaKey := "cinemeta_" + normalizedID
+				if metaBytes, err := h.database.GetMetadata(metaKey); err == nil && len(metaBytes) > 0 {
+					var meta appmodel.MetaInfo
+					if json.Unmarshal(metaBytes, &meta) == nil && meta.FromYear > 1900 {
+						req.Year = meta.FromYear
+						log.Debugf("Cache UI: Successfully fetched year %d from cached metadata", req.Year)
+						// Update cache entries with this year
+						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
 					}
-				} else {
-					log.Warnf("Cache UI: Failed to fetch metadata from CineMeta for %s (err: %v)", normalizedID, err)
 				}
-			} else {
-				log.Warn("Cache UI: CineMeta client not available, cannot fetch metadata")
+			}
+
+			// If still 0, fetch from Cinemeta
+			if req.Year == 0 && h.cinemetaClient != nil {
+				switch req.ContentType {
+				case "movie":
+					if meta, err := h.cinemetaClient.GetMovieById(normalizedID); err == nil && meta != nil && meta.FromYear > 1900 {
+						req.Year = meta.FromYear
+						log.Infof("Cache UI: Fetched year %d from Cinemeta for movie %s", req.Year, normalizedID)
+
+						// Cache it for future use
+						if metaBytes, err := json.Marshal(meta); err == nil {
+							h.database.SetMetadata("cinemeta_"+normalizedID, "cinemeta", metaBytes)
+						}
+						// Update cache entries with this year
+						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
+					}
+				case "series":
+					if meta, err := h.cinemetaClient.GetSeriesById(normalizedID); err == nil && meta != nil && meta.FromYear > 1900 {
+						req.Year = meta.FromYear
+						log.Infof("Cache UI: Fetched year %d from Cinemeta for series %s", req.Year, normalizedID)
+
+						// Cache it for future use
+						if metaBytes, err := json.Marshal(meta); err == nil {
+							h.database.SetMetadata("cinemeta_"+normalizedID, "cinemeta", metaBytes)
+						}
+						// Update cache entries with this year
+						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
+					}
+				}
 			}
 		}
 
@@ -1009,6 +1059,10 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 				if year, err := strconv.Atoi(matches[0]); err == nil {
 					req.Year = year
 					log.Infof("Cache UI: Extracted year %d from title '%s'", req.Year, req.Title)
+					// Update cache entries with this year
+					if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+						log.Debugf("Cache UI: Updated cache entries with year %d from title", req.Year)
+					}
 				}
 			}
 		}
@@ -1131,17 +1185,52 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 	season := firstRecord.Season
 	episode := firstRecord.Episode
 
-	// Try to get year from metadata or from the MetaInfo in the record
+	// Get year from database (stored when entry was cached)
 	year := 0
-	if firstRecord.MetaInfo != nil {
-		year = firstRecord.MetaInfo.FromYear
+	if dbYear, err := h.database.GetTorrentCacheYear(dbCacheKey); err == nil && dbYear > 0 {
+		year = dbYear
 	}
-	// Fallback to fetching from database if not in record
+	// If database year is 0, try to fetch from Cinemeta
+	if year == 0 && h.cinemetaClient != nil && imdbID != "" {
+		switch contentType {
+		case "movie":
+			if meta, err := h.cinemetaClient.GetMovieById(imdbID); err == nil && meta != nil && meta.FromYear > 1900 {
+				year = meta.FromYear
+				log.Debugf("Cache UI: Fetched year %d from Cinemeta for movie %s", year, imdbID)
+				// Update cache entries with this year
+				if err := h.database.UpdateTorrentCacheYear(imdbID, contentType, year); err == nil {
+					log.Debugf("Cache UI: Updated cache entries with year %d", year)
+				}
+			}
+		case "series":
+			if meta, err := h.cinemetaClient.GetSeriesById(imdbID); err == nil && meta != nil && meta.FromYear > 1900 {
+				year = meta.FromYear
+				log.Debugf("Cache UI: Fetched year %d from Cinemeta for series %s", year, imdbID)
+				// Update cache entries with this year
+				if err := h.database.UpdateTorrentCacheYear(imdbID, contentType, year); err == nil {
+					log.Debugf("Cache UI: Updated cache entries with year %d", year)
+				}
+			}
+		}
+	}
+	// Fallback to MetaInfo if still 0 (skip 1900 as it's a placeholder)
+	if year == 0 && firstRecord.MetaInfo != nil && firstRecord.MetaInfo.FromYear > 1900 {
+		year = firstRecord.MetaInfo.FromYear
+		// Update cache entries with this year
+		if err := h.database.UpdateTorrentCacheYear(imdbID, contentType, year); err == nil {
+			log.Debugf("Cache UI: Updated cache entries with year %d from MetaInfo", year)
+		}
+	}
+	// Final fallback to cached Cinemeta metadata if still 0
 	if year == 0 {
 		if metaBytes, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil && len(metaBytes) > 0 {
 			var meta appmodel.MetaInfo
-			if json.Unmarshal(metaBytes, &meta) == nil {
+			if json.Unmarshal(metaBytes, &meta) == nil && meta.FromYear > 1900 {
 				year = meta.FromYear
+				// Update cache entries with this year
+				if err := h.database.UpdateTorrentCacheYear(imdbID, contentType, year); err == nil {
+					log.Debugf("Cache UI: Updated cache entries with year %d from cached metadata", year)
+				}
 			}
 		}
 	}

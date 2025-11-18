@@ -179,7 +179,23 @@ func (d *Database) initialize() error {
 		}
 	}
 
+	// Run migrations for existing tables
+	if err := d.migrate(); err != nil {
+		return fmt.Errorf("failed to run migrations: %v", err)
+	}
+
 	log.Debugf("Database: Schema initialized with %d tables and %d indexes", len(schemas), len(indexes))
+	return nil
+}
+
+// migrate runs database migrations for existing tables
+func (d *Database) migrate() error {
+	// Add year column to torrent_cache if it doesn't exist
+	_, err := d.db.Exec(`ALTER TABLE torrent_cache ADD COLUMN IF NOT EXISTS year INTEGER DEFAULT 0`)
+	if err != nil {
+		return fmt.Errorf("failed to add year column to torrent_cache: %v", err)
+	}
+	log.Debugf("Database: Migration completed - year column added to torrent_cache")
 	return nil
 }
 
@@ -380,6 +396,11 @@ func (d *Database) Close() error {
 
 // SetTorrentResults stores torrent search results for a movie/show with duplicate detection
 func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string, torrents []byte) error {
+	return d.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, 0, torrents)
+}
+
+// SetTorrentResultsWithYear stores torrent search results with year information
+func (d *Database) SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType string, year int, torrents []byte) error {
 	log.Debugf("Database.SetTorrentResults: cacheKey=%s, contentType=%s", cacheKey, contentType)
 	if d.db == nil {
 		return fmt.Errorf("database unavailable")
@@ -430,17 +451,17 @@ func (d *Database) SetTorrentResults(cacheKey, imdbID, title, contentType string
 	}
 
 	query := `INSERT INTO torrent_cache (
-        cache_key, scope, dimension, imdb_id, season, episode, title, content_type,
+        cache_key, scope, dimension, imdb_id, season, episode, title, content_type, year,
         torrent_count, best_quality, max_seeders, has_magnet, torrents, created_at, last_accessed
     ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_TIMESTAMP
     )
     ON CONFLICT (cache_key, scope) DO UPDATE SET
-        dimension = $3, imdb_id = $4, season = $5, episode = $6, title = $7, content_type = $8,
-        torrent_count = $9, best_quality = $10, max_seeders = $11, has_magnet = $12,
-        torrents = $13, created_at = $14, last_accessed = CURRENT_TIMESTAMP`
+        dimension = $3, imdb_id = $4, season = $5, episode = $6, title = $7, content_type = $8, year = $9,
+        torrent_count = $10, best_quality = $11, max_seeders = $12, has_magnet = $13,
+        torrents = $14, created_at = $15, last_accessed = CURRENT_TIMESTAMP`
 	_, err = d.db.Exec(query,
-		cacheKey, scope, dimension, normalizedIMDBID, season, episode, title, contentType,
+		cacheKey, scope, dimension, normalizedIMDBID, season, episode, title, contentType, year,
 		count, bestQuality, maxSeeders, boolToInt(hasMagnet), torrents, createdAt,
 	)
 	if err != nil {
@@ -478,6 +499,53 @@ func (d *Database) GetTorrentResults(cacheKey string) ([]byte, error) {
 	}()
 	d.memSet(cacheKey, data)
 	return data, nil
+}
+
+// GetTorrentCacheYear retrieves the year from a torrent cache entry
+func (d *Database) GetTorrentCacheYear(cacheKey string) (int, error) {
+	if d.db == nil {
+		return 0, fmt.Errorf("database unavailable")
+	}
+	var year int
+	err := d.db.QueryRow(`SELECT year FROM torrent_cache WHERE cache_key = $1 AND scope = 'global'`, cacheKey).Scan(&year)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return 0, fmt.Errorf("cache entry not found")
+		}
+		return 0, fmt.Errorf("failed to get year from torrent_cache: %v", err)
+	}
+	return year, nil
+}
+
+// GetTorrentCacheYearByIMDB retrieves the year from an existing torrent cache entry by IMDB ID
+func (d *Database) GetTorrentCacheYearByIMDB(imdbID, contentType string) (int, error) {
+	if d.db == nil {
+		return 0, fmt.Errorf("database unavailable")
+	}
+	var year int
+	err := d.db.QueryRow(`SELECT year FROM torrent_cache WHERE imdb_id = $1 AND content_type = $2 AND scope = 'global' AND year > 0 ORDER BY created_at DESC LIMIT 1`, imdbID, contentType).Scan(&year)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return 0, fmt.Errorf("cache entry not found")
+		}
+		return 0, fmt.Errorf("failed to get year from torrent_cache: %v", err)
+	}
+	return year, nil
+}
+
+// UpdateTorrentCacheYear updates the year for all cache entries matching the IMDB ID and content type
+func (d *Database) UpdateTorrentCacheYear(imdbID, contentType string, year int) error {
+	if d.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	if year <= 0 {
+		return nil // Don't update with invalid year
+	}
+	_, err := d.db.Exec(`UPDATE torrent_cache SET year = $1 WHERE imdb_id = $2 AND content_type = $3 AND scope = 'global' AND (year = 0 OR year IS NULL)`, year, imdbID, contentType)
+	if err != nil {
+		return fmt.Errorf("failed to update year in torrent_cache: %v", err)
+	}
+	return nil
 }
 
 // GetTorrentCacheAge returns the age of cached content in hours (0 if not found)

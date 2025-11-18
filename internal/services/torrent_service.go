@@ -180,6 +180,53 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 	}
 }
 
+// getYearForCaching gets the year for caching - first from MetaInfo, then from Cinemeta, then from title
+func (ts *TorrentService) getYearForCaching(metaInfo *appmodel.MetaInfo, imdbID, contentType, title string) int {
+	// First, try to get year from MetaInfo
+	if metaInfo != nil && metaInfo.FromYear > 0 {
+		return metaInfo.FromYear
+	}
+
+	// If MetaInfo doesn't have year, fetch from Cinemeta via metadataService
+	if ts.metadataService != nil && imdbID != "" {
+		meta, err := ts.metadataService.FetchMetaInfo(contentType, imdbID)
+		if err == nil && meta != nil && meta.FromYear > 0 {
+			log.Debugf("TorrentService: Got year %d from Cinemeta for %s %s", meta.FromYear, contentType, imdbID)
+			return meta.FromYear
+		}
+	}
+
+	// Final fallback: extract year from title
+	if title != "" {
+		year := ts.extractYearFromTitle(title)
+		if year > 0 {
+			log.Debugf("TorrentService: Extracted year %d from title '%s'", year, title)
+			return year
+		}
+	}
+
+	return 0
+}
+
+// extractYearFromTitle extracts 4-digit year from title using regex
+func (ts *TorrentService) extractYearFromTitle(title string) int {
+	if title == "" {
+		return 0
+	}
+	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	matches := yearPattern.FindStringSubmatch(title)
+	if len(matches) > 1 {
+		if year, err := strconv.Atoi(matches[1]); err == nil {
+			currentYear := time.Now().Year()
+			// Validate year is reasonable (1900 to currentYear + 1)
+			if year >= 1900 && year <= currentYear+1 {
+				return year
+			}
+		}
+	}
+	return 0
+}
+
 // FetchMetaInfo fetches metadata information for a stream record
 func (ts *TorrentService) FetchMetaInfo(r *StreamRecord) (*StreamRecord, error) {
 	metaInfo, err := ts.metadataService.FetchMetaInfo(r.ContentType, r.ID)
@@ -701,9 +748,10 @@ func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, erro
 }
 
 // PersistResults stores canonical cached stream records under normalized keys
-func (ts *TorrentService) PersistResults(contentType, imdbID string, season, episode int, records []*StreamRecord) error {
+// Returns the number of torrents actually stored and any error
+func (ts *TorrentService) PersistResults(contentType, imdbID string, season, episode int, records []*StreamRecord) (int, error) {
 	if ts.database == nil || len(records) == 0 {
-		return nil
+		return 0, nil
 	}
 	// Build normalized key
 	var cacheKey string
@@ -717,7 +765,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		// For series without season/episode info, skip persistence
 		// Episode-specific entries should be used instead via PersistResultsByEpisode
 		log.Debugf("PersistResults: Skipping ambiguous series-level cache for %s (use PersistResultsByEpisode instead)", imdbID)
-		return nil
+		return 0, nil
 	}
 	// Determine per-entry prune config (allow cache-level gating)
 	var entryMinSeeders int
@@ -754,7 +802,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	}
 
 	if len(validRecs) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	// For movies, apply same optimization as series: sort by quality, fetch InfoHash top-to-bottom until pruneTopN
@@ -829,7 +877,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 
 		if len(recordsWithInfoHash) == 0 {
 			log.Debugf("PersistResults: No records with InfoHash for movie %s, skipping", imdbID)
-			return nil
+			return 0, nil
 		}
 
 		// Build canonical records from records WITH InfoHash
@@ -852,18 +900,21 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 
 		data, err := json.Marshal(canonical)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		title := canonical[0].MetaInfo.Name
-		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data); err != nil {
+		// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
+		// Torrent year is parsed from torrent titles separately and compared during cleanup
+		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title)
+		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, year, data); err != nil {
 			log.Warnf("PersistResults: failed to persist %s: %v", cacheKey, err)
-			return err
+			return 0, err
 		}
 		log.Infof("PersistResults: stored %d torrents with InfoHash under %s (target was %d, had %d total)",
 			len(canonical), cacheKey, pruneTopN, len(sortedRecs))
 
 		// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
-		return nil
+		return len(canonical), nil
 	}
 
 	// For non-movie content (series with season/episode), use original behavior
@@ -885,24 +936,31 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		canonical = append(canonical, cr)
 	}
 	if len(canonical) == 0 {
-		return nil
+		return 0, nil
 	}
 	data, err := json.Marshal(canonical)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	title := canonical[0].MetaInfo.Name
-	err = ts.database.SetTorrentResults(cacheKey, imdbID, title, contentType, data)
+	// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
+	// Torrent year is parsed from torrent titles separately and compared during cleanup
+	year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title)
+	err = ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, year, data)
+	if err != nil {
+		return 0, err
+	}
 
 	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
-	return err
+	return len(canonical), nil
 }
 
 // PersistResultsByEpisode groups series records by parsed season/episode and persists each group under its own key.
 // For movies, falls back to PersistResults.
-func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, records []*StreamRecord) error {
+// Returns the total number of torrents actually stored across all episodes and any error
+func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, records []*StreamRecord) (int, error) {
 	if ts.database == nil || len(records) == 0 {
-		return nil
+		return 0, nil
 	}
 	if contentType == "movie" {
 		return ts.PersistResults("movie", imdbID, 0, 0, records)
@@ -940,7 +998,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 	// If no grouping info, or all groups are incomplete, do not persist ambiguous series-level results
 	if len(groups) == 0 {
 		// nothing to persist by episode
-		return nil
+		return 0, nil
 	}
 
 	// Get pruneTopN configuration (applies per episode)
@@ -949,8 +1007,8 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		pruneTopN = ts.cacheService.GetDefaultPruneTopN()
 	}
 
-	// Track whether we persisted any episode-specific rows
-	var persistedAny bool
+	// Track total count of torrents stored across all episodes
+	var totalStored int
 
 	// Helper function to fetch InfoHash for a record
 	fetchInfoHash := func(r *StreamRecord) bool {
@@ -1087,24 +1145,27 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			seriesTitle = imdbID
 		}
 		title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, k.s, k.e)
+		// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
+		// Torrent year is parsed from torrent titles separately and compared during cleanup
+		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, "series", title)
 
-		if err := ts.database.SetTorrentResults(cacheKey, imdbID, title, "series", data); err != nil {
+		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, "series", year, data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {
 			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d, had %d total)",
 				len(canonical), cacheKey, pruneTopN, len(sortedRecs))
-			persistedAny = true
+			totalStored += len(canonical)
 		}
 	}
-	if !persistedAny {
+	if totalStored == 0 {
 		if len(records) > 0 {
 			log.Warnf("PersistResultsByEpisode: no episode-specific rows were persisted for %s (had %d input records)", imdbID, len(records))
 			// Return error if we had records but nothing was persisted
-			return fmt.Errorf("no records persisted for %s (all filtered out or missing InfoHash)", imdbID)
+			return 0, fmt.Errorf("no records persisted for %s (all filtered out or missing InfoHash)", imdbID)
 		}
 		log.Debugf("PersistResultsByEpisode: no episode-specific rows were persisted for %s (no input records)", imdbID)
 	}
-	return nil
+	return totalStored, nil
 }
 
 // parseSeasonEpisodeFallback tries multiple common patterns to extract S/E

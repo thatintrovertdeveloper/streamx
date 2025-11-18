@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import api from '../services/api'
-import { formatBytes } from '../utils/format'
+import { formatBytes, parseTorrentTitle } from '../utils/format'
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
 import LoadingSkeleton from '../components/LoadingSkeleton'
 
@@ -291,28 +291,84 @@ const ItemDetailsPage: React.FC = () => {
               <th>Title</th>
               <th>Size</th>
               <th>Seeds</th>
-              <th>Peers</th>
-              <th>Quality</th>
+              <th>Year</th>
               <th>Resolution</th>
-              <th>Codec</th>
-              <th>Audio</th>
               <th>Indexer</th>
             </tr>
           </thead>
           <tbody>
-            {torrents.map((torrent, index) => (
-              <tr key={index}>
-                <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
-                <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
-                <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
-                <td>{torrent.Torrent?.Peers || 0}</td>
-                <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
-                <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
-                <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
-                <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
-                <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
-              </tr>
-            ))}
+            {torrents.map((torrent, index) => {
+              // Get full title from torrent
+              let fullTitle = torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown'
+              
+              // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
+              if (torrent.Torrent?.magnetUrl) {
+                try {
+                  const dnMatch = torrent.Torrent.magnetUrl.match(/dn=([^&]+)/)
+                  if (dnMatch) {
+                    const decodedTitle = decodeURIComponent(dnMatch[1])
+                    if (decodedTitle && decodedTitle.length > fullTitle.length) {
+                      fullTitle = decodedTitle
+                    }
+                  }
+                } catch (e) {
+                  // If decoding fails, use original title
+                }
+              }
+              
+              // Fallback to downloadUrl file parameter
+              if (torrent.Torrent?.downloadUrl && fullTitle === (torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown')) {
+                try {
+                  const fileMatch = torrent.Torrent.downloadUrl.match(/file=([^&]+)/)
+                  if (fileMatch) {
+                    const decodedFile = decodeURIComponent(fileMatch[1])
+                    if (decodedFile && decodedFile.length > fullTitle.length) {
+                      fullTitle = decodedFile.replace(/\+/g, ' ')
+                    }
+                  }
+                } catch (e) {
+                  // If decoding fails, use original title
+                }
+              }
+              
+              const parsed = parseTorrentTitle(fullTitle)
+              
+              // Use backend-provided quality/resolution if available, otherwise use parsed values
+              const titleInfo = torrent.TitleInfo || {}
+              const backendQuality = titleInfo.Quality
+              const backendResolution = titleInfo.Resolution
+              
+              // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
+              const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
+              
+              // Use backend resolution if available, otherwise check if quality is actually resolution
+              let displayResolution = backendResolution || parsed.resolution
+              if (!displayResolution && isBackendQualityResolution) {
+                // Extract resolution from backend quality (e.g., "1080p" -> 1080)
+                const resMatch = backendQuality.match(/(\d+)p/i)
+                if (resMatch) {
+                  displayResolution = parseInt(resMatch[1], 10)
+                } else if (/4k/i.test(backendQuality)) {
+                  displayResolution = 2160
+                }
+              }
+              
+              // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
+              const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+                ? backendQuality
+                : parsed.quality
+              
+              return (
+                <tr key={index}>
+                  <td className="torrent-title">{parsed.parsedTitle}</td>
+                  <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
+                  <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
+                  <td>{parsed.year || '-'}</td>
+                  <td className="resolution">{displayResolution ? `${displayResolution}p` : 'Unknown'}</td>
+                  <td className="indexer">{torrent.Torrent?.indexer}</td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -533,28 +589,84 @@ const ItemDetailsPage: React.FC = () => {
                           <th>Title</th>
                           <th>Size</th>
                           <th>Seeds</th>
-                          <th>Peers</th>
-                          <th>Quality</th>
+                          <th>Year</th>
                           <th>Resolution</th>
-                          <th>Codec</th>
-                          <th>Audio</th>
                           <th>Indexer</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {selectedEpisode.torrents.map((torrent, index) => (
-                          <tr key={index}>
-                            <td className="torrent-title">{torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown Title'}</td>
-                            <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
-                            <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
-                            <td>{torrent.Torrent?.Peers || 0}</td>
-                            <td className="quality">{torrent.TitleInfo?.Quality || 'Unknown'}</td>
-                            <td className="resolution">{torrent.TitleInfo?.Resolution || 'Unknown'}p</td>
-                            <td className="codec">{torrent.TitleInfo?.Codec || 'Unknown'}</td>
-                            <td className="audio">{torrent.TitleInfo?.Audio || 'Unknown'}</td>
-                            <td className="indexer">{torrent.Torrent?.indexer || 'Unknown'}</td>
-                          </tr>
-                        ))}
+                        {selectedEpisode.torrents.map((torrent, index) => {
+                          // Get full title from torrent
+                          let fullTitle = torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown'
+                          
+                          // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
+                          if (torrent.Torrent?.magnetUrl) {
+                            try {
+                              const dnMatch = torrent.Torrent.magnetUrl.match(/dn=([^&]+)/)
+                              if (dnMatch) {
+                                const decodedTitle = decodeURIComponent(dnMatch[1])
+                                if (decodedTitle && decodedTitle.length > fullTitle.length) {
+                                  fullTitle = decodedTitle
+                                }
+                              }
+                            } catch (e) {
+                              // If decoding fails, use original title
+                            }
+                          }
+                          
+                          // Fallback to downloadUrl file parameter
+                          if (torrent.Torrent?.downloadUrl && fullTitle === (torrent.Torrent?.title || torrent.Torrent?.fileName || 'Unknown')) {
+                            try {
+                              const fileMatch = torrent.Torrent.downloadUrl.match(/file=([^&]+)/)
+                              if (fileMatch) {
+                                const decodedFile = decodeURIComponent(fileMatch[1])
+                                if (decodedFile && decodedFile.length > fullTitle.length) {
+                                  fullTitle = decodedFile.replace(/\+/g, ' ')
+                                }
+                              }
+                            } catch (e) {
+                              // If decoding fails, use original title
+                            }
+                          }
+                          
+                          const parsed = parseTorrentTitle(fullTitle)
+                          
+                          // Use backend-provided quality/resolution if available, otherwise use parsed values
+                          const titleInfo = torrent.TitleInfo || {}
+                          const backendQuality = titleInfo.Quality
+                          const backendResolution = titleInfo.Resolution
+                          
+                          // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
+                          const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
+                          
+                          // Use backend resolution if available, otherwise check if quality is actually resolution
+                          let displayResolution = backendResolution || parsed.resolution
+                          if (!displayResolution && isBackendQualityResolution) {
+                            // Extract resolution from backend quality (e.g., "1080p" -> 1080)
+                            const resMatch = backendQuality.match(/(\d+)p/i)
+                            if (resMatch) {
+                              displayResolution = parseInt(resMatch[1], 10)
+                            } else if (/4k/i.test(backendQuality)) {
+                              displayResolution = 2160
+                            }
+                          }
+                          
+                          // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
+                          const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+                            ? backendQuality
+                            : parsed.quality
+                          
+                          return (
+                            <tr key={index}>
+                              <td className="torrent-title">{parsed.parsedTitle}</td>
+                              <td className="size">{formatBytes(torrent.Torrent?.size || 0)}</td>
+                              <td className="seeds">{torrent.Torrent?.seeders || 0}</td>
+                              <td>{parsed.year || '-'}</td>
+                              <td className="resolution">{displayResolution ? `${displayResolution}p` : 'Unknown'}</td>
+                              <td className="indexer">{torrent.Torrent?.indexer}</td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>

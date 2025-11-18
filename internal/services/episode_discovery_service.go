@@ -891,8 +891,19 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 		if title == "" {
 			title = seriesID
 		}
+		// Get year from first record's MetaInfo if available, otherwise fetch from Cinemeta
+		year := 0
+		if len(kept) > 0 && kept[0].MetaInfo != nil {
+			year = kept[0].MetaInfo.FromYear
+		}
+		if year == 0 && s.cinemetaClient != nil && seriesID != "" {
+			metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
+			if err == nil && metaInfo != nil {
+				year = metaInfo.FromYear
+			}
+		}
 		cacheKey := fmt.Sprintf("series_%s_%d_%d", seriesID, season, ep)
-		if err := s.database.SetTorrentResults(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", title, season, ep), "series", data); err == nil {
+		if err := s.database.SetTorrentResultsWithYear(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", title, season, ep), "series", year, data); err == nil {
 			persisted++
 		}
 	}
@@ -1151,7 +1162,18 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 			}
 			cacheKey := fmt.Sprintf("series_%s_%d_%d", seriesID, sn, en)
 			title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, sn, en)
-			if err := s.database.SetTorrentResults(cacheKey, seriesID, title, "series", out); err != nil {
+			// Get year from first record's MetaInfo if available, otherwise fetch from Cinemeta
+			year := 0
+			if len(recs) > 0 && recs[0].MetaInfo != nil {
+				year = recs[0].MetaInfo.FromYear
+			}
+			if year == 0 && s.cinemetaClient != nil && seriesID != "" {
+				metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
+				if err == nil && metaInfo != nil {
+					year = metaInfo.FromYear
+				}
+			}
+			if err := s.database.SetTorrentResultsWithYear(cacheKey, seriesID, title, "series", year, out); err != nil {
 				log.Warnf("ConvertAmbiguousCacheEntries: failed to persist %s: %v", cacheKey, err)
 				continue
 			}
@@ -1313,6 +1335,15 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 		}
 	}
 
+	// Get series year from Cinemeta once (same for all episodes)
+	year := 0
+	if s.cinemetaClient != nil && seriesID != "" {
+		metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
+		if err == nil && metaInfo != nil {
+			year = metaInfo.FromYear
+		}
+	}
+
 	// Create cache entries for each episode
 	successCount := 0
 	for _, episode := range episodes {
@@ -1335,8 +1366,8 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 				Episode:     episodeNum,
 				MetaInfo: &appmodel.MetaInfo{
 					Name:     fmt.Sprintf("%s S%02dE%02d", title, season, episodeNum),
-					FromYear: 2000,
-					ToYear:   2030,
+					FromYear: year,
+					ToYear:   year,
 				},
 				Torrent:   torrent,
 				TitleInfo: ti,
@@ -1353,7 +1384,7 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 			continue
 		}
 
-		err = s.database.SetTorrentResults(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", title, season, episodeNum), "series", torrentData)
+		err = s.database.SetTorrentResultsWithYear(cacheKey, seriesID, fmt.Sprintf("%s S%02dE%02d", title, season, episodeNum), "series", year, torrentData)
 		if err != nil {
 			log.Errorf("EpisodeDiscovery: Failed to store cache for %s S%dE%d: %v", seriesID, season, episodeNum, err)
 			continue

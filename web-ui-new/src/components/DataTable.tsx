@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { CombinedRow, SelectedItem, TorrentDetail } from '../types'
 import api from '../services/api'
 import { useNotifications } from './NotificationProvider'
-import { formatBytes } from '../utils/format'
+import { formatBytes, parseTorrentTitle } from '../utils/format'
 import LoadingSkeleton from './LoadingSkeleton'
 
 interface DataTableProps {
@@ -64,24 +64,33 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
       setActualTorrentCount(data.torrent_count || rawTorrents.length)
       
       // Transform raw torrents to match TraktSearchTab format
-      const formattedTorrents: any[] = rawTorrents.map((t: any) => ({
-        Torrent: {
-          title: t.title || 'Unknown',
-          size: t.size || 0,
-          seeders: t.seeders || 0,
-          Peers: t.leechers || 0,
-          indexer: t.indexer || 'Unknown',
-          magnetUrl: t.magnetUrl,
-          infoHash: t.infoHash,
-          downloadUrl: t.downloadUrl
-        },
-        TitleInfo: {
-          Quality: t.quality || 'Unknown',
-          Resolution: t.resolution,
-          Codec: 'Unknown',
-          Audio: 'Unknown'
+      // Handle both formats: direct format and Torrent/TitleInfo format
+      const formattedTorrents: any[] = rawTorrents.map((t: any) => {
+        const torrentTitle = t.Torrent?.title || t.title || 'Unknown'
+        const torrentSeeders = t.Torrent?.seeders || t.seeders || 0
+        const torrentSize = t.Torrent?.size || t.size || 0
+        const torrentIndexer = t.Torrent?.indexer || t.indexer || 'Unknown'
+        const titleInfo = t.TitleInfo || {}
+        
+        return {
+          Torrent: {
+            title: torrentTitle,
+            size: torrentSize,
+            seeders: torrentSeeders,
+            Peers: t.Torrent?.Peers || t.leechers || 0,
+            indexer: torrentIndexer,
+            magnetUrl: t.Torrent?.magnetUrl || t.magnetUrl,
+            infoHash: t.Torrent?.infoHash || t.infoHash,
+            downloadUrl: t.Torrent?.downloadUrl || t.downloadUrl
+          },
+          TitleInfo: {
+            Quality: titleInfo.Quality || t.quality || 'Unknown',
+            Resolution: titleInfo.Resolution || t.resolution,
+            Codec: titleInfo.Codec || 'Unknown',
+            Audio: titleInfo.Audio || 'Unknown'
+          }
         }
-      }))
+      })
       
       setTorrents(formattedTorrents)
     } catch (error) {
@@ -191,41 +200,104 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
               }}>
                 <thead>
                   <tr style={{ backgroundColor: '#111827' }}>
-                    <th style={{ padding: '8px', textAlign: 'left', borderBottom: '1px solid #374151' }}>Title</th>
-                    <th style={{ padding: '8px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Size</th>
-                    <th style={{ padding: '8px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Seeds</th>
-                    <th style={{ padding: '8px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Quality</th>
-                    <th style={{ padding: '8px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
+                    <th style={{ padding: '10px', textAlign: 'left', borderBottom: '1px solid #374151' }}>Title</th>
+                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Size</th>
+                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Seeds</th>
+                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>
+                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
+                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {torrents.map((torrent: any, index: number) => (
-                    <tr key={index} style={{ borderBottom: '1px solid #374151' }}>
-                      <td style={{ 
-                        padding: '8px', 
-                        maxWidth: '200px',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}>
-                        {torrent.Torrent?.title || 'Unknown'}
-                      </td>
-                      <td style={{ padding: '8px', textAlign: 'center' }}>
-                        {torrent.Torrent?.size ? formatBytes(torrent.Torrent.size) : 'N/A'}
-                      </td>
-                      <td style={{ padding: '8px', textAlign: 'center', color: '#10b981' }}>
-                        {torrent.Torrent?.seeders || 0}
-                      </td>
-                      <td style={{ padding: '8px', textAlign: 'center' }}>
-                        {torrent.TitleInfo?.Resolution ? 
-                          torrent.TitleInfo.Resolution + 'p' : 
-                          torrent.TitleInfo?.Quality || 'Unknown'}
-                      </td>
-                      <td style={{ padding: '8px', textAlign: 'center' }}>
-                        {torrent.Torrent?.indexer || 'Unknown'}
-                      </td>
-                    </tr>
-                  ))}
+                  {torrents.map((torrent: any, index: number) => {
+                    let fullTitle = torrent.Torrent?.title || 'Unknown'
+                    
+                    // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
+                    if (torrent.Torrent?.magnetUrl) {
+                      try {
+                        const dnMatch = torrent.Torrent.magnetUrl.match(/dn=([^&]+)/)
+                        if (dnMatch) {
+                          const decodedTitle = decodeURIComponent(dnMatch[1])
+                          if (decodedTitle && decodedTitle.length > fullTitle.length) {
+                            fullTitle = decodedTitle
+                          }
+                        }
+                      } catch (e) {
+                        // If decoding fails, use original title
+                      }
+                    }
+                    
+                    // Fallback to downloadUrl file parameter
+                    if (torrent.Torrent?.downloadUrl && fullTitle === (torrent.Torrent?.title || 'Unknown')) {
+                      try {
+                        const fileMatch = torrent.Torrent.downloadUrl.match(/file=([^&]+)/)
+                        if (fileMatch) {
+                          const decodedFile = decodeURIComponent(fileMatch[1])
+                          if (decodedFile && decodedFile.length > fullTitle.length) {
+                            fullTitle = decodedFile.replace(/\+/g, ' ')
+                          }
+                        }
+                      } catch (e) {
+                        // If decoding fails, use original title
+                      }
+                    }
+                    
+                    const parsed = parseTorrentTitle(fullTitle)
+                    
+                    // Use backend-provided quality/resolution if available, otherwise use parsed values
+                    const titleInfo = torrent.TitleInfo || {}
+                    const backendQuality = titleInfo.Quality
+                    const backendResolution = titleInfo.Resolution
+                    
+                    // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
+                    const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
+                    
+                    // Use backend resolution if available, otherwise check if quality is actually resolution
+                    let displayResolution = backendResolution || parsed.resolution
+                    if (!displayResolution && isBackendQualityResolution) {
+                      // Extract resolution from backend quality (e.g., "1080p" -> 1080)
+                      const resMatch = backendQuality.match(/(\d+)p/i)
+                      if (resMatch) {
+                        displayResolution = parseInt(resMatch[1], 10)
+                      } else if (/4k/i.test(backendQuality)) {
+                        displayResolution = 2160
+                      }
+                    }
+                    
+                    // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
+                    const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+                      ? backendQuality
+                      : parsed.quality
+                    
+                    return (
+                      <tr key={index} style={{ borderBottom: '1px solid #374151' }}>
+                        <td style={{ 
+                          padding: '10px', 
+                          maxWidth: '400px',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}>
+                          {parsed.parsedTitle}
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center' }}>
+                          {formatBytes(torrent.Torrent?.size || 0)}
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center', color: '#10b981' }}>
+                          {torrent.Torrent?.seeders || 0}
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center' }}>
+                          {parsed.year || '-'}
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center' }}>
+                          {displayResolution ? `${displayResolution}p` : 'Unknown'}
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center' }}>
+                          {torrent.Torrent?.indexer}
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -327,20 +399,66 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
       const rawTorrents = data.torrents || []
       
       // Transform raw torrents to TorrentDetail format
-      const formattedTorrents: TorrentDetail[] = rawTorrents.map((t: any, index: number) => ({
-        id: `${row.cache_key}-${index}`,
-        title: t.title || 'Unknown',
-        size: t.size || 0,
-        seeders: t.seeders || 0,
-        leechers: t.leechers || 0,
-        quality: t.quality || 'Unknown',
-        resolution: t.resolution,
-        indexer: t.indexer || 'Unknown',
-        magnetUrl: t.magnetUrl,
-        infoHash: t.infoHash,
-        downloadUrl: t.downloadUrl,
-        publishedAt: t.publishedAt || new Date().toISOString()
-      }))
+      // Handle both formats: direct format and Torrent/TitleInfo format
+      const formattedTorrents: TorrentDetail[] = rawTorrents.map((t: any, index: number) => {
+        // Extract title from either direct format or Torrent.TitleInfo format
+        let torrentTitle = t.Torrent?.title || t.title || 'Unknown'
+        
+        // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
+        // The title field might be shortened, but magnet/downloadUrl has the full title with year/quality
+        if (t.magnetUrl) {
+          try {
+            const dnMatch = t.magnetUrl.match(/dn=([^&]+)/)
+            if (dnMatch) {
+              const decodedTitle = decodeURIComponent(dnMatch[1])
+              if (decodedTitle && decodedTitle.length > torrentTitle.length) {
+                torrentTitle = decodedTitle
+              }
+            }
+          } catch (e) {
+            // If decoding fails, use original title
+          }
+        }
+        
+        // Fallback to downloadUrl file parameter
+        if (t.downloadUrl && torrentTitle === (t.Torrent?.title || t.title || 'Unknown')) {
+          try {
+            const fileMatch = t.downloadUrl.match(/file=([^&]+)/)
+            if (fileMatch) {
+              const decodedFile = decodeURIComponent(fileMatch[1])
+              if (decodedFile && decodedFile.length > torrentTitle.length) {
+                torrentTitle = decodedFile.replace(/\+/g, ' ')
+              }
+            }
+          } catch (e) {
+            // If decoding fails, use original title
+          }
+        }
+        
+        const torrentSeeders = t.Torrent?.seeders || t.seeders || 0
+        const torrentSize = t.Torrent?.size || t.size || 0
+        const torrentIndexer = t.Torrent?.indexer || t.indexer || 'Unknown'
+        
+        // Extract quality/resolution from TitleInfo if available
+        const titleInfo = t.TitleInfo || {}
+        const quality = titleInfo.Quality || t.quality || 'Unknown'
+        const resolution = titleInfo.Resolution || t.resolution || null
+        
+        return {
+          id: `${row.cache_key}-${index}`,
+          title: torrentTitle,
+          size: torrentSize,
+          seeders: torrentSeeders,
+          leechers: t.Torrent?.Peers || t.leechers || 0,
+          quality: quality,
+          resolution: resolution,
+          indexer: torrentIndexer,
+          magnetUrl: t.Torrent?.magnetUrl || t.magnetUrl,
+          infoHash: t.Torrent?.infoHash || t.infoHash,
+          downloadUrl: t.Torrent?.downloadUrl || t.downloadUrl,
+          publishedAt: t.publishedAt || new Date().toISOString()
+        }
+      })
       
       setTorrents(formattedTorrents)
       setExpanded(true)
@@ -477,66 +595,121 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                       No torrents available
                     </p>
                   ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {torrents.map((torrent) => (
-                        <div key={torrent.id} style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '12px 16px',
-                          backgroundColor: '#1f2937',
-                          border: '1px solid #374151',
-                          borderRadius: '6px',
-                          color: '#f9fafb'
-                        }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1 }}>
-                            <div style={{ 
-                              fontSize: '14px', 
-                              fontWeight: '500',
-                              minWidth: '200px',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap'
-                            }}>
-                              {torrent.title}
-                            </div>
-                            <span style={{
-                              backgroundColor: '#3b82f6',
-                              color: 'white',
-                              padding: '2px 8px',
-                              borderRadius: '12px',
-                              fontSize: '12px',
-                              fontWeight: '500'
-                            }}>
-                              {torrent.quality}
-                            </span>
-                            <span style={{
-                              backgroundColor: '#6b7280',
-                              color: 'white',
-                              padding: '2px 8px',
-                              borderRadius: '12px',
-                              fontSize: '12px',
-                              fontWeight: '500'
-                            }}>
-                              {torrent.indexer}
-                            </span>
-                            <span style={{ 
-                              color: '#10b981', 
-                              fontSize: '14px',
-                              fontWeight: '500'
-                            }}>
-                              {torrent.seeders} seeders
-                            </span>
-                            <span style={{ 
-                              color: '#d1d5db', 
-                              fontSize: '14px',
-                              fontWeight: '500'
-                            }}>
-                              {(torrent.size / 1024 / 1024 / 1024).toFixed(2)} GB
-                            </span>
-                          </div>
-                        </div>
-                      ))}
+                    <div style={{ 
+                      maxHeight: '500px', 
+                      overflowY: 'auto',
+                      border: '1px solid #374151',
+                      borderRadius: '6px'
+                    }}>
+                      <table style={{ 
+                        width: '100%', 
+                        borderCollapse: 'collapse',
+                        color: '#f9fafb',
+                        fontSize: '12px'
+                      }}>
+                        <thead>
+                          <tr style={{ backgroundColor: '#111827' }}>
+                            <th style={{ padding: '10px', textAlign: 'left', borderBottom: '1px solid #374151' }}>Title</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Size</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Seeds</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {torrents.map((torrent) => {
+                            // Get full title from torrent
+                            let fullTitle = torrent.title || 'Unknown'
+                            
+                            // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
+                            if (torrent.magnetUrl) {
+                              try {
+                                const dnMatch = torrent.magnetUrl.match(/dn=([^&]+)/)
+                                if (dnMatch) {
+                                  const decodedTitle = decodeURIComponent(dnMatch[1])
+                                  if (decodedTitle && decodedTitle.length > fullTitle.length) {
+                                    fullTitle = decodedTitle
+                                  }
+                                }
+                              } catch (e) {
+                                // If decoding fails, use original title
+                              }
+                            }
+                            
+                            // Fallback to downloadUrl file parameter
+                            if (torrent.downloadUrl && fullTitle === (torrent.title || 'Unknown')) {
+                              try {
+                                const fileMatch = torrent.downloadUrl.match(/file=([^&]+)/)
+                                if (fileMatch) {
+                                  const decodedFile = decodeURIComponent(fileMatch[1])
+                                  if (decodedFile && decodedFile.length > fullTitle.length) {
+                                    fullTitle = decodedFile.replace(/\+/g, ' ')
+                                  }
+                                }
+                              } catch (e) {
+                                // If decoding fails, use original title
+                              }
+                            }
+                            
+                            const parsed = parseTorrentTitle(fullTitle)
+                            
+                            // Use backend-provided quality/resolution if available, otherwise use parsed values
+                            const titleInfo = torrent.TitleInfo || {}
+                            const backendQuality = titleInfo.Quality || torrent.quality
+                            const backendResolution = titleInfo.Resolution || torrent.resolution
+                            
+                            // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
+                            const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
+                            
+                            // Use backend resolution if available, otherwise check if quality is actually resolution
+                            let displayResolution = backendResolution || parsed.resolution
+                            if (!displayResolution && isBackendQualityResolution) {
+                              // Extract resolution from backend quality (e.g., "1080p" -> 1080)
+                              const resMatch = backendQuality.match(/(\d+)p/i)
+                              if (resMatch) {
+                                displayResolution = parseInt(resMatch[1], 10)
+                              } else if (/4k/i.test(backendQuality)) {
+                                displayResolution = 2160
+                              }
+                            }
+                            
+                            // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
+                            const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+                              ? backendQuality
+                              : parsed.quality
+                            
+                            return (
+                              <tr key={torrent.id} style={{ borderBottom: '1px solid #374151' }}>
+                                <td style={{ 
+                                  padding: '10px', 
+                                  maxWidth: '400px',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap'
+                                }}>
+                                  {parsed.parsedTitle}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center' }}>
+                                  {formatBytes(torrent.size || 0)}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center', color: '#10b981' }}>
+                                  {torrent.seeders || 0}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center' }}>
+                                  {parsed.year || '-'}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center' }}>
+                                  {displayResolution ? `${displayResolution}p` : 'Unknown'}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center' }}>
+                                  {torrent.indexer}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   )}
                 </>

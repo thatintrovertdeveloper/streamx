@@ -1868,7 +1868,8 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 		// Use PersistResults for movies (with InfoHash optimization)
 		// Note: Trakt always provides IMDB ID, so no extraction needed
-		if err := ts.torrentService.PersistResults("movie", imdbID, 0, 0, filtered); err != nil {
+		_, err := ts.torrentService.PersistResults("movie", imdbID, 0, 0, filtered)
+		if err != nil {
 			log.Warnf("Trakt Service: Persist movie failed: %v", err)
 			return false
 		}
@@ -1883,9 +1884,22 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 		return false
 	}
 
+	// Get year from first record's MetaInfo, or fetch from Cinemeta if not available
+	// Use parameter year if available, otherwise try to get from records or Cinemeta
+	cachedYear := year
+	if cachedYear == 0 && len(records) > 0 && records[0].MetaInfo != nil {
+		cachedYear = records[0].MetaInfo.FromYear
+	}
+	if cachedYear == 0 && ts.cinemetaClient != nil && imdbID != "" {
+		metaInfo, metaErr := ts.cinemetaClient.GetMovieById(imdbID)
+		if metaErr == nil && metaInfo != nil {
+			cachedYear = metaInfo.FromYear
+		}
+	}
+
 	// Store in database for caching
 	if ts.database != nil {
-		err = ts.database.SetTorrentResults(cacheKey, imdbID, title, "movie", torrentData)
+		err = ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, "movie", cachedYear, torrentData)
 	} else {
 		err = fmt.Errorf("database unavailable")
 	}
@@ -2274,7 +2288,8 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 			// Use PersistResultsByEpisode for series (episode grouping + InfoHash optimization)
 			// Note: Trakt always provides IMDB ID, so no extraction needed
-			if err := ts.torrentService.PersistResultsByEpisode("series", imdbID, allFilteredRecords); err != nil {
+			_, err := ts.torrentService.PersistResultsByEpisode("series", imdbID, allFilteredRecords)
+			if err != nil {
 				log.Warnf("Trakt Service: Persist by episode failed for %s: %v (will fallback to direct persistence)", title, err)
 				// Don't return false here - fall through to fallback
 			} else {
@@ -2302,6 +2317,18 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		// Create episode-specific cache key: series_tt1234567_1_1
 		episodeCacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
 
+		// Get year from first record's MetaInfo, or fetch from Cinemeta if not available
+		year := 0
+		if len(episodeRecords) > 0 && episodeRecords[0].MetaInfo != nil {
+			year = episodeRecords[0].MetaInfo.FromYear
+		}
+		if year == 0 && ts.cinemetaClient != nil && imdbID != "" {
+			metaInfo, err := ts.cinemetaClient.GetSeriesById(imdbID)
+			if err == nil && metaInfo != nil {
+				year = metaInfo.FromYear
+			}
+		}
+
 		// Serialize and store episode torrents
 		torrentData, err := json.Marshal(episodeRecords)
 		if err != nil {
@@ -2310,7 +2337,7 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 			continue
 		}
 
-		err = ts.database.SetTorrentResults(episodeCacheKey, imdbID, fmt.Sprintf("%s S%02dE%02d", title, season, episode), "series", torrentData)
+		err = ts.database.SetTorrentResultsWithYear(episodeCacheKey, imdbID, fmt.Sprintf("%s S%02dE%02d", title, season, episode), "series", year, torrentData)
 		if err != nil {
 			log.Errorf("Trakt Service: Failed to cache %s torrents for %s: %v", episodeKey, title, err)
 			failCount++
@@ -2537,15 +2564,18 @@ type PrecacheServices interface {
 func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 	ts.precacheMutex.Lock()
 
+	log.Infof("Trakt Service: RunNightlyPreCaching entered (running=%v, startedAt=%v)", ts.precacheRunning, ts.precacheStartTime)
+
 	// Check if precache is actually running (not just stale lock)
 	if ts.precacheRunning {
 		// Check if lock is stale (held for more than 6 hours - precache should never take that long)
 		if time.Since(ts.precacheStartTime) > 6*time.Hour {
 			log.Warnf("Trakt Service: Detected stale precache lock (held for %v), releasing and starting new run", time.Since(ts.precacheStartTime))
 			ts.precacheRunning = false
+			log.Info("Trakt Service: RunNightlyPreCaching stale lock cleared, proceeding with new run")
 		} else {
 			ts.precacheMutex.Unlock()
-			log.Warn("Trakt Service: Nightly pre-caching already in progress, skipping this run to avoid concurrent execution")
+			log.Warnf("Trakt Service: Nightly pre-caching already in progress, skipping this run to avoid concurrent execution (held for %v)", time.Since(ts.precacheStartTime))
 			return
 		}
 	}
@@ -2553,12 +2583,15 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 	// Mark precache as running
 	ts.precacheRunning = true
 	ts.precacheStartTime = time.Now()
+	log.Infof("Trakt Service: RunNightlyPreCaching marked as running (startedAt=%v)", ts.precacheStartTime)
 	ts.precacheMutex.Unlock()
 
 	// Ensure we clear the running flag when done
 	defer func() {
+		log.Info("Trakt Service: RunNightlyPreCaching defer executing - clearing running flag")
 		ts.precacheMutex.Lock()
 		ts.precacheRunning = false
+		log.Info("Trakt Service: RunNightlyPreCaching running flag cleared")
 		ts.precacheMutex.Unlock()
 	}()
 

@@ -651,18 +651,25 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	}
 
 	// Persist grouped results (episodes aggregated for series)
+	var storedCount int
 	if contentType == "series" {
-		if err := s.torrentService.PersistResultsByEpisode("series", finalIMDBID, filtered); err != nil {
+		count, err := s.torrentService.PersistResultsByEpisode("series", finalIMDBID, filtered)
+		if err != nil {
 			log.Warnf("Cache Request: Persist by episode failed: %v", err)
+		} else {
+			storedCount = count
 		}
 	} else {
-		if err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered); err != nil {
+		count, err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered)
+		if err != nil {
 			log.Warnf("Cache Request: Persist movie failed: %v", err)
+		} else {
+			storedCount = count
 		}
 	}
 
-	log.Infof("Cache Request: Successfully cached %d torrents for %s (after filters)", len(filtered), title)
-	return len(filtered), nil
+	log.Infof("Cache Request: Successfully cached %d torrents for %s (after filters)", storedCount, title)
+	return storedCount, nil
 }
 
 // performCachingForce performs the actual content caching with force refresh (bypasses existing cache check)
@@ -882,18 +889,25 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	}
 
 	// Persist grouped results (episodes aggregated for series)
+	var storedCount int
 	if contentType == "series" {
-		if err := s.torrentService.PersistResultsByEpisode("series", finalIMDBID, filtered); err != nil {
+		count, err := s.torrentService.PersistResultsByEpisode("series", finalIMDBID, filtered)
+		if err != nil {
 			log.Warnf("Cache Request: Persist by episode failed: %v", err)
+		} else {
+			storedCount = count
 		}
 	} else {
-		if err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered); err != nil {
+		count, err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered)
+		if err != nil {
 			log.Warnf("Cache Request: Persist movie failed: %v", err)
+		} else {
+			storedCount = count
 		}
 	}
 
-	log.Infof("Cache Request: Successfully force refreshed %d torrents for %s (after filters)", len(filtered), title)
-	return len(filtered), nil
+	log.Infof("Cache Request: Successfully force refreshed %d torrents for %s (after filters)", storedCount, title)
+	return storedCount, nil
 }
 
 // parseIMDBID converts IMDB ID string to uint

@@ -916,7 +916,8 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 
 		// Use PersistResultsByEpisode for series (episode grouping + InfoHash optimization)
 		// Use extracted IMDB ID if found
-		if err := ts.torrentService.PersistResultsByEpisode("series", extractedIMDBID, filtered); err != nil {
+		_, err := ts.torrentService.PersistResultsByEpisode("series", extractedIMDBID, filtered)
+		if err != nil {
 			log.Warnf("TMDB Service: Persist by episode failed: %v", err)
 		} else {
 			if extractedIMDBID != "" {
@@ -1112,7 +1113,8 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 
 		// Use PersistResults for movies (with InfoHash optimization)
 		// Use extracted IMDB ID if found, otherwise empty string (will use cacheKey as fallback)
-		if err := ts.torrentService.PersistResults("movie", extractedIMDBID, 0, 0, filtered); err != nil {
+		_, err := ts.torrentService.PersistResults("movie", extractedIMDBID, 0, 0, filtered)
+		if err != nil {
 			log.Warnf("TMDB Service: Persist movie failed: %v", err)
 		} else {
 			if extractedIMDBID != "" {

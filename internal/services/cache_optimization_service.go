@@ -3,11 +3,13 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"gitlab.com/dx616b/streamx/internal/cinemeta"
 	"gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
@@ -18,6 +20,7 @@ import (
 // CacheOptimizationService handles cache optimization and cleanup
 type CacheOptimizationService struct {
 	database          *database.Database
+	cinemetaClient    *cinemeta.CineMeta
 	userConfig        *config.UserConfig
 	filteringService  *FilteringService
 	filteringPipeline *FilteringPipeline
@@ -28,6 +31,7 @@ func NewCacheOptimizationService(db *database.Database) *CacheOptimizationServic
 	userConfig := config.DefaultUserConfig()
 	return &CacheOptimizationService{
 		database:          db,
+		cinemetaClient:    cinemeta.NewWithDatabase(db),
 		userConfig:        userConfig,
 		filteringService:  GetFilteringService(),
 		filteringPipeline: NewFilteringPipeline(&PipelineUserDataAdapter{Config: userConfig}),
@@ -390,13 +394,14 @@ type TorrentCacheEntry struct {
 	IMDBID      string
 	Title       string
 	ContentType string
+	Year        int
 	Torrents    []byte
 	CreatedAt   time.Time
 }
 
 // getAllTorrentCacheEntries retrieves all torrent cache entries from the database
 func (cos *CacheOptimizationService) getAllTorrentCacheEntries() ([]TorrentCacheEntry, error) {
-	query := `SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE scope = 'global' ORDER BY created_at DESC`
+	query := `SELECT cache_key, imdb_id, title, content_type, year, torrents, created_at FROM torrent_cache WHERE scope = 'global' ORDER BY created_at DESC`
 
 	if cos.database == nil {
 		return nil, fmt.Errorf("database unavailable")
@@ -410,7 +415,7 @@ func (cos *CacheOptimizationService) getAllTorrentCacheEntries() ([]TorrentCache
 	var entries []TorrentCacheEntry
 	for rows.Next() {
 		var entry TorrentCacheEntry
-		err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title, &entry.ContentType, &entry.Torrents, &entry.CreatedAt)
+		err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title, &entry.ContentType, &entry.Year, &entry.Torrents, &entry.CreatedAt)
 		if err != nil {
 			log.Errorf("Cache Optimization: Failed to scan torrent cache entry: %v", err)
 			continue
@@ -831,11 +836,18 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 	log.Infof("Cache Optimization: Found %d torrent cache entries to validate", len(entries))
 
 	for _, entry := range entries {
-		// Parse the cached torrents
+		// Parse the cached torrents - handle both array and wrapper formats
 		var records []appmodel.CachedStreamRecord
-		if err := json.Unmarshal(entry.Torrents, &records); err != nil {
-			log.Debugf("Cache Optimization: Failed to parse torrents for %s: %v", entry.CacheKey, err)
-			continue
+		var wrapper struct {
+			Records []appmodel.CachedStreamRecord `json:"records"`
+		}
+		if err := json.Unmarshal(entry.Torrents, &wrapper); err == nil && len(wrapper.Records) > 0 {
+			records = wrapper.Records
+		} else {
+			if err := json.Unmarshal(entry.Torrents, &records); err != nil {
+				log.Debugf("Cache Optimization: Failed to parse torrents for %s: %v", entry.CacheKey, err)
+				continue
+			}
 		}
 
 		if len(records) == 0 {
@@ -844,30 +856,57 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 		totalTorrentsBefore += len(records)
 
+		// Get expected year from DB (should come from metadata/Cinemeta, not from torrent titles)
+		// Movies/series year comes from metadata/Cinemeta via IMDB ID
+		// Torrent year comes from parsing torrent titles - these are compared, not derived
+		expectedYear := entry.Year
+		
+		// Log if year is missing for debugging
+		if expectedYear == 0 && entry.ContentType == "movie" {
+			log.Debugf("Cache Optimization: Entry %s (%s) has no year stored - year validation will be skipped", entry.CacheKey, entry.Title)
+		}
+
 		// Validate torrents against expected movie/show
-		validRecords := cos.validateTorrentsAgainstExpected(records, entry.Title, entry.IMDBID, entry.ContentType)
+		validRecords := cos.validateTorrentsAgainstExpected(records, entry.Title, entry.IMDBID, entry.ContentType, expectedYear)
+		
+		// Log validation results for debugging
+		if expectedYear > 0 && len(validRecords) < len(records) {
+			removedCount := len(records) - len(validRecords)
+			log.Debugf("Cache Optimization: Year validation for %s (expected: %d) - removed %d torrents, kept %d", 
+				entry.Title, expectedYear, removedCount, len(validRecords))
+		}
 
 		if len(validRecords) != len(records) {
 			// Some torrents were filtered out, update the cache
 			cleanedCount++
-			totalTorrentsAfter += len(validRecords)
-
-			// Serialize the cleaned records
-			cleanedData, err := json.Marshal(validRecords)
-			if err != nil {
-				log.Errorf("Cache Optimization: Failed to serialize cleaned torrents for %s: %v", entry.CacheKey, err)
-				continue
-			}
-
-			// Update the cache with cleaned data
-			if err := cos.database.SetTorrentResults(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, cleanedData); err != nil {
-				log.Errorf("Cache Optimization: Failed to update cache for %s: %v", entry.CacheKey, err)
-				continue
-			}
-
 			removedCount := len(records) - len(validRecords)
-			log.Debugf("Cache Optimization: Cleaned %s - removed %d unrelated torrents (kept %d)",
-				entry.Title, removedCount, len(validRecords))
+			
+			// If all torrents were removed, delete the cache entry
+			if len(validRecords) == 0 {
+				if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
+					log.Errorf("Cache Optimization: Failed to delete empty cache entry %s: %v", entry.CacheKey, err)
+				} else {
+					log.Debugf("Cache Optimization: Deleted cache entry %s - all %d torrents were removed", entry.Title, removedCount)
+				}
+				totalTorrentsAfter += 0
+			} else {
+				// Serialize the cleaned records
+				cleanedData, err := json.Marshal(validRecords)
+				if err != nil {
+					log.Errorf("Cache Optimization: Failed to serialize cleaned torrents for %s: %v", entry.CacheKey, err)
+					continue
+				}
+
+				// Update the cache with cleaned data (preserve year)
+				if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, expectedYear, cleanedData); err != nil {
+					log.Errorf("Cache Optimization: Failed to update cache for %s: %v", entry.CacheKey, err)
+					continue
+				}
+
+				totalTorrentsAfter += len(validRecords)
+				log.Debugf("Cache Optimization: Cleaned %s - removed %d unrelated torrents (kept %d)",
+					entry.Title, removedCount, len(validRecords))
+			}
 		} else {
 			totalTorrentsAfter += len(records)
 		}
@@ -884,20 +923,68 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 }
 
 // validateTorrentsAgainstExpected validates torrent records against expected movie/show metadata
-func (cos *CacheOptimizationService) validateTorrentsAgainstExpected(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string) []appmodel.CachedStreamRecord {
+func (cos *CacheOptimizationService) validateTorrentsAgainstExpected(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string, expectedYear int) []appmodel.CachedStreamRecord {
 	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
+	expectedIMDBInt := cos.parseIMDBIDToUint(expectedIMDBID)
 
 	for _, record := range records {
 		if record.Torrent == nil {
 			continue
 		}
 
-		// Check IMDB ID match (highest priority)
-		if record.Torrent.Imdb != 0 && expectedIMDBID != "" {
-			expectedIMDBInt := cos.parseIMDBIDToUint(expectedIMDBID)
-			if expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
-				validRecords = append(validRecords, record)
+		// If torrent has an IMDB ID, it must match the expected IMDB ID
+		// This is the strongest validation signal
+		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 {
+			if record.Torrent.Imdb != expectedIMDBInt {
+				// Torrent has different IMDB ID - definitely not a match
 				continue
+			}
+			// IMDB IDs match - strong signal, but still validate year if available
+			if expectedYear > 0 {
+				torrentYear := cos.getTorrentYear(record)
+				if torrentYear > 0 && !cos.isYearMatch(torrentYear, expectedYear, contentType) {
+					continue // Year mismatch even with IMDB match
+				}
+			}
+			validRecords = append(validRecords, record)
+			continue
+		}
+
+		// If expected IMDB ID exists but torrent doesn't have one, be more strict
+		// Validate year if available, or require stronger title matching
+		if expectedIMDBInt != 0 && record.Torrent.Imdb == 0 {
+			// Expected has IMDB but torrent doesn't - validate year strictly
+			if expectedYear > 0 {
+				torrentYear := cos.getTorrentYear(record)
+				if torrentYear > 0 && !cos.isYearMatch(torrentYear, expectedYear, contentType) {
+					continue // Year mismatch
+				}
+			}
+		}
+
+		// Validate year if expected year is available - this is a hard requirement
+		// For movies: if both years are available and don't match, reject regardless of title similarity
+		// For series: use tolerance but still validate
+		if expectedYear > 0 {
+			torrentYear := cos.getTorrentYear(record)
+			if torrentYear > 0 {
+				if !cos.isYearMatch(torrentYear, expectedYear, contentType) {
+					log.Debugf("Cache Optimization: Rejecting torrent '%s' - year mismatch (torrent: %d, expected: %d, type: %s)", 
+						record.Torrent.Title, torrentYear, expectedYear, contentType)
+					continue // Year mismatch, skip this torrent (hard requirement)
+				}
+			} else if contentType == "movie" {
+				// For movies, if expected year is available but torrent has no year, be more strict
+				// Require strong title match or IMDB match
+				if expectedIMDBInt == 0 || record.Torrent.Imdb != expectedIMDBInt {
+					// No IMDB match and no year - require very strong title match
+					// Skip if title similarity is weak
+					if record.TitleInfo == nil || !cos.isTitleSimilar(record.TitleInfo.Title, expectedTitle) {
+						if !cos.isTitleSimilar(record.Torrent.Title, expectedTitle) {
+							continue // Weak match, skip
+						}
+					}
+				}
 			}
 		}
 
@@ -924,6 +1011,109 @@ func (cos *CacheOptimizationService) validateTorrentsAgainstExpected(records []a
 	}
 
 	return validRecords
+}
+
+// extractYearFromTitle extracts 4-digit year from title
+// Uses improved approach: finds all year matches, filters valid years,
+// skips years at the very beginning, and prefers the first valid year found
+func (cos *CacheOptimizationService) extractYearFromTitle(title string) int {
+	if title == "" {
+		return 0
+	}
+
+	currentYear := time.Now().Year()
+	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	
+	var bestYear *struct {
+		year  int
+		index int
+	}
+
+	// Find all year matches
+	matches := yearPattern.FindAllStringSubmatchIndex(title, -1)
+	for _, match := range matches {
+		if len(match) < 4 {
+			continue
+		}
+		
+		yearStr := title[match[2]:match[3]]
+		year, err := strconv.Atoi(yearStr)
+		if err != nil {
+			continue
+		}
+
+		// Filter valid years (1900 to currentYear + 1)
+		if year < 1900 || year > currentYear+1 {
+			continue
+		}
+
+		// Skip years at the very beginning (index 0)
+		// This handles cases like "2001: A Space Odyssey" where year is part of title
+		if match[0] == 0 {
+			continue
+		}
+
+		// Prefer the first year found (earlier position)
+		// First year is usually the actual release year
+		if bestYear == nil || match[0] < bestYear.index {
+			bestYear = &struct {
+				year  int
+				index int
+			}{
+				year:  year,
+				index: match[0],
+			}
+		}
+	}
+
+	if bestYear != nil {
+		return bestYear.year
+	}
+
+	return 0
+}
+
+// getTorrentYear extracts year from a torrent record
+// Checks Torrent.Year, then TitleInfo.Year, then extracts from torrent title
+func (cos *CacheOptimizationService) getTorrentYear(record appmodel.CachedStreamRecord) int {
+	// First, check if Torrent has a Year field
+	if record.Torrent != nil && record.Torrent.Year > 0 {
+		return int(record.Torrent.Year)
+	}
+
+	// Second, check TitleInfo.Year
+	if record.TitleInfo != nil && record.TitleInfo.Year > 0 {
+		return record.TitleInfo.Year
+	}
+
+	// Third, try to extract from torrent title
+	if record.Torrent != nil && record.Torrent.Title != "" {
+		return cos.extractYearFromTitle(record.Torrent.Title)
+	}
+
+	return 0
+}
+
+// isYearMatch checks if torrent year matches expected year
+// For movies: exact match required
+// For series: allow ±5 years tolerance (series can span multiple years, have reboots, different regional releases)
+func (cos *CacheOptimizationService) isYearMatch(torrentYear, expectedYear int, contentType string) bool {
+	if torrentYear <= 0 || expectedYear <= 0 {
+		return true // If either is missing, don't filter based on year
+	}
+
+	if contentType == "series" {
+		// For series, allow ±5 years tolerance
+		// Series can span many years, have reboots/remakes, or different regional release dates
+		diff := torrentYear - expectedYear
+		if diff < 0 {
+			diff = -diff
+		}
+		return diff <= 5
+	}
+
+	// For movies, require exact match
+	return torrentYear == expectedYear
 }
 
 // parseIMDBIDToUint converts IMDB ID string to unsigned integer
