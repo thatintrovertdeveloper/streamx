@@ -129,14 +129,54 @@ const ItemDetailsPage: React.FC = () => {
   const imdbQuery = useQuery({
     queryKey: ['imdb-data', imdbIdForQuery],
     queryFn: async () => {
-      if (!imdbIdForQuery) return null
-      const response = await fetch(`https://www.omdbapi.com/?i=${imdbIdForQuery}&apikey=trilogy`)
-      const data = await response.json()
-      return data.Response === 'True' ? data : null
+      if (!imdbIdForQuery) {
+        console.log('IMDB query: No IMDB ID provided')
+        return null
+      }
+      console.log('IMDB query: Fetching data for', imdbIdForQuery)
+      try {
+        const controller = new AbortController()
+        const timeoutId = setTimeout(() => {
+          controller.abort()
+          console.log('IMDB query: Request timeout after 15 seconds')
+        }, 15000) // 15 second timeout
+        
+        try {
+          const response = await fetch(`https://www.omdbapi.com/?i=${imdbIdForQuery}&apikey=trilogy`, {
+            signal: controller.signal
+          })
+          clearTimeout(timeoutId)
+          
+          if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`)
+          }
+          
+          const data = await response.json()
+          console.log('IMDB query: Response received', data)
+          
+          if (data.Response === 'False') {
+            console.error('IMDB query: API returned error', data.Error)
+            throw new Error(data.Error || 'Failed to fetch IMDB data')
+          }
+          
+          return data.Response === 'True' ? data : null
+        } catch (fetchError: any) {
+          clearTimeout(timeoutId)
+          if (fetchError.name === 'AbortError' || controller.signal.aborted) {
+            throw new Error('Request timeout - IMDB API took too long to respond')
+          }
+          throw fetchError
+        }
+      } catch (error: any) {
+        console.error('IMDB query: Fetch error', error)
+        throw error
+      }
     },
     enabled: !!imdbIdForQuery,
     staleTime: 24 * 60 * 60 * 1000, // Cache IMDB data for 24 hours (rarely changes)
     gcTime: 7 * 24 * 60 * 60 * 1000, // Keep in cache for 7 days
+    retry: 1, // Retry only once
+    retryDelay: 2000, // Wait 2 seconds between retries
   })
 
   // Update IMDB data state when query completes
@@ -213,31 +253,6 @@ const ItemDetailsPage: React.FC = () => {
           ✕ Close
         </button>
         <h1>{itemDetails.title}</h1>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginLeft: '1rem' }}>
-          <button
-            onClick={() => {
-              const searchQuery = itemDetails.imdbId.replace(/:/g, '_')
-              navigate('/database', { 
-                state: { 
-                  prefillSearch: searchQuery,
-                  prefillType: itemDetails.type
-                } 
-              })
-            }}
-            className="btn btn-primary"
-          >
-            <i className="fas fa-database" style={{ marginRight: '4px' }}></i>
-            View in DB
-          </button>
-          <button
-            onClick={handleRefresh}
-            disabled={refreshMutation.isPending}
-            className="btn btn-primary"
-          >
-            <i className={`fas ${refreshMutation.isPending ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`} style={{ marginRight: '4px' }}></i>
-            {refreshMutation.isPending ? 'Refreshing...' : 'Add/Refresh Torrents'}
-          </button>
-        </div>
       </div>
 
       <div className="details-content">
@@ -245,8 +260,87 @@ const ItemDetailsPage: React.FC = () => {
         {imdbQuery.isLoading && (
           <div className="imdb-section">
             <h2>🎬 IMDB Information</h2>
-            <div style={{ padding: '20px', textAlign: 'center', color: '#9ca3af' }}>
-              Loading IMDB information...
+            <div className="imdb-content">
+              <div className="imdb-header">
+                <div className="imdb-poster">
+                  <div className="no-poster" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '300px' }}>
+                    <span style={{ fontSize: '48px' }}>{itemDetails.type === 'series' ? '📺' : '🎬'}</span>
+                  </div>
+                  {/* Buttons under image - vertical stack */}
+                  <div style={{ 
+                    display: 'flex', 
+                    flexDirection: 'column', 
+                    gap: '0.4rem', 
+                    marginTop: '0.75rem',
+                    width: '100%'
+                  }}>
+                    {itemDetails.imdbId && (
+                      <a 
+                        href={`https://www.imdb.com/title/${itemDetails.imdbId}`} 
+                        target="_blank" 
+                        rel="noreferrer"
+                        className="btn btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                      >
+                        <i className="fab fa-imdb" style={{ marginRight: '4px' }}></i>
+                        View on IMDB
+                      </a>
+                    )}
+                    {itemDetails.tmdbId && (
+                      <a 
+                        href={`https://www.themoviedb.org/${itemDetails.type}/${itemDetails.tmdbId}`} 
+                        target="_blank" 
+                        rel="noreferrer"
+                        className="btn btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                      >
+                        <i className="fas fa-film" style={{ marginRight: '4px' }}></i>
+                        View on TMDB
+                      </a>
+                    )}
+                    <button
+                      onClick={() => {
+                        const searchQuery = itemDetails.imdbId.replace(/:/g, '_')
+                        navigate('/database', { 
+                          state: { 
+                            prefillSearch: searchQuery,
+                            prefillType: itemDetails.type
+                          } 
+                        })
+                      }}
+                      className="btn btn-primary"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                    >
+                      <i className="fas fa-database" style={{ marginRight: '4px' }}></i>
+                      View in DB
+                    </button>
+                    <button
+                      onClick={handleRefresh}
+                      disabled={refreshMutation.isPending}
+                      className="btn btn-primary"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                    >
+                      <i className={`fas ${refreshMutation.isPending ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`} style={{ marginRight: '4px' }}></i>
+                      {refreshMutation.isPending ? 'Refreshing...' : 'Add/Refresh'}
+                    </button>
+                  </div>
+                </div>
+                <div className="imdb-info">
+                  <div style={{ padding: '20px', textAlign: 'center', color: '#9ca3af' }}>
+                    <div>Loading IMDB information...</div>
+                    {imdbIdForQuery && (
+                      <div style={{ marginTop: '10px', fontSize: '12px', opacity: 0.7 }}>
+                        Fetching data for: {imdbIdForQuery}
+                      </div>
+                    )}
+                    {!imdbIdForQuery && (
+                      <div style={{ marginTop: '10px', fontSize: '12px', color: '#ef4444' }}>
+                        No IMDB ID available
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -271,6 +365,64 @@ const ItemDetailsPage: React.FC = () => {
                       <span>{imdbData.Type === 'series' ? '📺' : '🎬'}</span>
                     </div>
                   )}
+                  {/* Buttons under image - vertical stack */}
+                  <div style={{ 
+                    display: 'flex', 
+                    flexDirection: 'column', 
+                    gap: '0.4rem', 
+                    marginTop: '0.75rem',
+                    width: '100%'
+                  }}>
+                    {itemDetails.imdbId && (
+                      <a 
+                        href={`https://www.imdb.com/title/${itemDetails.imdbId}`} 
+                        target="_blank" 
+                        rel="noreferrer"
+                        className="btn btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                      >
+                        <i className="fab fa-imdb" style={{ marginRight: '4px' }}></i>
+                        View on IMDB
+                      </a>
+                    )}
+                    {itemDetails.tmdbId && (
+                      <a 
+                        href={`https://www.themoviedb.org/${itemDetails.type}/${itemDetails.tmdbId}`} 
+                        target="_blank" 
+                        rel="noreferrer"
+                        className="btn btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                      >
+                        <i className="fas fa-film" style={{ marginRight: '4px' }}></i>
+                        View on TMDB
+                      </a>
+                    )}
+                    <button
+                      onClick={() => {
+                        const searchQuery = itemDetails.imdbId.replace(/:/g, '_')
+                        navigate('/database', { 
+                          state: { 
+                            prefillSearch: searchQuery,
+                            prefillType: itemDetails.type
+                          } 
+                        })
+                      }}
+                      className="btn btn-primary"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                    >
+                      <i className="fas fa-database" style={{ marginRight: '4px' }}></i>
+                      View in DB
+                    </button>
+                    <button
+                      onClick={handleRefresh}
+                      disabled={refreshMutation.isPending}
+                      className="btn btn-primary"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                    >
+                      <i className={`fas ${refreshMutation.isPending ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`} style={{ marginRight: '4px' }}></i>
+                      {refreshMutation.isPending ? 'Refreshing...' : 'Add/Refresh'}
+                    </button>
+                  </div>
                 </div>
                 <div className="imdb-info">
                   <h3>{imdbData.Title}</h3>
@@ -327,28 +479,6 @@ const ItemDetailsPage: React.FC = () => {
                       </div>
                     </div>
                   )}
-                  <div className="imdb-links" style={{ marginTop: '1rem', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-                    <a 
-                      href={`https://www.imdb.com/title/${imdbData.imdbID}`} 
-                      target="_blank" 
-                      rel="noreferrer"
-                      className="btn btn-primary"
-                    >
-                      <i className="fab fa-imdb" style={{ marginRight: '4px' }}></i>
-                      View on IMDB
-                    </a>
-                    {itemDetails.tmdbId && (
-                      <a 
-                        href={`https://www.themoviedb.org/${itemDetails.type}/${itemDetails.tmdbId}`} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="btn btn-primary"
-                      >
-                        <i className="fas fa-film" style={{ marginRight: '4px' }}></i>
-                        View on TMDB
-                      </a>
-                    )}
-                  </div>
                 </div>
               </div>
             </div>
