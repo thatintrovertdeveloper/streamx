@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -742,12 +741,11 @@ func (add *Addon) HandleGetConfig(c *fiber.Ctx) error {
 // Validation is now handled in the YAML endpoint in main.go
 
 // Debug config endpoints
+// HandleDebugDownloadConfig - DEPRECATED: Download tag filtering removed
 func (add *Addon) HandleDebugDownloadConfig(c *fiber.Ctx) error {
-	enabled, tags, mode := add.transmissionService.GetDownloadConfig()
-	return c.JSON(fiber.Map{
-		"enabled": enabled,
-		"tags":    tags,
-		"mode":    mode,
+	return c.Status(410).JSON(fiber.Map{
+		"status":  "deprecated",
+		"message": "Download tag filtering has been removed. All downloads are allowed if Transmission is configured.",
 	})
 }
 
@@ -1819,99 +1817,19 @@ func (add *Addon) HandleRepruneCacheKey(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"status": "ok", "cacheKey": body.CacheKey, "pruned": pruned, "original": orig})
 }
 
-// HandleGetDownloadTags returns the current download tag configuration
+// HandleGetDownloadTags - DEPRECATED: Download tag filtering removed
 func (add *Addon) HandleGetDownloadTags(c *fiber.Ctx) error {
-	enabled, tags, mode := add.transmissionService.GetDownloadConfig()
-
-	return c.JSON(fiber.Map{
-		"status": "success",
-		"config": fiber.Map{
-			"enabled": enabled,
-			"tags":    tags,
-			"mode":    mode,
-		},
-		"description": fiber.Map{
-			"enabled": "Whether download tag filtering is enabled",
-			"tags":    "List of tags to filter downloads by",
-			"mode":    "Filtering mode: 'whitelist' (only download matching tags) or 'blacklist' (skip matching tags)",
-		},
+	return c.Status(410).JSON(fiber.Map{
+		"status":  "deprecated",
+		"message": "Download tag filtering has been removed. All downloads are allowed if Transmission is configured.",
 	})
 }
 
-// HandleSetDownloadTags updates the download tag configuration
+// HandleSetDownloadTags - DEPRECATED: Download tag filtering removed
 func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
-	var request struct {
-		Enabled bool     `json:"enabled"`
-		Tags    []string `json:"tags"`
-		Mode    string   `json:"mode"`
-	}
-
-	if err := c.BodyParser(&request); err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"status":  "error",
-			"message": "Invalid request body",
-			"error":   err.Error(),
-		})
-	}
-
-	// Validate mode
-	if request.Mode != "whitelist" && request.Mode != "blacklist" {
-		return c.Status(400).JSON(fiber.Map{
-			"status":  "error",
-			"message": "Mode must be 'whitelist' or 'blacklist'",
-		})
-	}
-
-	// Update configuration
-	add.transmissionService.UpdateDownloadConfig(request.Enabled, request.Tags, request.Mode)
-
-	// Also persist into YAML immediately for durability
-	path := cfgfile.GetConfigFilePath()
-	cfg, err := cfgfile.LoadConfig(path)
-	if err != nil {
-		log.Warnf("Failed to load config for persisting downloads: %v", err)
-	} else {
-		if cfg == nil {
-			cfg = cfgfile.Config{}
-		}
-		downloads, _ := cfg["downloads"].(map[string]interface{})
-		if downloads == nil {
-			downloads = map[string]interface{}{}
-		}
-		downloads["enabled"] = request.Enabled
-		downloads["mode"] = request.Mode
-		// store tags as comma-separated for compactness
-		if len(request.Tags) > 0 {
-			var clean []string
-			seen := map[string]bool{}
-			for _, t := range request.Tags {
-				t = strings.TrimSpace(t)
-				if t == "" || seen[strings.ToLower(t)] {
-					continue
-				}
-				seen[strings.ToLower(t)] = true
-				clean = append(clean, t)
-			}
-			downloads["tags"] = strings.Join(clean, ",")
-		} else {
-			downloads["tags"] = ""
-		}
-		cfg["downloads"] = downloads
-		if err := cfgfile.SaveConfig(path, cfg); err != nil {
-			log.Warnf("Failed to persist downloads config to YAML: %v", err)
-		} else {
-			log.Infof("Persisted downloads config to %s", path)
-		}
-	}
-
-	return c.JSON(fiber.Map{
-		"status":  "success",
-		"message": "Download tag configuration updated",
-		"config": fiber.Map{
-			"enabled": request.Enabled,
-			"tags":    request.Tags,
-			"mode":    request.Mode,
-		},
+	return c.Status(410).JSON(fiber.Map{
+		"status":  "deprecated",
+		"message": "Download tag filtering has been removed. All downloads are allowed if Transmission is configured.",
 	})
 }
 
@@ -2607,36 +2525,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}()
 	}
 
-	downloadsEnabled := os.Getenv("ENABLE_DOWNLOADS") == "true"
-	if !downloadsEnabled && add.transmissionService != nil {
-		downloadsEnabled = add.transmissionService.DownloadsEnabled()
-	}
-
-	// Download the best (top) filtered torrent if downloads are enabled
-	if downloadsEnabled && len(results) > 0 && len(records) > 0 {
-		bestStream := results[0]
-		bestRecord := records[0] // Get the original streamRecord for tag information
-		if bestStream.InfoHash != "" {
-			log.Infof("Auto-downloading best stream: %s (InfoHash: %s)", bestStream.Name, bestStream.InfoHash)
-			// Convert streamRecord to StreamRecord for the torrent service
-			streamRecord := &services.StreamRecord{
-				ContentType:    string(bestRecord.ContentType),
-				ID:             bestRecord.ID,
-				Season:         bestRecord.Season,
-				Episode:        bestRecord.Episode,
-				BaseURL:        bestRecord.BaseURL,
-				RemoteAddress:  bestRecord.RemoteAddress,
-				MetaInfo:       bestRecord.MetaInfo,
-				TitleInfo:      bestRecord.TitleInfo,
-				Indexer:        bestRecord.Indexer,
-				Torrent:        bestRecord.Torrent,
-				SearchBySeason: bestRecord.SearchBySeason,
-				Prowlarr:       bestRecord.Prowlarr,
-				UserData:       bestRecord.UserData,
-			}
-			go add.torrentService.DownloadBestTorrentWithTags(streamRecord)
-		}
-	}
+	// Auto-download removed - users can now manually download torrents via the dashboard UI
 
 	c.Response().Header.Add("Cache-control", "max-age=1800, public, stale-while-revalidate=604800, stale-if-error=604800")
 	return c.JSON(GetStreamsResponse{

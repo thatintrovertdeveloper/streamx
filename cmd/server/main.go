@@ -228,7 +228,7 @@ func main() {
 
 	// Transmission (presence is based on TransmissionService URL/auth)
 	if ts := add.GetTransmissionService(); ts != nil {
-		log.Infof("Final: Transmission: url=%s, downloads_enabled=%v", ts.GetURL(), ts.IsTagFilteringEnabled())
+		log.Infof("Final: Transmission: url=%s", ts.GetURL())
 	} else {
 		log.Infof("Final: Transmission service not initialized")
 	}
@@ -585,38 +585,8 @@ func logConfigurationStatus(yamlCfg map[string]interface{}) {
 			log.Infof("Host IP: %s - will be used for SSL certificates if available", hostIP)
 		}
 
-		// Check downloads configuration
-		downloadsEnabled := false
-		downloadTags := ""
-		downloadMode := "whitelist"
-		if downloadsSection, ok := yamlCfg["downloads"].(map[string]interface{}); ok {
-			if enabled, ok := downloadsSection["enabled"].(bool); ok {
-				downloadsEnabled = enabled
-			}
-			if tags, ok := downloadsSection["tags"].(string); ok {
-				downloadTags = tags
-			}
-			if mode, ok := downloadsSection["mode"].(string); ok && mode != "" {
-				downloadMode = mode
-			}
-		}
-		if !downloadsEnabled {
-			// Back-compat env flags
-			if os.Getenv("ENABLE_DOWNLOADS") == "true" || os.Getenv("DOWNLOAD_TAGS") != "" {
-				downloadsEnabled = true
-				if downloadTags == "" {
-					downloadTags = os.Getenv("DOWNLOAD_TAGS")
-				}
-				if v := os.Getenv("DOWNLOAD_MODE"); v != "" {
-					downloadMode = v
-				}
-			}
-		}
-		if downloadsEnabled {
-			log.Infof("Downloads: ENABLED - Tags: %s, Mode: %s", downloadTags, downloadMode)
-		} else {
-			log.Infof("Downloads: DISABLED")
-		}
+		// Downloads configuration (tag filtering removed - all downloads allowed if Transmission configured)
+		log.Infof("Downloads: Enabled (all downloads allowed if Transmission configured)")
 
 		log.Infof("Full YAML configuration loaded")
 	} else {
@@ -726,25 +696,8 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 
 	// Apply Downloads configuration
 	if downloads, ok := yamlCfg["downloads"].(map[string]interface{}); ok {
-		transmissionService := add.GetTransmissionService()
-		enabled := false
-		if v, _ := downloads["enabled"].(bool); v {
-			enabled = v
-		}
-		tags := []string{}
-		if v, _ := downloads["tags"].(string); v != "" {
-			parts := strings.Split(v, ",")
-			for i := range parts {
-				parts[i] = strings.TrimSpace(parts[i])
-			}
-			tags = parts
-		}
-		mode := "whitelist"
-		if v, _ := downloads["mode"].(string); v != "" {
-			mode = v
-		}
-		transmissionService.UpdateDownloadConfig(enabled, tags, mode)
-		log.Infof("Applied Downloads configuration from YAML")
+		// Download tag filtering removed - downloads work if Transmission is configured
+		log.Infof("Downloads: All downloads allowed if Transmission configured")
 
 		if torrentSvc := add.GetTorrentService(); torrentSvc != nil {
 			// Set the YAML configuration for unified config access
@@ -1206,9 +1159,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/cache-stats", add.HandleCacheStats)
 	app.Get("/cache-stats/by-type", add.HandleCacheStatsByType)
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
-	app.Get("/config/download-tags", add.HandleGetDownloadTags)
-	app.Post("/config/download-tags", add.HandleSetDownloadTags)
-	app.Get("/debug/download-config", add.HandleDebugDownloadConfig)
+	// Download tag endpoints removed - tag filtering for downloads is no longer supported
 	app.Get("/debug/config", add.HandleDebugConfig)
 	app.Get("/debug/certs", certsDebugHandler)
 	app.Post("/config/reload", add.HandleReloadConfig)

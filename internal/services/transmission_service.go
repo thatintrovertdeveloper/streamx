@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"gitlab.com/dx616b/streamx/internal/config"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 )
 
@@ -29,22 +28,15 @@ type TransmissionService struct {
 
 	// HTTP client for requests (reused to prevent resource leaks)
 	httpClient *http.Client
-
-	// Download configuration
-	downloadConfig *config.DownloadConfig
-
-	// persistence
-	persistMutex sync.Mutex
 }
 
 // TransmissionConfig holds configuration for Transmission
 type TransmissionConfig struct {
-	URL             string
-	Username        string
-	Password        string
-	RatioLimit      string
-	IdleLimit       string
-	EnableDownloads bool
+	URL        string
+	Username   string
+	Password   string
+	RatioLimit string
+	IdleLimit  string
 }
 
 // TransmissionTorrent represents a torrent in Transmission
@@ -78,13 +70,12 @@ func NewTransmissionService() *TransmissionService {
 	}
 
 	return &TransmissionService{
-		url:            transmissionConfig.URL,
-		username:       transmissionConfig.Username,
-		password:       transmissionConfig.Password,
-		ratioLimit:     transmissionConfig.RatioLimit,
-		idleLimit:      transmissionConfig.IdleLimit,
-		httpClient:     &http.Client{Timeout: 30 * time.Second}, // Reuse HTTP client to prevent resource leaks
-		downloadConfig: config.NewDownloadConfig(),
+		url:        transmissionConfig.URL,
+		username:   transmissionConfig.Username,
+		password:   transmissionConfig.Password,
+		ratioLimit: transmissionConfig.RatioLimit,
+		idleLimit:  transmissionConfig.IdleLimit,
+		httpClient: &http.Client{Timeout: 30 * time.Second}, // Reuse HTTP client to prevent resource leaks
 	}
 }
 
@@ -98,8 +89,12 @@ func (ts *TransmissionService) UpdateConnection(url, username, password string) 
 	}
 	if password != "" {
 		ts.password = password
+		log.Debugf("TransmissionService: Password updated (length: %d)", len(ts.password))
+	} else if username != "" {
+		log.Warnf("TransmissionService: Username set but password is empty - authentication may fail")
 	}
-	log.Infof("TransmissionService: Connection updated - url=%s, username_set=%t", ts.url, ts.username != "")
+	log.Infof("TransmissionService: Connection updated - url=%s, username=%s, password_set=%t", 
+		ts.url, ts.username, ts.password != "")
 }
 
 // GetURL returns the configured Transmission URL
@@ -136,29 +131,22 @@ func getEnvOrDefault(key, defaultValue string) string {
 	return defaultValue
 }
 
-// SendTorrentWithTags sends a magnet URL to Transmission for downloading if it matches download tags
+// SendTorrentWithTags sends a magnet URL to Transmission for downloading (tag filtering removed)
+// Kept for backward compatibility - now just calls SendTorrent
 func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, indexerTags []string) error {
-	log.Infof("TransmissionService.SendTorrentWithTags: name=%s, indexerTags=%v", name, indexerTags)
-	// Check if torrent should be downloaded based on tags
-	log.Debugf("TransmissionService: Checking download eligibility for %s with indexer tags: %v", name, indexerTags)
-
-	if !ts.downloadConfig.ShouldDownload(indexerTags) {
-		log.Debugf("Skipping download of %s - doesn't match download tags (indexer tags: %v)", name, indexerTags)
-		log.Infof("TransmissionService: Download SKIPPED for %s - tag filtering rejected it", name)
-		return fmt.Errorf("download skipped due to tag filtering")
-	}
-
-	log.Infof("TransmissionService: Download APPROVED for %s - proceeding with download", name)
-	// Proceed with download
+	log.Infof("TransmissionService.SendTorrentWithTags: name=%s", name)
+	// Download tag filtering removed - all downloads allowed if Transmission is configured
 	return ts.SendTorrent(magnetURL, name)
 }
 
 // SendTorrent sends a magnet URL to Transmission for downloading
 func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 	log.Infof("TransmissionService.SendTorrent: name=%s", name)
-	if !ts.isEnabled() {
-		log.Debugf("Transmission disabled: ENABLE_DOWNLOADS not set to true")
-		return fmt.Errorf("transmission disabled")
+	
+	// Only check if Transmission URL is configured
+	if ts.url == "" {
+		log.Debugf("Transmission URL not configured")
+		return fmt.Errorf("transmission not configured")
 	}
 
 	// Retry sending to Transmission (it might be starting up)
@@ -177,86 +165,6 @@ func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {
 	return fmt.Errorf("failed to send torrent to transmission after 3 attempts")
 }
 
-// UpdateDownloadConfig updates the download tag configuration
-func (ts *TransmissionService) UpdateDownloadConfig(enabled bool, tags []string, mode string) {
-	ts.downloadConfig.UpdateConfig(enabled, tags, mode)
-	log.Debugf("Updated download config: enabled=%v, tags=%v, mode=%s", enabled, tags, mode)
-	// Persist to YAML
-	ts.persistDownloadConfig()
-}
-
-// GetDownloadConfig returns the current download configuration
-func (ts *TransmissionService) GetDownloadConfig() (bool, []string, string) {
-	return ts.downloadConfig.GetConfig()
-}
-
-// GetDownloadConfigJSON returns the download configuration as JSON
-func (ts *TransmissionService) GetDownloadConfigJSON() ([]byte, error) {
-	return ts.downloadConfig.ToJSON()
-}
-
-// IsTagFilteringEnabled checks if tag filtering is currently enabled
-func (ts *TransmissionService) IsTagFilteringEnabled() bool {
-	enabled, _, _ := ts.downloadConfig.GetConfig()
-	return enabled
-}
-
-// DownloadsEnabled reports whether downloads are allowed through Transmission.
-func (ts *TransmissionService) DownloadsEnabled() bool {
-	return ts.isEnabled()
-}
-
-// persistDownloadConfig writes the current download config to YAML downloads section
-func (ts *TransmissionService) persistDownloadConfig() {
-	ts.persistMutex.Lock()
-	defer ts.persistMutex.Unlock()
-	path := config.GetConfigFilePath()
-	cfg, err := config.LoadConfig(path)
-	if err != nil {
-		log.Warnf("TransmissionService: failed to load config for persisting downloads: %v", err)
-		cfg = config.Config{}
-	}
-	if cfg == nil {
-		cfg = config.Config{}
-	}
-	// ensure downloads section
-	downloads, _ := cfg["downloads"].(map[string]interface{})
-	if downloads == nil {
-		downloads = map[string]interface{}{}
-	}
-	enabled, tags, mode := ts.downloadConfig.GetConfig()
-	downloads["enabled"] = enabled
-	downloads["mode"] = mode
-	// join tags as comma string for compact YAML
-	if len(tags) > 0 {
-		// sanitize and dedupe lightly
-		var clean []string
-		seen := map[string]bool{}
-		for _, t := range tags {
-			t = strings.TrimSpace(t)
-			if t == "" || seen[strings.ToLower(t)] {
-				continue
-			}
-			seen[strings.ToLower(t)] = true
-			clean = append(clean, t)
-		}
-		downloads["tags"] = strings.Join(clean, ",")
-	} else {
-		downloads["tags"] = ""
-	}
-	cfg["downloads"] = downloads
-	if err := config.SaveConfig(path, cfg); err != nil {
-		log.Warnf("TransmissionService: failed to persist downloads config: %v", err)
-	} else {
-		log.Infof("TransmissionService: persisted downloads config to %s", path)
-	}
-}
-
-// GetDownloadTags returns the current download tags
-func (ts *TransmissionService) GetDownloadTags() []string {
-	_, tags, _ := ts.downloadConfig.GetConfig()
-	return tags
-}
 
 // sendToTransmission sends a magnet URL to Transmission via RPC
 func (ts *TransmissionService) sendToTransmission(magnetURL string) error {
@@ -328,7 +236,7 @@ func (ts *TransmissionService) sendToTransmission(magnetURL string) error {
 // SyncSettings updates Transmission settings to match environment variables
 func (ts *TransmissionService) SyncSettings() error {
 	if !ts.isEnabled() {
-		log.Debugf("Transmission sync skipped: ENABLE_DOWNLOADS not set to true")
+		log.Debugf("Transmission sync skipped: Transmission URL not configured")
 		return nil
 	}
 
@@ -401,6 +309,13 @@ func (ts *TransmissionService) SyncSettings() error {
 	} else {
 		log.Infof("Transmission sync: No authentication credentials provided")
 	}
+	
+	// Log authentication status for debugging
+	if ts.username == "" && ts.password == "" {
+		log.Debugf("Transmission sync: No credentials configured (TRANSMISSION_USER and TRANSMISSION_PASS not set)")
+	} else if ts.username != "" && ts.password == "" {
+		log.Warnf("Transmission sync: Username set but password is empty - authentication may fail")
+	}
 
 	log.Infof("Transmission sync: Sending session-set request...")
 
@@ -421,9 +336,9 @@ func (ts *TransmissionService) SyncSettings() error {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Transmission-Session-Id", sessionID)
 
+			// Use stored password, not environment variable (password may have been updated via UpdateConnection)
 			if ts.username != "" {
-				password := os.Getenv("TRANSMISSION_PASS")
-				req.SetBasicAuth(ts.username, password)
+				req.SetBasicAuth(ts.username, ts.password)
 			}
 
 			resp, err = ts.httpClient.Do(req)
@@ -472,17 +387,28 @@ func (ts *TransmissionService) ForceSyncSettings() error {
 // StartSettingsSync continuously attempts to sync Transmission settings until successful
 func (ts *TransmissionService) StartSettingsSync() {
 	if !ts.isEnabled() {
-		log.Infof("Transmission settings sync service disabled (ENABLE_DOWNLOADS not set to true)")
+		log.Infof("Transmission settings sync service disabled (Transmission URL not configured)")
 		return
 	}
 
 	log.Infof("Transmission settings sync service: Starting background sync service")
 
-	ratioLimit := os.Getenv("SEED_RATIO_LIMIT")
-	idleLimit := os.Getenv("SEED_IDLE_LIMIT_MINUTES")
+	// Use stored values (from YAML or environment) instead of reading env vars again
+	ratioLimit := ts.ratioLimit
+	idleLimit := ts.idleLimit
 
-	log.Infof("Transmission settings sync service: Environment config - URL: %s, SEED_RATIO_LIMIT: %s, SEED_IDLE_LIMIT_MINUTES: %s",
-		ts.url, ratioLimit, idleLimit)
+	log.Infof("Transmission settings sync service: Config - URL: %s, Username: %s, RatioLimit: %s, IdleLimit: %s",
+		ts.url, ts.username, ratioLimit, idleLimit)
+	
+	if ts.username != "" {
+		if ts.password == "" {
+			log.Warnf("Transmission settings sync service: Username is set but password is empty - authentication will fail")
+		} else {
+			log.Debugf("Transmission settings sync service: Password is configured (length: %d)", len(ts.password))
+		}
+	} else {
+		log.Debugf("Transmission settings sync service: No authentication configured")
+	}
 
 	// Try initial sync
 	log.Infof("Transmission settings sync service: Attempting initial sync...")
@@ -699,14 +625,9 @@ func (ts *TransmissionService) DeleteTorrents(torrentIDs []int, deleteData bool)
 	return nil
 }
 
-// isEnabled checks if Transmission is enabled
+// isEnabled checks if Transmission is configured (URL is set)
 func (ts *TransmissionService) isEnabled() bool {
-	// Prefer runtime persisted download config (from YAML/UI). Fallback to env var for startup.
-	enabled, _, _ := ts.downloadConfig.GetConfig()
-	if enabled {
-		return true
-	}
-	return os.Getenv("ENABLE_DOWNLOADS") == "true"
+	return ts.url != ""
 }
 
 // HandleTransmissionDebug provides debug information about Transmission
@@ -714,7 +635,7 @@ func (ts *TransmissionService) HandleTransmissionDebug(c *fiber.Ctx) error {
 	if !ts.isEnabled() {
 		return c.JSON(fiber.Map{
 			"enabled": false,
-			"message": "Transmission disabled - ENABLE_DOWNLOADS not set to true",
+			"message": "Transmission disabled - Transmission URL not configured",
 		})
 	}
 

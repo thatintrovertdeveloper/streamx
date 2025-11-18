@@ -30,29 +30,20 @@ func NewDownloadConfig() *DownloadConfig {
 		if cfg, err := LoadConfig(path); err == nil && cfg != nil {
 			// Prefer nested downloads section
 			if downloads, ok := cfg["downloads"].(map[string]interface{}); ok {
-				if e, ok := downloads["enabled"].(bool); ok {
-					config.Enabled = e
-				}
 				if t, ok := downloads["tags"].(string); ok && t != "" {
 					config.Tags = parseCommaSeparatedString(t)
+					// Auto-enable tag filtering if tags are provided
+					config.Enabled = true
 				}
 				if m, ok := downloads["mode"].(string); ok && m != "" {
 					config.Mode = m
 				}
 			} else {
 				// Support flat keys for backward compatibility
-				if v, ok := cfg["ENABLE_DOWNLOADS"]; ok {
-					switch vv := v.(type) {
-					case bool:
-						config.Enabled = vv
-					case string:
-						if strings.EqualFold(vv, "true") {
-							config.Enabled = true
-						}
-					}
-				}
 				if v, ok := cfg["DOWNLOAD_TAGS"].(string); ok && v != "" {
 					config.Tags = parseCommaSeparatedString(v)
+					// Auto-enable tag filtering if tags are provided
+					config.Enabled = true
 				}
 				if v, ok := cfg["DOWNLOAD_MODE"].(string); ok && v != "" {
 					config.Mode = v
@@ -61,14 +52,16 @@ func NewDownloadConfig() *DownloadConfig {
 		} else {
 			// Fallback to environment variable if file missing or error
 			if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
-				config.Enabled = true
 				config.Tags = parseCommaSeparatedString(envTags)
+				// Auto-enable tag filtering if tags are provided
+				config.Enabled = true
 			}
 		}
 	} else {
 		if envTags := os.Getenv("DOWNLOAD_TAGS"); envTags != "" {
-			config.Enabled = true
 			config.Tags = parseCommaSeparatedString(envTags)
+			// Auto-enable tag filtering if tags are provided
+			config.Enabled = true
 		}
 	}
 

@@ -1901,9 +1901,25 @@ func (h *CacheUIHandler) HandleSendTorrentToDownloader(c *fiber.Ctx) error {
 		cacheKey = decoded
 	}
 
-	magnet := c.Query("magnet")
-	infoHash := c.Query("infoHash")
-	name := c.Query("name")
+	// Accept data from POST body (to avoid 431 errors with long magnet URLs)
+	var requestBody struct {
+		Magnet   string `json:"magnet"`
+		InfoHash string `json:"infoHash"`
+		Name     string `json:"name"`
+	}
+
+	// Try to parse from body first
+	if err := c.BodyParser(&requestBody); err != nil {
+		// Fallback to query parameters for backward compatibility
+		requestBody.Magnet = c.Query("magnet")
+		requestBody.InfoHash = c.Query("infoHash")
+		requestBody.Name = c.Query("name")
+	}
+
+	magnet := requestBody.Magnet
+	infoHash := requestBody.InfoHash
+	name := requestBody.Name
+
 	if magnet == "" && infoHash == "" {
 		return c.Status(400).JSON(fiber.Map{"error": "magnet or infoHash is required"})
 	}

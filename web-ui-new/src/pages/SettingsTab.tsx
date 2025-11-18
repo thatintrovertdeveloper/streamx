@@ -66,8 +66,6 @@ export default function SettingsTab() {
     
     // Downloads configuration
     if (d.downloads && typeof d.downloads === 'object') {
-      flat.ENABLE_DOWNLOADS = d.downloads.enabled ?? false
-      flat.DOWNLOAD_TAGS = d.downloads.tags ?? ''
       flat.AUTO_DELETE_COMPLETED = d.downloads.autoDeleteCompleted ?? false
       flat.CLEANUP_INTERVAL_MINUTES = d.downloads.cleanupIntervalMinutes ?? ''
     }
@@ -141,11 +139,8 @@ export default function SettingsTab() {
     }
     
     // Downloads configuration
-    if (flat.ENABLE_DOWNLOADS !== undefined || flat.DOWNLOAD_TAGS || flat.AUTO_DELETE_COMPLETED !== undefined || flat.CLEANUP_INTERVAL_MINUTES) {
+    if (flat.AUTO_DELETE_COMPLETED !== undefined || flat.CLEANUP_INTERVAL_MINUTES) {
       nested.downloads = {
-        enabled: flat.ENABLE_DOWNLOADS || false,
-        tags: flat.DOWNLOAD_TAGS || '',
-        mode: 'whitelist',
         autoDeleteCompleted: flat.AUTO_DELETE_COMPLETED || false,
         cleanupIntervalMinutes: flat.CLEANUP_INTERVAL_MINUTES || 10
       }
@@ -202,7 +197,7 @@ export default function SettingsTab() {
     }
     if (!d || typeof d !== 'object') return
     const flat = flattenConfig(d)
-    const hasImportantFields = flat.pUrl || flat.SSL_ENABLED !== undefined || flat.ENABLE_DOWNLOADS !== undefined || flat.logLevel
+    const hasImportantFields = flat.pUrl || flat.SSL_ENABLED !== undefined || flat.logLevel
     
     if (lastSaved && (Object.keys(flat).length === 0 || !hasImportantFields)) {
       setForm(lastSaved)
@@ -487,9 +482,6 @@ export default function SettingsTab() {
             </SettingsSection>
 
             <SettingsSection title="Downloads / Seeding">
-              <SettingsRow label="Enable Downloads">
-                <input type="checkbox" checked={!!form.ENABLE_DOWNLOADS} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('ENABLE_DOWNLOADS', e.currentTarget.checked)} />
-              </SettingsRow>
               <SettingsRow label="Seed Ratio Limit">
                 <Input value={form.SEED_RATIO_LIMIT||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('SEED_RATIO_LIMIT', e.target.value)} placeholder="2.0"/>
               </SettingsRow>
@@ -501,9 +493,6 @@ export default function SettingsTab() {
               </SettingsRow>
               <SettingsRow label="Cleanup Interval (minutes)">
                 <Input value={form.CLEANUP_INTERVAL_MINUTES||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('CLEANUP_INTERVAL_MINUTES', e.target.value)} placeholder="10"/>
-              </SettingsRow>
-              <SettingsRow label="Download Tags (comma)">
-                <Input value={form.DOWNLOAD_TAGS||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('DOWNLOAD_TAGS', e.target.value)} placeholder="private,internal"/>
               </SettingsRow>
             </SettingsSection>
 

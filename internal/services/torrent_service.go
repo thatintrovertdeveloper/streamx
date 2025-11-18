@@ -1249,7 +1249,8 @@ func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
 	}
 }
 
-// DownloadBestTorrentWithTags sends the best torrent to Transmission for downloading with tag filtering
+// DownloadBestTorrentWithTags sends the best torrent to Transmission for downloading (tag filtering removed)
+// Kept for backward compatibility - now just calls SendTorrent
 func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	if record.Torrent == nil || record.Torrent.InfoHash == "" {
 		log.Warnf("Cannot download torrent - missing torrent or infoHash")
@@ -1259,21 +1260,14 @@ func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", record.Torrent.InfoHash, record.Torrent.Title)
 	log.Infof("Downloading torrent: %s", record.Torrent.Title)
 
-	// Refresh indexer tags before download eligibility check
-	ts.refreshIndexerTags(record)
-
-	// Get indexer tags as labels
-	indexerTags := ts.getIndexerTagLabels(record)
-
-	// Use the Transmission service with tag filtering
-	err := ts.transmissionService.SendTorrentWithTags(magnetURL, record.Torrent.Title, indexerTags)
-	if err != nil {
-		// Check if it's a tag filtering skip (not a real error)
-		if strings.Contains(err.Error(), "download skipped due to tag filtering") {
-			log.Infof("Skipping torrent download due to tag filtering: %s", record.Torrent.Title)
-		} else {
-			log.Errorf("Failed to send torrent to Transmission: %v", err)
-		}
+	// Download tag filtering removed - all downloads allowed if Transmission is configured
+	if ts.transmissionService == nil {
+		log.Warnf("Transmission service not available")
+		return
+	}
+	
+	if err := ts.transmissionService.SendTorrent(magnetURL, record.Torrent.Title); err != nil {
+		log.Errorf("Failed to send torrent to Transmission: %v", err)
 	} else {
 		log.Infof("Successfully sent torrent to Transmission: %s", record.Torrent.Title)
 	}
@@ -1286,145 +1280,6 @@ func (ts *TorrentService) DownloadBestTorrentWithMagnet(magnetURL, name string) 
 		return
 	}
 	ts.transmissionService.SendTorrent(magnetURL, name)
-}
-
-// refreshIndexerTags ensures indexer tags are up-to-date before download eligibility check
-// Since indexer tags can be changed in Prowlarr at any time, we refresh on each download
-func (ts *TorrentService) refreshIndexerTags(record *StreamRecord) {
-	if record == nil || record.Torrent == nil {
-		return
-	}
-
-	indexerID := record.Torrent.IndexerId
-	if indexerID == 0 {
-		return
-	}
-
-	// Always refresh indexer tags when download is triggered to ensure latest from Prowlarr
-	log.Debugf("Refreshing indexer tags for indexer ID: %d before download", indexerID)
-
-	// Get fresh indexer data from Prowlarr
-	client := record.Prowlarr
-	if client == nil {
-		client = ts.prowlarrClient
-	}
-
-	if client != nil {
-		liveIndexers, err := client.GetAllIndexers()
-		if err != nil {
-			log.Warnf("Failed to refresh indexer data for tags: %v", err)
-			return
-		}
-
-		// Update cache with fresh data
-		if ts.cacheService != nil {
-			ts.cacheService.CacheIndexers(liveIndexers)
-		}
-
-		// Find and update the record's indexer
-		for _, idx := range liveIndexers {
-			if idx != nil && idx.ID == indexerID {
-				oldTags := []int{}
-				if record.Indexer != nil {
-					oldTags = record.Indexer.Tags
-				}
-
-				record.Indexer = idx
-				log.Debugf("Refreshed indexer %d (%s) with tags: %v (was: %v)",
-					idx.ID, idx.Name, idx.Tags, oldTags)
-				break
-			}
-		}
-	}
-}
-
-// getIndexerTagLabels converts indexer tag IDs to tag labels
-func (ts *TorrentService) getIndexerTagLabels(record *StreamRecord) []string {
-	if record == nil {
-		return []string{}
-	}
-	indexer := record.Indexer
-	if indexer == nil || len(indexer.Tags) == 0 {
-		indexerID := 0
-		if indexer != nil {
-			indexerID = indexer.ID
-		} else if record.Torrent != nil {
-			indexerID = record.Torrent.IndexerId
-		}
-		if indexerID != 0 {
-			if ts.cacheService != nil {
-				if cached := ts.cacheService.GetCachedIndexers(); len(cached) > 0 {
-					for _, idx := range cached {
-						if idx != nil && idx.ID == indexerID && len(idx.Tags) > 0 {
-							indexer = idx
-							record.Indexer = idx
-							break
-						}
-					}
-				}
-			}
-			if indexer == nil || len(indexer.Tags) == 0 {
-				client := record.Prowlarr
-				if client == nil {
-					client = ts.prowlarrClient
-				}
-				if client != nil {
-					liveIndexers, err := client.GetAllIndexers()
-					if err != nil {
-						log.Warnf("Failed to refresh indexer info for tag labels: %v", err)
-					} else {
-						if ts.cacheService != nil {
-							ts.cacheService.CacheIndexers(liveIndexers)
-						}
-						for _, idx := range liveIndexers {
-							if idx != nil && idx.ID == indexerID {
-								indexer = idx
-								record.Indexer = idx
-								break
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	if indexer == nil || len(indexer.Tags) == 0 {
-		return []string{}
-	}
-
-	var tagSource *prowlarr.Prowlarr
-	if record.Prowlarr != nil {
-		tagSource = record.Prowlarr
-	} else {
-		tagSource = ts.prowlarrClient
-	}
-
-	if tagSource == nil {
-		log.Warnf("Failed to get tags for filtering: no prowlarr client available")
-		return []string{}
-	}
-
-	allTags, err := tagSource.GetAllTags()
-	if err != nil {
-		log.Warnf("Failed to get tags for filtering: %v", err)
-		return []string{}
-	}
-	if ts.cacheService != nil {
-		ts.cacheService.CacheTags(allTags)
-	}
-
-	// Convert tag IDs to labels
-	var tagLabels []string
-	for _, tagID := range indexer.Tags {
-		for _, tag := range allTags {
-			if tag.ID == tagID {
-				tagLabels = append(tagLabels, tag.Label)
-				break
-			}
-		}
-	}
-
-	return tagLabels
 }
 
 // StartTorrentCleanup starts a background service to clean up completed torrents

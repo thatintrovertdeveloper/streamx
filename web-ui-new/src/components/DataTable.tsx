@@ -206,6 +206,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
+                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -269,6 +270,36 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                       ? backendQuality
                       : parsed.quality
                     
+                    const handleDownload = async () => {
+                      try {
+                        const cacheKey = episode.cache_key || ''
+                        if (!cacheKey) {
+                          showNotification('error', 'Cache key not available')
+                          return
+                        }
+                        
+                        const magnet = torrent.Torrent?.magnetUrl || ''
+                        const infoHash = torrent.Torrent?.infoHash || ''
+                        const name = fullTitle
+                        
+                        if (!magnet && !infoHash) {
+                          showNotification('error', 'No magnet link or InfoHash available')
+                          return
+                        }
+                        
+                        // Send in POST body to avoid 431 errors with long magnet URLs
+                        await api.post(`/api/cache/item/${encodeURIComponent(cacheKey)}/send`, {
+                          magnet: magnet || undefined,
+                          infoHash: infoHash || undefined,
+                          name: name || undefined
+                        })
+                        showNotification('success', `Download started: ${parsed.parsedTitle}`)
+                      } catch (error: any) {
+                        console.error('Download failed:', error)
+                        showNotification('error', `Failed to start download: ${error.response?.data?.error || error.message}`)
+                      }
+                    }
+                    
                     return (
                       <tr key={index} style={{ borderBottom: '1px solid #374151' }}>
                         <td style={{ 
@@ -294,6 +325,27 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
                           {torrent.Torrent?.indexer}
+                        </td>
+                        <td style={{ padding: '10px', textAlign: 'center' }}>
+                          <button
+                            onClick={handleDownload}
+                            disabled={!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash}
+                            style={{
+                              padding: '6px 12px',
+                              backgroundColor: '#3b82f6',
+                              color: 'white',
+                              border: 'none',
+                              borderRadius: '4px',
+                              cursor: (!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash) ? 'not-allowed' : 'pointer',
+                              opacity: (!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash) ? 0.5 : 1,
+                              fontSize: '12px',
+                              fontWeight: '500'
+                            }}
+                            title="Download to Transmission"
+                          >
+                            <i className="fas fa-download" style={{ marginRight: '4px' }}></i>
+                            Download
+                          </button>
                         </td>
                       </tr>
                     )
@@ -615,6 +667,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -679,6 +732,36 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                               ? backendQuality
                               : parsed.quality
                             
+                            const handleTorrentDownload = async () => {
+                              try {
+                                const cacheKey = row.cache_key || ''
+                                if (!cacheKey) {
+                                  showNotification('error', 'Cache key not available')
+                                  return
+                                }
+                                
+                                const magnet = torrent.magnetUrl || ''
+                                const infoHash = torrent.infoHash || ''
+                                const name = fullTitle
+                                
+                                if (!magnet && !infoHash) {
+                                  showNotification('error', 'No magnet link or InfoHash available')
+                                  return
+                                }
+                                
+                                // Send in POST body to avoid 431 errors with long magnet URLs
+                                await api.post(`/api/cache/item/${encodeURIComponent(cacheKey)}/send`, {
+                                  magnet: magnet || undefined,
+                                  infoHash: infoHash || undefined,
+                                  name: name || undefined
+                                })
+                                showNotification('success', `Download started: ${parsed.parsedTitle}`)
+                              } catch (error: any) {
+                                console.error('Download failed:', error)
+                                showNotification('error', `Failed to start download: ${error.response?.data?.error || error.message}`)
+                              }
+                            }
+                            
                             return (
                               <tr key={torrent.id} style={{ borderBottom: '1px solid #374151' }}>
                                 <td style={{ 
@@ -704,6 +787,27 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center' }}>
                                   {torrent.indexer}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center' }}>
+                                  <button
+                                    onClick={handleTorrentDownload}
+                                    disabled={!torrent.magnetUrl && !torrent.infoHash}
+                                    style={{
+                                      padding: '6px 12px',
+                                      backgroundColor: '#3b82f6',
+                                      color: 'white',
+                                      border: 'none',
+                                      borderRadius: '4px',
+                                      cursor: (!torrent.magnetUrl && !torrent.infoHash) ? 'not-allowed' : 'pointer',
+                                      opacity: (!torrent.magnetUrl && !torrent.infoHash) ? 0.5 : 1,
+                                      fontSize: '12px',
+                                      fontWeight: '500'
+                                    }}
+                                    title="Download to Transmission"
+                                  >
+                                    <i className="fas fa-download" style={{ marginRight: '4px' }}></i>
+                                    Download
+                                  </button>
                                 </td>
                               </tr>
                             )
