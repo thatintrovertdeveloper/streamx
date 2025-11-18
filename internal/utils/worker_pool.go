@@ -192,6 +192,19 @@ func (wp *WorkerPool) processJob(job Job) {
 		JobID: job.GetID(),
 	}
 
+	// Add panic recovery to catch any panics in job execution
+	defer func() {
+		if r := recover(); r != nil {
+			result.Error = fmt.Errorf("panic: %v", r)
+			wp.mu.Lock()
+			wp.errorCount++
+			wp.mu.Unlock()
+			log.Errorf("WorkerPool: Job %s panicked: %v", job.GetID(), r)
+		}
+	}()
+
+	log.Infof("WorkerPool: Starting job %s", job.GetID())
+
 	// Execute the job
 	if err := job.Execute(); err != nil {
 		result.Error = err
@@ -203,7 +216,7 @@ func (wp *WorkerPool) processJob(job Job) {
 		wp.mu.Lock()
 		wp.completedCount++
 		wp.mu.Unlock()
-		log.Debugf("WorkerPool: Job %s completed in %v", job.GetID(), time.Since(startTime))
+		log.Infof("WorkerPool: Job %s completed successfully in %v", job.GetID(), time.Since(startTime))
 	}
 
 	// Send result

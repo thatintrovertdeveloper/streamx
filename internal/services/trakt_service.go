@@ -2670,18 +2670,29 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 
 		// Use worker pool instead of unbounded goroutine
 		job := utils.NewSimpleJob("cache_opt_cleanup", func() error {
+			// Add panic recovery to catch any silent failures
+			defer func() {
+				if r := recover(); r != nil {
+					log.Errorf("Trakt Service: Panic in cache optimization job: %v", r)
+				}
+			}()
+
+			log.Info("Trakt Service: Cache optimization job started")
 			ts.cacheOptimizationService.ManualOptimizeCache()
 			log.Info("Trakt Service: Cache optimization completed after nightly precache")
 			// Trigger cache cleanup (file/db maintenance) now that data is normalized
 			if ts.database != nil {
 				cs := NewCacheService(ts.database)
 				cs.CleanupCaches()
+				log.Info("Trakt Service: Cache cleanup completed after nightly precache")
 			}
 			return nil
 		}, nil)
 
 		if err := ts.workerPool.SubmitJob(job); err != nil {
 			log.Errorf("Trakt Service: Failed to submit cache opt+cleanup job: %v", err)
+		} else {
+			log.Info("Trakt Service: Cache optimization job submitted successfully to worker pool")
 		}
 	} else {
 		log.Warn("Trakt Service: Cache optimization service not available")
