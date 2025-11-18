@@ -143,8 +143,17 @@ const ItemDetailsPage: React.FC = () => {
   useEffect(() => {
     if (imdbQuery.data) {
       setImdbData(imdbQuery.data)
+    } else if (imdbQuery.isError) {
+      console.error('IMDB query error:', imdbQuery.error)
     }
-  }, [imdbQuery.data])
+  }, [imdbQuery.data, imdbQuery.isError, imdbQuery.error])
+  
+  // Debug: Log when imdbIdForQuery changes
+  useEffect(() => {
+    if (imdbIdForQuery) {
+      console.log('IMDB ID for query set:', imdbIdForQuery)
+    }
+  }, [imdbIdForQuery])
 
   const getReturnUrl = () => {
     // For non-search modes, add the mode as a query parameter to restore the state
@@ -233,6 +242,22 @@ const ItemDetailsPage: React.FC = () => {
 
       <div className="details-content">
         {/* IMDB Information Section */}
+        {imdbQuery.isLoading && (
+          <div className="imdb-section">
+            <h2>🎬 IMDB Information</h2>
+            <div style={{ padding: '20px', textAlign: 'center', color: '#9ca3af' }}>
+              Loading IMDB information...
+            </div>
+          </div>
+        )}
+        {imdbQuery.isError && (
+          <div className="imdb-section">
+            <h2>🎬 IMDB Information</h2>
+            <div style={{ padding: '20px', textAlign: 'center', color: '#ef4444' }}>
+              Failed to load IMDB information. {imdbQuery.error instanceof Error ? imdbQuery.error.message : 'Unknown error'}
+            </div>
+          </div>
+        )}
         {imdbData && (
           <div className="imdb-section">
             <h2>🎬 IMDB Information</h2>
