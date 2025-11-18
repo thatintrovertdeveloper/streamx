@@ -1,0 +1,72 @@
+.item-details-modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.75);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
+  backdrop-filter: blur(4px);
+}
+
+.item-details-modal-container {
+  position: relative;
+  width: 100%;
+  max-width: 1200px;
+  max-height: 95vh;
+  margin: auto;
+  background-color: #111827;
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.item-details-modal-content {
+  overflow-y: auto;
+  flex: 1;
+  max-height: 95vh;
+}
+
+.item-details-modal-content::-webkit-scrollbar {
+  width: 8px;
+}
+
+.item-details-modal-content::-webkit-scrollbar-track {
+  background: #1f2937;
+}
+
+.item-details-modal-content::-webkit-scrollbar-thumb {
+  background: #4b5563;
+  border-radius: 4px;
+}
+
+.item-details-modal-content::-webkit-scrollbar-thumb:hover {
+  background: #6b7280;
+}
+
+/* Ensure details page styles work in modal */
+.item-details-modal-content .details-page {
+  margin: 0;
+  padding: 0;
+}
+
+.item-details-modal-content .details-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: #111827;
+  border-bottom: 1px solid #374151;
+  padding: 1rem 1.5rem;
+}
+
+.item-details-modal-content .details-content {
+  padding: 1.5rem;
+}
+

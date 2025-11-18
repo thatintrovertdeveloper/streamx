@@ -438,7 +438,12 @@ export default function TraktSearchTab() {
           ...(item.tmdb_id && { tmdbId: item.tmdb_id.toString() }),
           ...(item.poster && { poster: item.poster })
         })
-        navigate(`/details?${params.toString()}`)
+        // Use search params instead of navigation to show modal
+        const currentParams = new URLSearchParams(window.location.search)
+        params.forEach((value, key) => {
+          currentParams.set(key, value)
+        })
+        navigate(`${window.location.pathname}?${currentParams.toString()}`, { replace: false })
       }
     }
     

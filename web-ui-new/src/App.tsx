@@ -5,7 +5,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import TraktSearchTab from './pages/TraktSearchTab'
 import DatabaseTab from './pages/DatabaseTab'
 import SettingsTab from './pages/SettingsTab'
-import ItemDetailsPage from './pages/ItemDetailsPage'
+import ItemDetailsModal from './components/ItemDetailsModal'
 
 type TabType = 'trakt' | 'database' | 'settings'
 
@@ -15,7 +15,6 @@ function AppContent() {
   
   // Determine active tab based on current route
   const getActiveTab = (): TabType => {
-    if (location.pathname.startsWith('/details')) return 'trakt' // Default to trakt when viewing details
     if (location.pathname === '/database') return 'database'
     if (location.pathname === '/settings') return 'settings'
     return 'trakt'
@@ -68,10 +67,11 @@ function AppContent() {
               <Route path="/" element={<ErrorBoundary><TraktSearchTab /></ErrorBoundary>} />
               <Route path="/database" element={<ErrorBoundary><DatabaseTab /></ErrorBoundary>} />
               <Route path="/settings" element={<ErrorBoundary><SettingsTab /></ErrorBoundary>} />
-              <Route path="/details" element={<ErrorBoundary><ItemDetailsPage /></ErrorBoundary>} />
             </Routes>
           </ErrorBoundary>
         </div>
+        {/* Item Details Modal - shown when details params are present */}
+        <ItemDetailsModal />
       </main>
     </div>
   )

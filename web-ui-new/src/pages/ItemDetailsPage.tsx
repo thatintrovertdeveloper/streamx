@@ -52,7 +52,18 @@ const ItemDetailsPage: React.FC = () => {
   // Keyboard shortcuts
   useKeyboardShortcuts({
     'escape': () => {
-      navigate(getReturnUrl())
+      // Remove details params from URL to close modal
+      const newParams = new URLSearchParams(searchParams)
+      newParams.delete('title')
+      newParams.delete('imdbId')
+      newParams.delete('type')
+      newParams.delete('tmdbId')
+      newParams.delete('poster')
+      newParams.delete('mode')
+      newParams.delete('cacheKey')
+      
+      const newSearch = newParams.toString()
+      navigate(`${window.location.pathname}${newSearch ? `?${newSearch}` : ''}`, { replace: true })
     },
   })
 
@@ -195,14 +206,6 @@ const ItemDetailsPage: React.FC = () => {
     }
   }, [imdbIdForQuery])
 
-  const getReturnUrl = () => {
-    // For non-search modes, add the mode as a query parameter to restore the state
-    if (returnMode === 'search') {
-      return '/'
-    } else {
-      return `/?mode=${returnMode}`
-    }
-  }
 
   const handleRefresh = () => {
     if (!itemDetails) return
@@ -249,7 +252,23 @@ const ItemDetailsPage: React.FC = () => {
       )}
 
       <div className="details-header">
-        <button onClick={() => navigate(getReturnUrl())} className="btn btn-primary">
+        <button 
+          onClick={() => {
+            // Remove details params from URL to close modal
+            const newParams = new URLSearchParams(searchParams)
+            newParams.delete('title')
+            newParams.delete('imdbId')
+            newParams.delete('type')
+            newParams.delete('tmdbId')
+            newParams.delete('poster')
+            newParams.delete('mode')
+            newParams.delete('cacheKey')
+            
+            const newSearch = newParams.toString()
+            navigate(`${window.location.pathname}${newSearch ? `?${newSearch}` : ''}`, { replace: true })
+          }} 
+          className="btn btn-primary"
+        >
           ✕ Close
         </button>
         <h1>{itemDetails.title}</h1>
