@@ -401,8 +401,8 @@ export default function SettingsTab() {
           <p>Loading configuration...</p>
         </div>
       ) : (
-        <div className="settings-content">
-          <div className="settings-grid">
+            <div className="settings-content">
+              <div className="settings-grid">
             <SettingsSection title="Prowlarr">
               <SettingsRow label="URL">
                 <Input value={form.pUrl||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pUrl', e.target.value)} placeholder="http://prowlarr:9696"/>
@@ -674,7 +674,7 @@ export default function SettingsTab() {
               </div>
             </SettingsSection>
           </div>
-        </div>
+            </div>
       )}
       <ConfirmationDialog
         isOpen={pruneDialogOpen}

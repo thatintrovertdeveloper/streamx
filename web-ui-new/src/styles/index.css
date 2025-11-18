@@ -1926,37 +1926,157 @@ button:disabled {
 }
 
 /* Responsive Design */
+
+/* Tablet and below (768px) */
 @media (max-width: 768px) {
+  .app-title {
+    padding: 12px 16px;
+    gap: 8px;
+  }
+  
+  .app-title h1 {
+    font-size: 20px;
+  }
+  
+  .app-subtitle {
+    font-size: 12px;
+  }
+  
   .tab-navigation {
-    padding: 0 16px;
+    padding: 0 8px;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  
+  .tab-navigation::-webkit-scrollbar {
+    display: none;
   }
   
   .tab-button {
     padding: 12px 16px;
     flex-shrink: 0;
+    font-size: 13px;
+  }
+  
+  .tab-icon {
+    font-size: 14px;
   }
   
   .tab-content {
     padding: 16px;
   }
   
+  .tab-header {
+    margin-bottom: 20px;
+  }
+  
+  .tab-header h2 {
+    font-size: 22px;
+  }
+  
+  .search-controls {
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  
+  .search-mode-selector {
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  
+  .mode-btn {
+    padding: 8px 12px;
+    font-size: 13px;
+    flex: 1;
+    min-width: 0;
+  }
+  
   .search-form {
     flex-direction: column;
     align-items: stretch;
+    gap: 8px;
   }
   
   .search-input {
     min-width: auto;
+    width: 100%;
+  }
+  
+  .content-type-select {
+    width: 100%;
+    min-width: auto;
+  }
+  
+  .filter-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  
+  .filter-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  
+  .filter-row label {
+    min-width: auto;
+  }
+  
+  .filter-input {
+    max-width: 100%;
+    width: 100%;
   }
   
   .items-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 16px;
+  }
+  
+  .item-card {
+    padding: 12px;
+  }
+  
+  .item-poster {
+    height: 180px;
+    margin-bottom: 10px;
+  }
+  
+  .item-title {
+    font-size: 15px;
+  }
+  
+  .item-meta {
+    font-size: 12px;
+    gap: 6px;
+  }
+  
+  .item-actions {
+    flex-direction: column;
+    gap: 8px;
+  }
+  
+  .item-actions .btn {
+    width: 100%;
+    padding: 8px 12px;
+    font-size: 13px;
   }
   
   .bulk-actions-bar {
     flex-direction: column;
     align-items: stretch;
+    gap: 12px;
+    padding: 12px;
+  }
+  
+  .bulk-actions {
+    flex-direction: column;
+    width: 100%;
+  }
+  
+  .bulk-actions .btn {
+    width: 100%;
   }
   
   .settings-row {
@@ -1983,28 +2103,359 @@ button:disabled {
   .install-actions .btn-success {
     width: 100%;
   }
+  
+  /* Modal improvements for tablet */
+  .item-details-modal-overlay {
+    padding: 10px;
+    align-items: flex-start;
+  }
+  
+  .item-details-modal-container {
+    max-width: 100%;
+    max-height: 95vh;
+    margin: 0;
+  }
+  
+  .item-details-modal-content .details-content {
+    padding: 1rem;
+  }
+  
+  /* Table improvements */
+  .torrents-table-container {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  
+  .torrents-table {
+    min-width: 600px;
+  }
+  
+  .notification-container {
+    left: 10px;
+    right: 10px;
+    max-width: none;
+  }
 }
 
+/* Mobile phones (480px and below) */
 @media (max-width: 480px) {
   .app-title {
-    padding: 12px 16px;
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  
+  .app-title img {
+    width: 24px;
+    height: 24px;
   }
   
   .app-title h1 {
-    font-size: 20px;
+    font-size: 18px;
+  }
+  
+  .app-subtitle {
+    font-size: 11px;
+    display: none; /* Hide subtitle on very small screens */
+  }
+  
+  .tab-navigation {
+    padding: 0 4px;
+  }
+  
+  .tab-button {
+    padding: 10px 12px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  
+  .tab-icon {
+    font-size: 13px;
+  }
+  
+  .tab-label {
+    font-size: 12px;
+  }
+  
+  .tab-content {
+    padding: 12px;
+  }
+  
+  .tab-header {
+    margin-bottom: 16px;
   }
   
   .tab-header h2 {
-    font-size: 24px;
+    font-size: 20px;
+  }
+  
+  .tab-header p {
+    font-size: 13px;
+  }
+  
+  .search-controls {
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  
+  .search-mode-selector {
+    gap: 4px;
+    margin-bottom: 10px;
   }
   
   .mode-btn {
+    padding: 8px 10px;
+    font-size: 12px;
+    flex: 1;
+  }
+  
+  .search-input {
+    padding: 10px 12px;
+    font-size: 14px; /* Prevent zoom on iOS */
+  }
+  
+  .content-type-select {
+    padding: 10px 12px;
+    font-size: 14px; /* Prevent zoom on iOS */
+  }
+  
+  .items-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  
+  .item-card {
+    padding: 10px;
+  }
+  
+  .item-poster {
+    height: 160px;
+    margin-bottom: 8px;
+  }
+  
+  .item-title {
+    font-size: 14px;
+    line-height: 1.2;
+  }
+  
+  .item-meta {
+    font-size: 10px;
+    gap: 4px;
+    flex-wrap: wrap;
+    line-height: 1.3;
+    align-items: center;
+  }
+  
+  .item-meta span {
+    display: inline-flex;
+    align-items: center;
+  }
+  
+  .item-genres {
+    font-size: 10px;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 6px;
+  }
+  
+  .item-overview {
+    font-size: 11px;
+    max-height: 36px;
+    margin-bottom: 8px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.3;
+  }
+  
+  .item-actions {
+    gap: 6px;
+  }
+  
+  .item-actions .btn {
+    padding: 6px 10px;
+    font-size: 12px;
+    min-height: 32px;
+    line-height: 1.2;
+  }
+  
+  .cache-status {
+    font-size: 10px;
+  }
+  
+  /* Modal full screen on mobile */
+  .item-details-modal-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+  
+  .item-details-modal-container {
+    max-width: 100%;
+    max-height: 100vh;
+    height: 100vh;
+    border-radius: 0;
+    margin: 0;
+  }
+  
+  .item-details-modal-content {
+    max-height: 100vh;
+  }
+  
+  .item-details-modal-content .details-content {
+    padding: 0.75rem;
+  }
+  
+  .item-details-modal-content .details-header {
+    top: 8px;
+    right: 8px;
+    z-index: 100;
+  }
+  
+  .item-details-modal-content .details-header button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 8px;
+    font-size: 18px;
+    background: rgba(0, 0, 0, 0.7);
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  
+  /* Better touch targets - but not too big */
+  .btn {
+    min-height: 36px;
     padding: 8px 12px;
     font-size: 13px;
   }
   
-  .item-actions {
+  .btn-sm {
+    min-height: 32px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  
+  /* Tables - make scrollable or stack on mobile */
+  .torrents-table-container {
+    margin: 0 -12px;
+    border-radius: 0;
+  }
+  
+  .torrents-table {
+    min-width: 700px;
+    font-size: 12px;
+  }
+  
+  .torrents-table th,
+  .torrents-table td {
+    padding: 8px 6px;
+    font-size: 12px;
+  }
+  
+  /* Notifications */
+  .notification-container {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+  }
+  
+  .notification {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  
+  /* Pagination */
+  .pagination {
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: center;
+  }
+  
+  .pagination button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  
+  /* Advanced filters */
+  .advanced-filters {
+    padding: 12px;
+  }
+  
+  .genre-suggestions {
+    gap: 6px;
+  }
+  
+  .genre-tag {
+    padding: 6px 10px;
+    font-size: 12px;
+    min-height: 32px; /* Better touch target */
+  }
+  
+  /* Database table improvements */
+  .data-table-container {
+    margin: 0 -12px !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    width: calc(100% + 24px) !important;
+    border-radius: 0 !important;
+  }
+  
+  .data-table-container table {
+    min-width: 800px;
+  }
+  
+  .data-table-container table th,
+  .data-table-container table td {
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  
+  /* Source selector improvements */
+  .source-selector {
     flex-direction: column;
+    gap: 8px;
+  }
+  
+  .source-checkbox {
+    width: 100%;
+    padding: 8px;
+    min-height: 36px;
+  }
+  
+  /* Item card text alignment */
+  .item-header {
+    align-items: center;
+  }
+  
+  .item-title {
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  
+  .item-content {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+/* Tablet specific (481px - 768px) */
+@media (min-width: 481px) and (max-width: 768px) {
+  .items-grid {
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  }
+  
+  .item-poster {
+    height: 200px;
   }
 }
 

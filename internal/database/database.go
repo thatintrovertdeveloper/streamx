@@ -601,7 +601,7 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 		log.Debugf("Database: HasTorrentResults - found exact cache key: %s", cacheKey)
 		return true
 	}
-	
+
 	// No exact match found - for series, check if there are any episodes cached
 	if strings.HasPrefix(cacheKey, "series_") {
 		seriesIMDB := strings.TrimPrefix(cacheKey, "series_")
@@ -610,54 +610,54 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 		var episodeCount int
 		countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' AND cache_key LIKE $2`,
 			seriesIMDB, "series_"+seriesIMDB+"_%").Scan(&episodeCount)
-		if countErr == nil && episodeCount > 0 {
-			log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
-			return true
-		}
+			if countErr == nil && episodeCount > 0 {
+				log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
+				return true
+			}
 
-		// Debug: Show what cache keys actually exist for this series
-		var sampleKeys []string
-		rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, seriesIMDB)
-		if rows != nil {
-			defer rows.Close()
-			for rows.Next() {
-				var key string
-				if rows.Scan(&key) == nil {
-					sampleKeys = append(sampleKeys, key)
+			// Debug: Show what cache keys actually exist for this series
+			var sampleKeys []string
+			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, seriesIMDB)
+			if rows != nil {
+				defer rows.Close()
+				for rows.Next() {
+					var key string
+					if rows.Scan(&key) == nil {
+						sampleKeys = append(sampleKeys, key)
+					}
+				}
+				if len(sampleKeys) > 0 {
+					log.Debugf("Database: HasTorrentResults - Sample cache keys for series %s: %v", seriesIMDB, sampleKeys)
+				} else {
+					log.Debugf("Database: HasTorrentResults - No cache entries found for series %s", seriesIMDB)
 				}
 			}
-			if len(sampleKeys) > 0 {
-				log.Debugf("Database: HasTorrentResults - Sample cache keys for series %s: %v", seriesIMDB, sampleKeys)
-			} else {
-				log.Debugf("Database: HasTorrentResults - No cache entries found for series %s", seriesIMDB)
-			}
 		}
-	}
 
 	// For movie cache keys, debug what cache keys actually exist for this IMDB ID
 	if strings.HasPrefix(cacheKey, "movie_") {
 		movieIMDB := strings.TrimPrefix(cacheKey, "movie_")
 
-		// Debug: Show what cache keys actually exist for this movie
-		var sampleKeys []string
-		rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, movieIMDB)
-		if rows != nil {
-			defer rows.Close()
-			for rows.Next() {
-				var key string
-				if rows.Scan(&key) == nil {
-					sampleKeys = append(sampleKeys, key)
+			// Debug: Show what cache keys actually exist for this movie
+			var sampleKeys []string
+			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, movieIMDB)
+			if rows != nil {
+				defer rows.Close()
+				for rows.Next() {
+					var key string
+					if rows.Scan(&key) == nil {
+						sampleKeys = append(sampleKeys, key)
+					}
+				}
+				if len(sampleKeys) > 0 {
+					log.Debugf("Database: HasTorrentResults - Sample cache keys for movie %s: %v", movieIMDB, sampleKeys)
+				} else {
+					log.Debugf("Database: HasTorrentResults - No cache entries found for movie %s", movieIMDB)
 				}
 			}
-			if len(sampleKeys) > 0 {
-				log.Debugf("Database: HasTorrentResults - Sample cache keys for movie %s: %v", movieIMDB, sampleKeys)
-			} else {
-				log.Debugf("Database: HasTorrentResults - No cache entries found for movie %s", movieIMDB)
-			}
 		}
-	}
 
-	return false
+		return false
 }
 
 // ClearTorrentCache removes a specific cache entry

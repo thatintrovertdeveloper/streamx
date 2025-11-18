@@ -12,6 +12,11 @@
   padding: 20px;
   overflow-y: auto;
   backdrop-filter: blur(2px);
+  cursor: pointer;
+}
+
+.item-details-modal-overlay > * {
+  cursor: default;
 }
 
 .item-details-modal-container {
@@ -79,5 +84,92 @@
   border: none;
   padding: 0;
   backdrop-filter: none;
+}
+
+/* Mobile responsive styles */
+@media (max-width: 768px) {
+  .item-details-modal-overlay {
+    padding: 10px;
+    align-items: flex-start;
+  }
+  
+  .item-details-modal-container {
+    max-width: 100%;
+    max-height: 95vh;
+    margin: 0;
+  }
+  
+  .item-details-modal-content .details-content {
+    padding: 1rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .item-details-modal-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+  
+  .item-details-modal-container {
+    max-width: 100%;
+    max-height: 100vh;
+    height: 100vh;
+    border-radius: 0;
+    margin: 0;
+  }
+  
+  .item-details-modal-content {
+    max-height: 100vh;
+  }
+  
+  .item-details-modal-content .details-content {
+    padding: 0.75rem;
+  }
+  
+  .item-details-modal-content .details-header {
+    top: 8px;
+    right: 8px;
+    z-index: 100;
+  }
+  
+  .item-details-modal-content .details-header button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 8px;
+    font-size: 20px;
+    background: rgba(0, 0, 0, 0.8);
+    border: 2px solid rgba(255, 255, 255, 0.4);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  }
+  
+  /* Truncate text in details on mobile */
+  .item-details-modal-content .details-content p,
+  .item-details-modal-content .details-content div {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  
+  .item-details-modal-content .details-content h3 {
+    font-size: 16px;
+    margin-top: 12px;
+    margin-bottom: 8px;
+  }
+  
+  /* Reduce button sizes in modal */
+  .item-details-modal-content .btn {
+    min-height: 36px;
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  
+  .item-details-modal-content .btn-sm {
+    min-height: 32px;
+    padding: 6px 10px;
+    font-size: 11px;
+  }
 }
 

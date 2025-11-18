@@ -886,7 +886,7 @@ export default function DataTable({
   }
 
   return (
-    <div style={{ 
+    <div className="data-table-container" style={{ 
       backgroundColor: '#1f2937',
       borderRadius: '8px',
       border: '1px solid #374151',
