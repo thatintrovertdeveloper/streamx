@@ -29,6 +29,10 @@ type UnifiedDiscoveryService struct {
 	mu      sync.RWMutex
 	database *database.Database // For batch cache checking
 	omdbAPIKey string // Optional OMDB API key for fetching IMDB ratings
+	omdbKeyInvalid bool // Flag to track if OMDB API key is permanently invalid
+	omdbRateLimited bool // Flag to track if OMDB API is temporarily rate limited
+	omdbLastRateLimit time.Time // When rate limiting was last detected
+	omdbRateLimitType string // "daily" or "hourly" to track backoff duration
 	cache   *freecache.Cache // Cache for popular/trending/anticipated results
 }
 
@@ -52,6 +56,60 @@ func (uds *UnifiedDiscoveryService) SetOMDBAPIKey(apiKey string) {
 	uds.mu.Lock()
 	defer uds.mu.Unlock()
 	uds.omdbAPIKey = apiKey
+	uds.omdbKeyInvalid = false // Reset invalid flag when new key is set
+	uds.omdbRateLimited = false // Reset rate limit flag when new key is set
+	uds.omdbRateLimitType = "" // Reset rate limit type when new key is set
+}
+
+// GetOMDBAPIKey returns the OMDB API key
+func (uds *UnifiedDiscoveryService) GetOMDBAPIKey() string {
+	uds.mu.RLock()
+	defer uds.mu.RUnlock()
+	return uds.omdbAPIKey
+}
+
+// GetOMDBStatus returns the current status of OMDB API access
+func (uds *UnifiedDiscoveryService) GetOMDBStatus() map[string]interface{} {
+	uds.mu.RLock()
+	defer uds.mu.RUnlock()
+
+	status := map[string]interface{}{
+		"has_key":           uds.omdbAPIKey != "",
+		"key_invalid":       uds.omdbKeyInvalid,
+		"rate_limited":      uds.omdbRateLimited,
+		"last_rate_limit":   uds.omdbLastRateLimit,
+		"time_since_limit":  time.Since(uds.omdbLastRateLimit),
+		"limit_type":        uds.omdbRateLimitType,
+	}
+
+	if uds.omdbRateLimited {
+		timeSinceLimit := time.Since(uds.omdbLastRateLimit)
+
+		// Use the correct backoff duration based on rate limit type
+		var backoffDuration time.Duration
+		if uds.omdbRateLimitType == "daily" {
+			backoffDuration = 24 * time.Hour
+		} else {
+			backoffDuration = time.Hour
+		}
+
+		if timeSinceLimit < backoffDuration {
+			status["retry_in"] = backoffDuration - timeSinceLimit
+		} else {
+			status["retry_in"] = time.Duration(0)
+		}
+		status["backoff_duration"] = backoffDuration.String()
+	}
+
+	return status
+}
+
+// ResetOMDBRateLimit manually resets the rate limit flag (for testing/admin purposes)
+func (uds *UnifiedDiscoveryService) ResetOMDBRateLimit() {
+	uds.mu.Lock()
+	defer uds.mu.Unlock()
+	uds.omdbRateLimited = false
+	log.Infof("UnifiedDiscoveryService: OMDB rate limit manually reset")
 }
 
 // RegisterSource registers a discovery source
@@ -132,9 +190,9 @@ func (uds *UnifiedDiscoveryService) Search(ctx context.Context, filters SearchFi
 	// Deduplicate by IMDB ID (preferring items with more metadata)
 	deduplicated := uds.deduplicateItems(allItems)
 
-	// Enrich TMDB items with Trakt metadata (genres, language, rating, etc.) by matching IMDB IDs
-	// Do this BEFORE cache checking so TMDB items have IMDB IDs for cache lookup
-	uds.enrichTMDBItemsWithTrakt(deduplicated)
+	// Enrich items with cross-source metadata (genres, language, rating, etc.) by matching IMDB IDs
+	// Do this BEFORE cache checking so items have complete metadata for cache lookup
+	uds.enrichItemsWithCrossSourceMetadata(deduplicated)
 
 	// Batch check cache status for all items (more efficient than per-item checks)
 	// This must happen after enrichment so TMDB items have IMDB IDs
@@ -354,8 +412,8 @@ func (uds *UnifiedDiscoveryService) aggregateListWithPageAndFilters(ctx context.
 	}
 	log.Debugf("UnifiedDiscoveryService: Collected %d total items from %d sources for %s", len(allItems), len(sourcesToQuery), contentType)
 
-	// Enrich TMDB items with Trakt metadata (genres, language, rating, etc.) by matching IMDB IDs
-	uds.enrichTMDBItemsWithTrakt(allItems)
+	// Enrich items with cross-source metadata (genres, language, rating, etc.) by matching IMDB IDs
+	uds.enrichItemsWithCrossSourceMetadata(allItems)
 
 	// Deduplicate by IMDB ID
 	deduplicated := uds.deduplicateItems(allItems)
@@ -724,55 +782,100 @@ func (uds *UnifiedDiscoveryService) balanceSources(items []DiscoveryItem, source
 	return balanced
 }
 
-// enrichTMDBItemsWithTrakt enriches TMDB items with Trakt metadata by matching IMDB IDs
-// This populates missing fields like genres, language, rating, etc. from Trakt items
-func (uds *UnifiedDiscoveryService) enrichTMDBItemsWithTrakt(items []DiscoveryItem) {
-	// Build a map of IMDB ID -> Trakt item (with full metadata)
+// enrichItemsWithCrossSourceMetadata enriches items with metadata from other sources by matching IMDB IDs
+// This populates missing fields like genres, language, rating, etc. from complementary sources
+func (uds *UnifiedDiscoveryService) enrichItemsWithCrossSourceMetadata(items []DiscoveryItem) {
+	// Build maps of IMDB ID -> items from different sources
 	traktItemsByIMDB := make(map[string]*DiscoveryItem)
-	
-	// First pass: collect all Trakt items with IMDB IDs
+	tmdbItemsByIMDB := make(map[string]*DiscoveryItem)
+
+	// First pass: collect items by source and IMDB ID
 	for i := range items {
-		if items[i].Source == "trakt" && items[i].IMDBID != "" {
-			traktItemsByIMDB[items[i].IMDBID] = &items[i]
+		if items[i].IMDBID != "" {
+			switch items[i].Source {
+			case "trakt":
+				traktItemsByIMDB[items[i].IMDBID] = &items[i]
+			case "tmdb":
+				tmdbItemsByIMDB[items[i].IMDBID] = &items[i]
+			}
 		}
 	}
-	
+
 	// Second pass: enrich TMDB items with Trakt metadata
 	for i := range items {
-		if items[i].Source == "tmdb" {
-			// If TMDB item has IMDB ID, try to match with Trakt item
-			if items[i].IMDBID != "" {
-				if traktItem, found := traktItemsByIMDB[items[i].IMDBID]; found {
-					// Enrich missing fields from Trakt item
-					if len(items[i].Genres) == 0 && len(traktItem.Genres) > 0 {
-						items[i].Genres = traktItem.Genres
-					}
-					if items[i].Language == "" && traktItem.Language != "" {
-						items[i].Language = traktItem.Language
-					}
-					// Enrich rating if TMDB rating is missing or very low (likely unrated)
-					// Use Trakt rating if it's available and TMDB rating is 0 or very low (< 1.0)
-					if (items[i].Rating == 0 || items[i].Rating < 1.0) && traktItem.Rating > 0 {
-						items[i].Rating = traktItem.Rating
-					}
-					if items[i].Year == 0 && traktItem.Year > 0 {
-						items[i].Year = traktItem.Year
-					}
-					if items[i].Runtime == 0 && traktItem.Runtime > 0 {
-						items[i].Runtime = traktItem.Runtime
-					}
-					if len(items[i].Languages) == 0 && len(traktItem.Languages) > 0 {
-						items[i].Languages = traktItem.Languages
+		if items[i].Source == "tmdb" && items[i].IMDBID != "" {
+			if traktItem, found := traktItemsByIMDB[items[i].IMDBID]; found {
+				// Enrich missing fields from Trakt item
+				if len(items[i].Genres) == 0 && len(traktItem.Genres) > 0 {
+					items[i].Genres = traktItem.Genres
+				}
+				if items[i].Language == "" && traktItem.Language != "" {
+					items[i].Language = traktItem.Language
+				}
+				// Enrich rating if TMDB rating is missing or very low (likely unrated)
+				// Use Trakt rating if it's available and TMDB rating is 0 or very low (< 1.0)
+				if (items[i].Rating == 0 || items[i].Rating < 1.0) && traktItem.Rating > 0 {
+					items[i].Rating = traktItem.Rating
+				}
+				if items[i].Year == 0 && traktItem.Year > 0 {
+					items[i].Year = traktItem.Year
+				}
+				if items[i].Runtime == 0 && traktItem.Runtime > 0 {
+					items[i].Runtime = traktItem.Runtime
+				}
+				if len(items[i].Languages) == 0 && len(traktItem.Languages) > 0 {
+					items[i].Languages = traktItem.Languages
+				}
+			}
+			// Ensure cache key is set with normalized IMDB ID
+			if items[i].CacheKey == "" {
+				if normalizedID, err := utils.NormalizeIMDBID(items[i].IMDBID); err == nil && normalizedID != "" {
+					if items[i].Type == "series" {
+						items[i].CacheKey = fmt.Sprintf("series_%s", normalizedID)
+					} else {
+						items[i].CacheKey = fmt.Sprintf("movie_%s", normalizedID)
 					}
 				}
-				// Ensure cache key is set with normalized IMDB ID
-				if items[i].CacheKey == "" {
-					if normalizedID, err := utils.NormalizeIMDBID(items[i].IMDBID); err == nil && normalizedID != "" {
-						if items[i].Type == "series" {
-							items[i].CacheKey = fmt.Sprintf("series_%s", normalizedID)
-						} else {
-							items[i].CacheKey = fmt.Sprintf("movie_%s", normalizedID)
-						}
+			}
+		}
+	}
+
+	// Third pass: enrich Trakt items with TMDB metadata (especially ratings)
+	for i := range items {
+		if items[i].Source == "trakt" && items[i].IMDBID != "" {
+			if tmdbItem, found := tmdbItemsByIMDB[items[i].IMDBID]; found {
+				// Enrich missing fields from TMDB item
+				if len(items[i].Genres) == 0 && len(tmdbItem.Genres) > 0 {
+					items[i].Genres = tmdbItem.Genres
+				}
+				if items[i].Language == "" && tmdbItem.Language != "" {
+					items[i].Language = tmdbItem.Language
+				}
+				// Enrich rating from TMDB (IMDb-style rating)
+				if items[i].Rating == 0 && tmdbItem.Rating > 0 {
+					items[i].Rating = tmdbItem.Rating
+				}
+				if items[i].Year == 0 && tmdbItem.Year > 0 {
+					items[i].Year = tmdbItem.Year
+				}
+				if items[i].Runtime == 0 && tmdbItem.Runtime > 0 {
+					items[i].Runtime = tmdbItem.Runtime
+				}
+				if len(items[i].Languages) == 0 && len(tmdbItem.Languages) > 0 {
+					items[i].Languages = tmdbItem.Languages
+				}
+				// Copy TMDB ID if not set
+				if items[i].TMDBID == 0 && tmdbItem.TMDBID != 0 {
+					items[i].TMDBID = tmdbItem.TMDBID
+				}
+			}
+			// Ensure cache key is set with normalized IMDB ID
+			if items[i].CacheKey == "" {
+				if normalizedID, err := utils.NormalizeIMDBID(items[i].IMDBID); err == nil && normalizedID != "" {
+					if items[i].Type == "series" {
+						items[i].CacheKey = fmt.Sprintf("series_%s", normalizedID)
+					} else {
+						items[i].CacheKey = fmt.Sprintf("movie_%s", normalizedID)
 					}
 				}
 			}
@@ -892,6 +995,7 @@ func (uds *UnifiedDiscoveryService) batchCheckCacheStatus(items []DiscoveryItem)
 
 // batchFetchIMDBRatings fetches IMDB ratings for items that have IMDB IDs but no rating
 // This ensures consistent rating filtering using IMDB ratings
+// For discovery/popular/trending/anticipated lists, we skip OMDB calls since TMDB provides sufficient ratings
 func (uds *UnifiedDiscoveryService) batchFetchIMDBRatings(items []DiscoveryItem) {
 	uds.mu.RLock()
 	omdbAPIKey := uds.omdbAPIKey
@@ -903,9 +1007,11 @@ func (uds *UnifiedDiscoveryService) batchFetchIMDBRatings(items []DiscoveryItem)
 	}
 
 	// Collect items that need IMDB ratings (have IMDB ID but no rating or rating is 0)
+	// Skip TMDB-sourced items since TMDB VoteAverage is already an IMDb-style rating
+	// Skip Trakt-sourced items to avoid OMDB rate limits for discovery/popular/trending lists
 	itemsToFetch := make([]*DiscoveryItem, 0)
 	for i := range items {
-		if items[i].IMDBID != "" && items[i].Rating == 0 {
+		if items[i].IMDBID != "" && items[i].Rating == 0 && items[i].Source != "tmdb" && items[i].Source != "trakt" {
 			itemsToFetch = append(itemsToFetch, &items[i])
 		}
 	}
@@ -933,6 +1039,9 @@ func (uds *UnifiedDiscoveryService) batchFetchIMDBRatings(items []DiscoveryItem)
 				it.Rating = rating
 				log.Debugf("UnifiedDiscoveryService: Fetched IMDB rating %.1f for %s (%s)", rating, it.Title, it.IMDBID)
 			}
+
+			// Small delay between requests to be more respectful to OMDB API
+			time.Sleep(100 * time.Millisecond)
 		}(item)
 	}
 
@@ -945,6 +1054,39 @@ func (uds *UnifiedDiscoveryService) fetchIMDBRating(imdbID string, apiKey string
 		return 0
 	}
 
+	// Check if API key is marked as invalid
+	uds.mu.RLock()
+	keyInvalid := uds.omdbKeyInvalid
+	rateLimited := uds.omdbRateLimited
+	lastRateLimit := uds.omdbLastRateLimit
+	rateLimitType := uds.omdbRateLimitType
+	uds.mu.RUnlock()
+
+	if keyInvalid {
+		log.Debugf("UnifiedDiscoveryService: Skipping OMDB request for %s - API key marked as invalid", imdbID)
+		return 0
+	}
+
+	// Check if we're rate limited and if we should retry
+	if rateLimited {
+		// Check the appropriate backoff period based on rate limit type
+		backoffDuration := time.Hour // Default to 1 hour
+		if rateLimitType == "daily" {
+			backoffDuration = 24 * time.Hour
+		}
+
+		if time.Since(lastRateLimit) > backoffDuration {
+			log.Debugf("UnifiedDiscoveryService: Rate limit period expired, retrying OMDB request for %s", imdbID)
+			uds.mu.Lock()
+			uds.omdbRateLimited = false
+			uds.omdbRateLimitType = ""
+			uds.mu.Unlock()
+		} else {
+			log.Debugf("UnifiedDiscoveryService: Skipping OMDB request for %s - rate limited (%s)", imdbID, rateLimitType)
+			return 0
+		}
+	}
+
 	// Normalize IMDB ID (ensure it starts with 'tt')
 	normalizedID := imdbID
 	if !strings.HasPrefix(normalizedID, "tt") {
@@ -952,9 +1094,9 @@ func (uds *UnifiedDiscoveryService) fetchIMDBRating(imdbID string, apiKey string
 	}
 
 	url := fmt.Sprintf("http://www.omdbapi.com/?i=%s&apikey=%s", normalizedID, apiKey)
-	
+
 	client := &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout: 10 * time.Second, // Increased timeout for OMDB API
 	}
 
 	resp, err := client.Get(url)
@@ -963,6 +1105,56 @@ func (uds *UnifiedDiscoveryService) fetchIMDBRating(imdbID string, apiKey string
 		return 0
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		// Parse response body to check for specific error messages
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			log.Debugf("UnifiedDiscoveryService: Failed to read OMDB error response: %v", readErr)
+			body = []byte{}
+		}
+
+		var omdbError struct {
+			Response string `json:"Response"`
+			Error    string `json:"Error"`
+		}
+
+		if err := json.Unmarshal(body, &omdbError); err == nil && omdbError.Error == "Request limit reached!" {
+			// Daily request limit reached - back off for 24 hours
+			uds.mu.Lock()
+			uds.omdbRateLimited = true
+			uds.omdbLastRateLimit = time.Now()
+			uds.omdbRateLimitType = "daily"
+			uds.mu.Unlock()
+			log.Warnf("UnifiedDiscoveryService: OMDB daily request limit reached - backing off for 24 hours")
+			return 0
+		}
+
+		// Could be invalid key OR other rate limiting. For now, assume rate limiting first
+		// If we've seen this multiple times, mark as invalid key
+		uds.mu.Lock()
+		if uds.omdbRateLimited {
+			// Already rate limited before, this might be invalid key
+			uds.omdbKeyInvalid = true
+			uds.omdbRateLimited = false
+			log.Warnf("UnifiedDiscoveryService: OMDB API key appears invalid (repeated 401) - disabling OMDB requests")
+		} else {
+			// First time, assume rate limiting
+			uds.omdbRateLimited = true
+			uds.omdbLastRateLimit = time.Now()
+			uds.omdbRateLimitType = "hourly"
+			log.Warnf("UnifiedDiscoveryService: OMDB API rate limited (401) - backing off for 1 hour")
+		}
+		uds.mu.Unlock()
+		return 0
+	}
+
+	// Reset rate limit flag on successful response
+	if resp.StatusCode == http.StatusOK {
+		uds.mu.Lock()
+		uds.omdbRateLimited = false
+		uds.mu.Unlock()
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		log.Debugf("UnifiedDiscoveryService: OMDB API returned status %d for %s", resp.StatusCode, imdbID)

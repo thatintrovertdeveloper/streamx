@@ -55,8 +55,12 @@ internal/model/movie.go
 
 *POST.md
 
-*.js
-*.map
-*.json
+# Node modules and dependencies
+node_modules/
+web-ui-new/node_modules/
+
+# Build outputs and dist files
+web-ui-new/dist/
+web-ui-new/.vite/
 
 postgres-data/

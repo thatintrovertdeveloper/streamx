@@ -1737,8 +1737,8 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 			ID:          imdbID,
 			MetaInfo: &appmodel.MetaInfo{
 				Name:     title,
-				FromYear: 1900,
-				ToYear:   2100,
+				FromYear: 0, // No dummy year - let proper metadata provide the year
+				ToYear:   0,
 			},
 			Torrent:   torrent,
 			TitleInfo: titleInfo,
@@ -2590,16 +2590,23 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 	ts.precacheRunning = true
 	ts.precacheStartTime = time.Now()
 	log.Infof("Trakt Service: RunNightlyPreCaching marked as running (startedAt=%v)", ts.precacheStartTime)
-	ts.precacheMutex.Unlock()
 
-	// Ensure we clear the running flag when done
+	// Ensure we clear the running flag when done - set up defer BEFORE unlocking
 	defer func() {
 		log.Info("Trakt Service: RunNightlyPreCaching defer executing - clearing running flag")
 		ts.precacheMutex.Lock()
 		ts.precacheRunning = false
 		log.Info("Trakt Service: RunNightlyPreCaching running flag cleared")
 		ts.precacheMutex.Unlock()
+		// Add panic recovery to ensure cleanup completes even if logging fails
+		if r := recover(); r != nil {
+			log.Errorf("Trakt Service: Panic in precache cleanup defer: %v", r)
+			// Force unlock if we panicked during unlock
+			ts.precacheMutex.Unlock()
+		}
 	}()
+
+	ts.precacheMutex.Unlock()
 
 	log.Info("Trakt Service: Starting nightly pre-caching run")
 	startTime := time.Now()

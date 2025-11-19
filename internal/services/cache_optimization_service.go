@@ -860,7 +860,7 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 		// Movies/series year comes from metadata/Cinemeta via IMDB ID
 		// Torrent year comes from parsing torrent titles - these are compared, not derived
 		expectedYear := entry.Year
-		
+
 		// Log if year is missing for debugging
 		if expectedYear == 0 && entry.ContentType == "movie" {
 			log.Debugf("Cache Optimization: Entry %s (%s) has no year stored - year validation will be skipped", entry.CacheKey, entry.Title)
@@ -868,11 +868,11 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 		// Validate torrents against expected movie/show
 		validRecords := cos.validateTorrentsAgainstExpected(records, entry.Title, entry.IMDBID, entry.ContentType, expectedYear)
-		
+
 		// Log validation results for debugging
 		if expectedYear > 0 && len(validRecords) < len(records) {
 			removedCount := len(records) - len(validRecords)
-			log.Debugf("Cache Optimization: Year validation for %s (expected: %d) - removed %d torrents, kept %d", 
+			log.Debugf("Cache Optimization: Year validation for %s (expected: %d) - removed %d torrents, kept %d",
 				entry.Title, expectedYear, removedCount, len(validRecords))
 		}
 
@@ -880,7 +880,7 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 			// Some torrents were filtered out, update the cache
 			cleanedCount++
 			removedCount := len(records) - len(validRecords)
-			
+
 			// If all torrents were removed, delete the cache entry
 			if len(validRecords) == 0 {
 				if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
@@ -969,7 +969,7 @@ func (cos *CacheOptimizationService) validateTorrentsAgainstExpected(records []a
 			torrentYear := cos.getTorrentYear(record)
 			if torrentYear > 0 {
 				if !cos.isYearMatch(torrentYear, expectedYear, contentType) {
-					log.Debugf("Cache Optimization: Rejecting torrent '%s' - year mismatch (torrent: %d, expected: %d, type: %s)", 
+					log.Debugf("Cache Optimization: Rejecting torrent '%s' - year mismatch (torrent: %d, expected: %d, type: %s)",
 						record.Torrent.Title, torrentYear, expectedYear, contentType)
 					continue // Year mismatch, skip this torrent (hard requirement)
 				}
@@ -1023,7 +1023,7 @@ func (cos *CacheOptimizationService) extractYearFromTitle(title string) int {
 
 	currentYear := time.Now().Year()
 	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	
+
 	var bestYear *struct {
 		year  int
 		index int
@@ -1035,7 +1035,7 @@ func (cos *CacheOptimizationService) extractYearFromTitle(title string) int {
 		if len(match) < 4 {
 			continue
 		}
-		
+
 		yearStr := title[match[2]:match[3]]
 		year, err := strconv.Atoi(yearStr)
 		if err != nil {
@@ -1076,17 +1076,8 @@ func (cos *CacheOptimizationService) extractYearFromTitle(title string) int {
 // getTorrentYear extracts year from a torrent record
 // Checks Torrent.Year, then TitleInfo.Year, then extracts from torrent title
 func (cos *CacheOptimizationService) getTorrentYear(record appmodel.CachedStreamRecord) int {
-	// First, check if Torrent has a Year field
-	if record.Torrent != nil && record.Torrent.Year > 0 {
-		return int(record.Torrent.Year)
-	}
-
-	// Second, check TitleInfo.Year
-	if record.TitleInfo != nil && record.TitleInfo.Year > 0 {
-		return record.TitleInfo.Year
-	}
-
-	// Third, try to extract from torrent title
+	// Use the same year extraction logic as precache filtering
+	// This ensures consistency between precache and cleanup validation
 	if record.Torrent != nil && record.Torrent.Title != "" {
 		return cos.extractYearFromTitle(record.Torrent.Title)
 	}

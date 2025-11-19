@@ -928,6 +928,14 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 		title = seriesID
 	}
 
+	// Get series year from Cinemeta
+	var seriesYear int
+	if s.cinemetaClient != nil && seriesID != "" {
+		if metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID); err == nil && metaInfo != nil {
+			seriesYear = metaInfo.FromYear
+		}
+	}
+
 	// Filter torrents by the requested season
 	for _, t := range torrents {
 		ti := titleparser.Parse(t.Title)
@@ -938,7 +946,7 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 				ID:          seriesID,
 				Season:      season,
 				Episode:     ep,
-				MetaInfo:    &appmodel.MetaInfo{Name: fmt.Sprintf("%s S%02dE%02d", title, season, ep)},
+				MetaInfo:    &appmodel.MetaInfo{Name: fmt.Sprintf("%s S%02dE%02d", title, season, ep), FromYear: seriesYear},
 				TitleInfo:   ti,
 				Torrent:     t,
 			})

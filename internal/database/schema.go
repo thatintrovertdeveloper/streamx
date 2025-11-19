@@ -93,6 +93,36 @@ func getPostgreSQLSchemas() []string {
             info_hash VARCHAR(40) NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )`,
+
+		// Precached discovery content for fast filtering
+		`CREATE TABLE IF NOT EXISTS precached_content (
+            id SERIAL PRIMARY KEY,
+            content_type VARCHAR(20) NOT NULL, -- 'movie', 'series'
+            category VARCHAR(50) NOT NULL, -- 'popular', 'trending', 'anticipated', 'top_rated'
+            imdb_id VARCHAR(20),
+            tmdb_id INTEGER,
+            trakt_id INTEGER,
+            tvdb_id INTEGER,
+            title TEXT NOT NULL,
+            year INTEGER,
+            genres JSONB, -- Array of genre strings
+            languages JSONB, -- Array of language codes
+            rating REAL, -- IMDB rating 0.0-10.0
+            runtime INTEGER, -- Runtime in minutes
+            overview TEXT,
+            poster_url TEXT,
+            fanart_url TEXT,
+            certification VARCHAR(20),
+            network VARCHAR(100), -- For series
+            status VARCHAR(50), -- For series
+            first_aired DATE, -- For series
+            released DATE, -- For movies
+            source VARCHAR(50) NOT NULL, -- 'trakt', 'tmdb'
+            has_cache BOOLEAN DEFAULT FALSE,
+            cache_status VARCHAR(20),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )`,
 	}
 }
 
@@ -132,5 +162,20 @@ func getPostgreSQLIndexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_trakt_cache_category ON trakt_cache(category)`,
 		`CREATE INDEX IF NOT EXISTS idx_episode_discovery_series ON episode_discovery(series_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_episode_coverage_series_updated ON episode_coverage(series_id, last_updated)`,
+
+		// Precached content indexes for fast filtering
+		`CREATE INDEX IF NOT EXISTS idx_precached_content_type_category ON precached_content(content_type, category)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_imdb_id ON precached_content(imdb_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_title ON precached_content(title)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_year ON precached_content(year)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_rating ON precached_content(rating)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_genres ON precached_content USING GIN(genres)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_languages ON precached_content USING GIN(languages)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_has_cache ON precached_content(has_cache)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_source ON precached_content(source)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_created_at ON precached_content(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_updated_at ON precached_content(updated_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_type_category_year ON precached_content(content_type, category, year)`,
+		`CREATE INDEX IF NOT EXISTS idx_precached_type_category_rating ON precached_content(content_type, category, rating)`,
 	}
 }

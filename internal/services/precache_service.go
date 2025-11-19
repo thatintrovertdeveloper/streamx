@@ -1,0 +1,383 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"gitlab.com/dx616b/streamx/internal/database"
+	log "gitlab.com/dx616b/streamx/internal/logging"
+)
+
+// PrecacheService handles precaching of discovery content for fast filtering
+type PrecacheService struct {
+	unifiedDiscoveryService *UnifiedDiscoveryService
+	cacheService           *CacheService
+	precachedManager       *database.PrecachedContentManager
+	maxItemsPerCategory    int // Maximum items to fetch per category
+
+	// Scheduling configuration
+	enableScheduling       bool
+	scheduleInterval       time.Duration
+	lastScheduledRun       time.Time
+}
+
+// NewPrecacheService creates a new precache service
+func NewPrecacheService(
+	unifiedDiscoveryService *UnifiedDiscoveryService,
+	cacheService *CacheService,
+	precachedManager *database.PrecachedContentManager,
+) *PrecacheService {
+	return &PrecacheService{
+		unifiedDiscoveryService: unifiedDiscoveryService,
+		cacheService:           cacheService,
+		precachedManager:       precachedManager,
+		maxItemsPerCategory:    1000, // Fetch up to 1000 items per category
+	}
+}
+
+// ConfigureScheduling sets up the scheduling configuration
+func (ps *PrecacheService) ConfigureScheduling(enable bool, interval time.Duration) {
+	ps.enableScheduling = enable
+	ps.scheduleInterval = interval
+	log.Infof("Precache scheduling configured: enabled=%v, interval=%v", enable, interval)
+}
+
+// StartScheduler starts the background scheduler if enabled
+func (ps *PrecacheService) StartScheduler(ctx context.Context) {
+	if !ps.enableScheduling {
+		log.Info("Precache scheduler disabled")
+		return
+	}
+
+	log.Info("Starting precache scheduler")
+	go ps.schedulerLoop(ctx)
+}
+
+// schedulerLoop runs the periodic precache operations
+func (ps *PrecacheService) schedulerLoop(ctx context.Context) {
+	ticker := time.NewTicker(ps.scheduleInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Info("Precache scheduler stopped")
+			return
+		case <-ticker.C:
+			if time.Since(ps.lastScheduledRun) >= ps.scheduleInterval {
+				log.Info("Running scheduled precache")
+				if err := ps.PrecacheAllContent(ctx); err != nil {
+					log.Errorf("Scheduled precache failed: %v", err)
+				} else {
+					ps.lastScheduledRun = time.Now()
+				}
+
+				// Also refresh cache status after precache
+				if err := ps.RefreshCacheStatus(); err != nil {
+					log.Errorf("Scheduled cache status refresh failed: %v", err)
+				}
+			}
+		}
+	}
+}
+
+// PrecacheAllContent fetches and caches all discovery content
+func (ps *PrecacheService) PrecacheAllContent(ctx context.Context) error {
+	log.Info("Starting precache of all discovery content")
+
+	startTime := time.Now()
+	defer func() {
+		duration := time.Since(startTime)
+		log.Infof("Precache completed in %v", duration)
+	}()
+
+	// Define all categories and content types to precache
+	categories := []string{"popular", "trending", "anticipated", "top_rated"}
+	contentTypes := []string{"movie", "series"}
+	sources := []string{"trakt", "tmdb"}
+
+	var wg sync.WaitGroup
+	errorChan := make(chan error, len(categories)*len(contentTypes))
+
+	// Precache each combination in parallel
+	for _, contentType := range contentTypes {
+		for _, category := range categories {
+			wg.Add(1)
+			go func(ct, cat string) {
+				defer wg.Done()
+				if err := ps.precacheCategory(ctx, ct, cat, sources); err != nil {
+					log.Errorf("Failed to precache %s %s: %v", ct, cat, err)
+					errorChan <- fmt.Errorf("failed to precache %s %s: %w", ct, cat, err)
+				}
+			}(contentType, category)
+		}
+	}
+
+	wg.Wait()
+	close(errorChan)
+
+	// Collect any errors
+	var errors []error
+	for err := range errorChan {
+		errors = append(errors, err)
+	}
+
+	if len(errors) > 0 {
+		return fmt.Errorf("precache completed with %d errors: %v", len(errors), errors)
+	}
+
+	// Clean up old content (older than 7 days)
+	if err := ps.precachedManager.DeleteOldContent(7 * 24 * time.Hour); err != nil {
+		log.Warnf("Failed to clean up old precached content: %v", err)
+	}
+
+	log.Info("Precache completed successfully")
+	return nil
+}
+
+// precacheCategory fetches and caches content for a specific category
+func (ps *PrecacheService) PrecacheCategory(ctx context.Context, contentType, category string, sources []string) error {
+	return ps.precacheCategory(ctx, contentType, category, sources)
+}
+
+// precacheCategory fetches and caches content for a specific category
+func (ps *PrecacheService) precacheCategory(ctx context.Context, contentType, category string, sources []string) error {
+	log.Infof("Precaching %s %s content", contentType, category)
+
+	// Fetch content based on category
+	var items []DiscoveryItem
+	var err error
+
+	switch category {
+	case "popular":
+		items, err = ps.unifiedDiscoveryService.GetPopular(ctx, contentType, ps.maxItemsPerCategory, sources)
+	case "trending":
+		items, err = ps.unifiedDiscoveryService.GetTrending(ctx, contentType, ps.maxItemsPerCategory, sources)
+	case "anticipated":
+		items, err = ps.unifiedDiscoveryService.GetAnticipated(ctx, contentType, ps.maxItemsPerCategory, sources)
+	case "top_rated":
+		items, err = ps.unifiedDiscoveryService.GetTopRated(ctx, contentType, ps.maxItemsPerCategory, sources)
+	default:
+		return fmt.Errorf("unknown category: %s", category)
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to fetch %s %s content: %w", contentType, category, err)
+	}
+
+	log.Infof("Fetched %d items for %s %s", len(items), contentType, category)
+
+	if len(items) == 0 {
+		log.Warnf("No items found for %s %s", contentType, category)
+		return nil
+	}
+
+	// Convert to precached content items
+	precachedItems := ps.convertToPrecachedItems(items, contentType, category)
+
+	// Store in database
+	if err := ps.precachedManager.UpsertContent(precachedItems); err != nil {
+		return fmt.Errorf("failed to store precached content: %w", err)
+	}
+
+	log.Infof("Successfully precached %d items for %s %s", len(precachedItems), contentType, category)
+	return nil
+}
+
+// convertToPrecachedItems converts DiscoveryItems to PrecachedContentItems
+func (ps *PrecacheService) convertToPrecachedItems(items []DiscoveryItem, contentType, category string) []database.PrecachedContentItem {
+	precachedItems := make([]database.PrecachedContentItem, 0, len(items))
+
+	for _, item := range items {
+		// Determine source (this is a simplification - in reality we'd track per item)
+		source := "trakt" // Default
+		if item.Source != "" {
+			source = item.Source
+		}
+
+		// Cache status will be checked separately via RefreshCacheStatus
+		precachedItem := database.PrecachedContentItem{
+			ContentType:   contentType,
+			Category:      category,
+			IMDBID:        stringPtr(item.IMDBID),
+			TMDBID:        intPtr(item.TMDBID),
+			TraktID:       intPtr(item.TraktID),
+			TVDBID:        intPtr(item.TVDBID),
+			Title:         item.Title,
+			Year:          intPtr(item.Year),
+			Genres:        item.Genres,
+			Languages:     item.Languages,
+			Rating:        float64Ptr(item.Rating),
+			Runtime:       intPtr(item.Runtime),
+			Overview:      stringPtr(item.Overview),
+			PosterURL:     stringPtr(item.Poster),
+			FanartURL:     stringPtr(item.Fanart),
+			Certification: stringPtr(item.Certification),
+			Network:       stringPtr(item.Network),
+			Status:        stringPtr(item.Status),
+			Source:        source,
+			HasCache:      false, // Will be updated by RefreshCacheStatus
+			CacheStatus:   nil,
+		}
+
+		// Handle date fields
+		if item.FirstAired != "" {
+			if t, err := time.Parse("2006-01-02", item.FirstAired); err == nil {
+				precachedItem.FirstAired = &t
+			}
+		}
+		if item.Released != "" {
+			if t, err := time.Parse("2006-01-02", item.Released); err == nil {
+				precachedItem.Released = &t
+			}
+		}
+
+		precachedItems = append(precachedItems, precachedItem)
+	}
+
+	return precachedItems
+}
+
+// QueryPrecachedContent queries precached content with filters
+func (ps *PrecacheService) QueryPrecachedContent(filter database.PrecachedContentFilter) ([]database.PrecachedContentItem, int, error) {
+	return ps.precachedManager.QueryContent(filter)
+}
+
+// GetPrecacheStats returns statistics about precached content
+func (ps *PrecacheService) GetPrecacheStats() (map[string]interface{}, error) {
+	return ps.precachedManager.GetStats()
+}
+
+// CleanupOldContent removes old precached content
+func (ps *PrecacheService) CleanupOldContent(olderThanDays int) error {
+	duration := time.Duration(olderThanDays) * 24 * time.Hour
+	return ps.precachedManager.DeleteOldContent(duration)
+}
+
+// EnsurePrecacheData checks if precache data exists and populates it if missing
+func (ps *PrecacheService) EnsurePrecacheData(ctx context.Context) error {
+	log.Info("Checking if precache data exists...")
+
+	// Check if we have any precached data
+	stats, err := ps.precachedManager.GetStats()
+	if err != nil {
+		return fmt.Errorf("failed to check precache stats: %w", err)
+	}
+
+	totalItems := 0
+	if total, ok := stats["total_count"]; ok {
+		if totalFloat, ok := total.(float64); ok {
+			totalItems = int(totalFloat)
+		} else if totalInt, ok := total.(int); ok {
+			totalItems = totalInt
+		}
+	}
+
+	// If we have less than 100 items total, consider it empty and precache
+	minItemsThreshold := 100
+	if totalItems < minItemsThreshold {
+		log.Infof("Precache data missing or insufficient (%d items < %d threshold), starting initial precache...",
+			totalItems, minItemsThreshold)
+
+		// Start precache in background
+		go func() {
+			if err := ps.PrecacheAllContent(ctx); err != nil {
+				log.Errorf("Initial precache failed: %v", err)
+			} else {
+				log.Info("Initial precache completed successfully")
+			}
+		}()
+
+		return nil
+	}
+
+	log.Infof("Precache data exists (%d items), skipping initial precache", totalItems)
+	return nil
+}
+
+// RefreshCacheStatus updates cache status for all precached items
+func (ps *PrecacheService) RefreshCacheStatus() error {
+	log.Info("Refreshing cache status for all precached items")
+
+	// Get all precached items with IMDB IDs
+	filter := database.PrecachedContentFilter{
+		Limit: 10000, // Process in batches
+	}
+	items, _, err := ps.precachedManager.QueryContent(filter)
+	if err != nil {
+		return fmt.Errorf("failed to query precached items: %w", err)
+	}
+
+	updated := 0
+	batchSize := 100
+	batches := (len(items) + batchSize - 1) / batchSize
+
+	for i := 0; i < batches; i++ {
+		start := i * batchSize
+		end := start + batchSize
+		if end > len(items) {
+			end = len(items)
+		}
+
+		batch := items[start:end]
+		batchUpdates := make([]database.PrecachedContentItem, 0, len(batch))
+
+		for _, item := range batch {
+			if item.IMDBID == nil {
+				continue
+			}
+
+			// Check cache status using database.HasTorrentResults
+			contentType := item.ContentType
+			contentID := *item.IMDBID
+			cacheKey := ps.cacheService.GetGlobalCacheKey(contentType, contentID)
+			hasCache := ps.precachedManager.HasTorrentResults(cacheKey)
+			cacheStatus := ""
+			// For now, we don't have detailed cache status, just boolean
+
+			// Only update if cache status changed
+			if item.HasCache != hasCache || (item.CacheStatus == nil && cacheStatus != "") || (item.CacheStatus != nil && *item.CacheStatus != cacheStatus) {
+				updatedItem := item
+				updatedItem.HasCache = hasCache
+				updatedItem.CacheStatus = stringPtr(cacheStatus)
+				batchUpdates = append(batchUpdates, updatedItem)
+			}
+		}
+
+		// Update batch
+		if len(batchUpdates) > 0 {
+			if err := ps.precachedManager.UpsertContent(batchUpdates); err != nil {
+				log.Warnf("Failed to update batch cache status: %v", err)
+			} else {
+				updated += len(batchUpdates)
+			}
+		}
+	}
+
+	log.Infof("Updated cache status for %d precached items", updated)
+	return nil
+}
+
+// Helper functions for pointer conversion
+func stringPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func intPtr(i int) *int {
+	if i == 0 {
+		return nil
+	}
+	return &i
+}
+
+func float64Ptr(f float64) *float64 {
+	if f == 0.0 {
+		return nil
+	}
+	return &f
+}

@@ -131,67 +131,101 @@ export default function TraktSearchTab() {
         if (ratings.trim()) searchParams.ratings = ratings.trim()
         
         let res
-        // Use unified discovery endpoint for all modes
-        res = await api.unifiedSearch(searchParams)
+        // For precached filtering, use the precached query endpoint instead of live discovery
+        // This allows filtering through 1000+ items instantly without API pagination limits
+        if (hasActiveFilters && !submittedQuery) {
+          // Use precached data for filtering
+          const precacheParams = {
+            type: contentType,
+            category: mode === 'search' ? 'popular' : mode, // trending, anticipated, etc.
+            q: submittedQuery || undefined,
+            years: years || undefined,
+            genres: genres || undefined,
+            languages: languages || undefined,
+            min_rating: ratings || undefined,
+            limit: 100, // UI pagination
+            offset: (page - 1) * 100,
+            sort_by: 'rating',
+            sort_order: 'desc'
+          }
+          res = await api.get('/api/precache/query', { params: precacheParams })
+        } else {
+          // Use live discovery for search queries or when no filters
+          res = await api.unifiedSearch(searchParams)
+        }
         
         // Handle different response formats from different endpoints
         if (res.data) {
           let items = []
-          
-          // For trending/popular/anticipated endpoints, data is in movies/shows property
-          if (res.data.movies) {
-            items = res.data.movies
-          } else if (res.data.shows) {
-            items = res.data.shows
-          } else if (res.data.items) {
-            // For search endpoint, data is in items property
+          let skipTransformation = false
+
+          // Handle precached data format (already in TraktResult format)
+          if (res.data.items && Array.isArray(res.data.items) && hasActiveFilters) {
             items = res.data.items
-          }
-          
-          // Transform the data to match expected format
-          const transformedItems = items.map((item: any) => {
-            const tmdbId = item.ids?.tmdb || item.tmdb_id
-            // Better type detection - check for show-specific fields
-            const isShow = res.data.type?.includes('show') || item.type === 'series' || 
-                          item.first_aired || item.airs || item.network || item.status
-            
-            // Store TMDB ID for potential image fetching
-            const poster = item.poster
-            const fanart = item.fanart
-            
-            return {
-              title: item.title,
-              type: isShow ? 'series' : 'movie',
-              imdb_id: item.ids?.imdb || item.imdb_id,
-              year: item.year,
-              has_cache: item.has_cache || false,
-              overview: item.overview,
-              runtime: item.runtime,
-              language: item.language,
-              genres: item.genres,
-              rating: item.rating,
-              languages: item.languages,
-              poster: poster,
-              slug: item.slug,
-              trakt_id: item.ids?.trakt || item.trakt_id,
-              tmdb_id: tmdbId,
-              tvdb_id: item.ids?.tvdb || item.tvdb_id,
-              certification: item.certification,
-              network: item.network,
-              status: item.status,
-              first_aired: item.first_aired,
-              released: item.released,
-              fanart: fanart,
-              country: item.country,
-              cache_status: item.cache_status,
-              source: item.source || res.data.sources?.[0] || 'unknown', // Add source indicator
+            skipTransformation = true // Precached data is already in correct format
+          } else {
+            // Handle live API data formats
+            // For trending/popular/anticipated endpoints, data is in movies/shows property
+            if (res.data.movies) {
+              items = res.data.movies
+            } else if (res.data.shows) {
+              items = res.data.shows
+            } else if (res.data.items) {
+              // For search endpoint, data is in items property
+              items = res.data.items
             }
-          })
-          
+          }
+
+          // Transform the data to match expected format (skip if already in correct format)
+          let transformedItems
+          if (skipTransformation) {
+            transformedItems = items
+          } else {
+            transformedItems = items.map((item: any) => {
+              const tmdbId = item.ids?.tmdb || item.tmdb_id
+              // Better type detection - check for show-specific fields
+              const isShow = res.data.type?.includes('show') || item.type === 'series' ||
+                            item.first_aired || item.airs || item.network || item.status
+
+              // Store TMDB ID for potential image fetching
+              const poster = item.poster
+              const fanart = item.fanart
+
+              return {
+                title: item.title,
+                type: isShow ? 'series' : 'movie',
+                imdb_id: item.ids?.imdb || item.imdb_id,
+                year: item.year,
+                has_cache: item.has_cache || false,
+                overview: item.overview,
+                runtime: item.runtime,
+                language: item.language,
+                genres: item.genres,
+                rating: item.rating,
+                languages: item.languages,
+                poster: poster,
+                slug: item.slug,
+                trakt_id: item.ids?.trakt || item.trakt_id,
+                tmdb_id: tmdbId,
+                tvdb_id: item.ids?.tvdb || item.tvdb_id,
+                certification: item.certification,
+                network: item.network,
+                status: item.status,
+                first_aired: item.first_aired,
+                released: item.released,
+                fanart: fanart,
+                country: item.country,
+                cache_status: item.cache_status,
+                source: item.source || res.data.sources?.[0] || 'unknown', // Add source indicator
+              }
+            })
+          }
+
         return { items: transformedItems }
+        } else {
+          // Handle case when res.data is falsy
+          return { items: [] }
         }
-        
-        return { items: [] }
       } catch (error) {
         console.error('Trakt search failed:', error)
         showNotification('error', 'Failed to search Trakt. Please try again.')

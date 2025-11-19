@@ -13,41 +13,36 @@ interface ItemDetails {
   poster?: string
 }
 
-interface IMDBData {
-  Title: string
-  Year: string
-  Rated: string
-  Released: string
-  Runtime: string
-  Genre: string
-  Director: string
-  Writer: string
-  Actors: string
-  Plot: string
-  Language: string
-  Country: string
-  Awards: string
-  Poster: string
-  Ratings: Array<{ Source: string; Value: string }>
-  Metascore: string
-  imdbRating: string
-  imdbVotes: string
-  imdbID: string
-  Type: string
-  totalSeasons?: string
-  Response: string
+interface TMDBDetails {
+  id: number
+  title?: string
+  name?: string
+  overview: string
+  release_date?: string
+  first_air_date?: string
+  poster_path?: string
+  backdrop_path?: string
+  vote_average: number
+  vote_count: number
+  genres: Array<{ id: number; name: string }>
+  runtime?: number
+  episode_run_time?: number[]
+  production_countries?: Array<{ iso_3166_1: string; name: string }>
+  spoken_languages?: Array<{ iso_639_1: string; name: string }>
+  credits?: {
+    cast?: Array<{ name: string; character?: string }>
+    crew?: Array<{ name: string; job?: string }>
+  }
 }
 
 const ItemDetailsPage: React.FC = () => {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [itemDetails, setItemDetails] = useState<ItemDetails | null>(null)
-  const [imdbData, setImdbData] = useState<IMDBData | null>(null)
+  const [tmdbData, setTmdbData] = useState<TMDBDetails | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [returnMode, setReturnMode] = useState<string>('search')
   const [showNotification, setShowNotification] = useState<{type: 'success' | 'error', message: string} | null>(null)
-  const [imdbIdForQuery, setImdbIdForQuery] = useState<string | null>(null)
   const [showTrailer, setShowTrailer] = useState(false)
   const [trailerVideoId, setTrailerVideoId] = useState<string | null>(null)
 
@@ -72,21 +67,11 @@ const ItemDetailsPage: React.FC = () => {
   // Refresh mutation - queries indexers to refresh/add torrents
   const refreshMutation = useMutation({
     mutationFn: async (item: {type: string, imdb_id: string, title: string}) => {
-      // Extract year from imdbData if available
-      let year: number | undefined
-      if (imdbData?.Year) {
-        // Parse year - could be "2025" or "2019-2023" for series
-        const yearMatch = imdbData.Year.match(/\d{4}/)
-        if (yearMatch) {
-          year = parseInt(yearMatch[0], 10)
-        }
-      }
       
       const response = await api.post('/api/cache/refresh', {
         imdb_id: item.imdb_id,
         title: item.title,
-        content_type: item.type === 'series' ? 'series' : 'movie',
-        year: year  // Include year from IMDB data
+        content_type: item.type === 'series' ? 'series' : 'movie'
       })
       return response.data
     },
@@ -106,8 +91,6 @@ const ItemDetailsPage: React.FC = () => {
         const imdbId = searchParams.get('imdbId')
         const type = searchParams.get('type') as 'movie' | 'series'
         const tmdbId = searchParams.get('tmdbId')
-        const mode = searchParams.get('mode') || 'search'
-        const cacheKey = searchParams.get('cacheKey')
 
         if (!title || !imdbId || !type) {
           setError('Missing required parameters')
@@ -122,11 +105,6 @@ const ItemDetailsPage: React.FC = () => {
           poster: searchParams.get('poster') || undefined
         })
 
-        setReturnMode(mode)
-
-        // Set IMDB ID for React Query (will load automatically)
-        setImdbIdForQuery(imdbId)
-
       } catch (err) {
         console.error('Failed to load item details:', err)
         setError('Failed to load item details')
@@ -138,64 +116,36 @@ const ItemDetailsPage: React.FC = () => {
     loadItemDetails()
   }, [searchParams])
 
-  // Use React Query for IMDB data with caching
-  const imdbQuery = useQuery({
-    queryKey: ['imdb-data', imdbIdForQuery],
-    queryFn: async () => {
-      if (!imdbIdForQuery) {
+  // Use React Query for TMDB data with caching
+  const tmdbQuery = useQuery<TMDBDetails | null>({
+    queryKey: ['tmdb-details', itemDetails?.tmdbId, itemDetails?.type],
+    queryFn: async (): Promise<TMDBDetails | null> => {
+      if (!itemDetails?.tmdbId || !itemDetails?.type) {
         return null
       }
       try {
-        const controller = new AbortController()
-        const timeoutId = setTimeout(() => {
-          controller.abort()
-        }, 15000) // 15 second timeout
-        
-        try {
-          const response = await fetch(`https://www.omdbapi.com/?i=${imdbIdForQuery}&apikey=trilogy`, {
-            signal: controller.signal
-          })
-          clearTimeout(timeoutId)
-          
-          if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`)
-          }
-          
-          const data = await response.json()
-          
-          if (data.Response === 'False') {
-            console.error('IMDB query: API returned error', data.Error)
-            throw new Error(data.Error || 'Failed to fetch IMDB data')
-          }
-          
-          return data.Response === 'True' ? data : null
-        } catch (fetchError: any) {
-          clearTimeout(timeoutId)
-          if (fetchError.name === 'AbortError' || controller.signal.aborted) {
-            throw new Error('Request timeout - IMDB API took too long to respond')
-          }
-          throw fetchError
-        }
+        const tmdbType = itemDetails.type === 'series' ? 'tv' : 'movie'
+        const response = await api.get(`/api/tmdb/${tmdbType}/${itemDetails.tmdbId}`)
+        return response.data
       } catch (error: any) {
-        console.error('IMDB query: Fetch error', error)
-        throw error
+        console.error('TMDB query: Fetch error', error)
+        // Don't throw - just return null so we can show fallback UI
+        return null
       }
     },
-    enabled: !!imdbIdForQuery,
-    staleTime: 24 * 60 * 60 * 1000, // Cache IMDB data for 24 hours (rarely changes)
+    enabled: !!itemDetails?.tmdbId && !!itemDetails?.type,
+    staleTime: 24 * 60 * 60 * 1000, // Cache TMDB data for 24 hours
     gcTime: 7 * 24 * 60 * 60 * 1000, // Keep in cache for 7 days
     retry: 1, // Retry only once
     retryDelay: 2000, // Wait 2 seconds between retries
   })
 
-  // Update IMDB data state when query completes
+  // Update TMDB data state when query completes
   useEffect(() => {
-    if (imdbQuery.data) {
-      setImdbData(imdbQuery.data)
-    } else if (imdbQuery.isError) {
-      console.error('IMDB query error:', imdbQuery.error)
+    if (tmdbQuery.data) {
+      setTmdbData(tmdbQuery.data)
     }
-  }, [imdbQuery.data, imdbQuery.isError, imdbQuery.error])
+  }, [tmdbQuery.data])
 
   const handleRefresh = () => {
     if (!itemDetails) return
@@ -245,9 +195,7 @@ const ItemDetailsPage: React.FC = () => {
       }
       
       // Fallback: Use YouTube search if TMDB doesn't have trailer
-      const searchQuery = imdbData?.Year 
-        ? `${itemDetails.title} ${imdbData.Year.split('-')[0]} trailer`
-        : `${itemDetails.title} trailer`
+      const searchQuery = `${itemDetails.title} trailer`
       
       // Use backend endpoint to avoid CORS issues
       const response = await api.get('/api/youtube/trailer', { q: searchQuery })
@@ -275,7 +223,22 @@ const ItemDetailsPage: React.FC = () => {
       <div className="details-page error">
         <h2>Error</h2>
         <p>{error || 'Item not found'}</p>
-        <button onClick={() => navigate(getReturnUrl())} className="btn btn-primary">
+        <button 
+          onClick={() => {
+            const newParams = new URLSearchParams(searchParams)
+            newParams.delete('title')
+            newParams.delete('imdbId')
+            newParams.delete('type')
+            newParams.delete('tmdbId')
+            newParams.delete('poster')
+            newParams.delete('mode')
+            newParams.delete('cacheKey')
+            
+            const newSearch = newParams.toString()
+            navigate(`${window.location.pathname}${newSearch ? `?${newSearch}` : ''}`, { replace: true })
+          }} 
+          className="btn btn-primary"
+        >
           Close
         </button>
       </div>
@@ -325,8 +288,8 @@ const ItemDetailsPage: React.FC = () => {
       </div>
 
       <div className="details-content">
-        {/* IMDB Information Section */}
-        {imdbQuery.isLoading && (
+        {/* TMDB Information Section */}
+        {tmdbQuery.isLoading && (
           <div className="imdb-section">
             <div className="imdb-content">
               <div className="imdb-header">
@@ -403,15 +366,10 @@ const ItemDetailsPage: React.FC = () => {
                 </div>
                 <div className="imdb-info">
                   <div style={{ padding: '20px', textAlign: 'center', color: '#9ca3af' }}>
-                    <div>Loading IMDB information...</div>
-                    {imdbIdForQuery && (
+                    <div>Loading information...</div>
+                    {itemDetails.tmdbId && (
                       <div style={{ marginTop: '10px', fontSize: '12px', opacity: 0.7 }}>
-                        Fetching data for: {imdbIdForQuery}
-                      </div>
-                    )}
-                    {!imdbIdForQuery && (
-                      <div style={{ marginTop: '10px', fontSize: '12px', color: '#ef4444' }}>
-                        No IMDB ID available
+                        Fetching TMDB data for: {itemDetails.tmdbId}
                       </div>
                     )}
                   </div>
@@ -420,23 +378,23 @@ const ItemDetailsPage: React.FC = () => {
             </div>
           </div>
         )}
-        {imdbQuery.isError && (
+        {tmdbQuery.isError && (
           <div className="imdb-section">
             <div style={{ padding: '20px', textAlign: 'center', color: '#ef4444' }}>
-              Failed to load IMDB information. {imdbQuery.error instanceof Error ? imdbQuery.error.message : 'Unknown error'}
+              Failed to load information. {tmdbQuery.error instanceof Error ? tmdbQuery.error.message : 'Unknown error'}
             </div>
           </div>
         )}
-        {imdbData && (
+        {!tmdbQuery.isLoading && !tmdbQuery.isError && !tmdbData && (
           <div className="imdb-section">
             <div className="imdb-content">
               <div className="imdb-header">
                 <div className="imdb-poster">
-                  {imdbData.Poster && imdbData.Poster !== 'N/A' ? (
-                    <img src={imdbData.Poster} alt={imdbData.Title} />
+                  {itemDetails.poster ? (
+                    <img src={itemDetails.poster} alt={itemDetails.title} />
                   ) : (
-                    <div className="no-poster">
-                      <span>{imdbData.Type === 'series' ? '📺' : '🎬'}</span>
+                    <div className="no-poster" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '300px' }}>
+                      <span style={{ fontSize: '48px' }}>{itemDetails.type === 'series' ? '📺' : '🎬'}</span>
                     </div>
                   )}
                   {/* Buttons under image - vertical stack */}
@@ -507,58 +465,149 @@ const ItemDetailsPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="imdb-info">
-                  <h3>{imdbData.Title}</h3>
+                  <h3>{itemDetails.title}</h3>
                   <div className="imdb-meta">
-                    <span className="imdb-year">{imdbData.Year}</span>
-                    <span className="imdb-runtime">{imdbData.Runtime}</span>
-                    <span className="imdb-rating">⭐ {imdbData.imdbRating}/10</span>
-                    <span className="imdb-votes">({imdbData.imdbVotes} votes)</span>
+                    <span className="imdb-type">{itemDetails.type === 'series' ? 'TV Series' : 'Movie'}</span>
                   </div>
-                  <div className="imdb-genres">{imdbData.Genre}</div>
-                  <div className="imdb-director">
-                    <strong>Director:</strong> {imdbData.Director}
-                  </div>
-                  <div className="imdb-actors">
-                    <strong>Actors:</strong> {imdbData.Actors}
-                  </div>
-                  <div className="imdb-plot">
-                    <strong>Plot:</strong> {imdbData.Plot}
-                  </div>
-                  {imdbData.Writer && imdbData.Writer !== 'N/A' && (
-                    <div className="imdb-writer">
-                      <strong>Writer:</strong> {imdbData.Writer}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {tmdbData && (
+          <div className="imdb-section">
+            <div className="imdb-content">
+              <div className="imdb-header">
+                <div className="imdb-poster">
+                  {tmdbData.poster_path ? (
+                    <img src={`https://image.tmdb.org/t/p/w500${tmdbData.poster_path}`} alt={tmdbData.title || tmdbData.name} />
+                  ) : itemDetails.poster ? (
+                    <img src={itemDetails.poster} alt={itemDetails.title} />
+                  ) : (
+                    <div className="no-poster">
+                      <span>{itemDetails.type === 'series' ? '📺' : '🎬'}</span>
                     </div>
                   )}
-                  {imdbData.Language && imdbData.Language !== 'N/A' && (
+                  {/* Buttons under image - vertical stack */}
+                  <div style={{ 
+                    display: 'flex', 
+                    flexDirection: 'column', 
+                    gap: '0.4rem', 
+                    marginTop: '0.75rem',
+                    width: '100%'
+                  }}>
+                    {itemDetails.imdbId && (
+                      <a 
+                        href={`https://www.imdb.com/title/${itemDetails.imdbId}`} 
+                        target="_blank" 
+                        rel="noreferrer"
+                        className="btn btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                      >
+                        <i className="fab fa-imdb" style={{ marginRight: '4px' }}></i>
+                        View on IMDB
+                      </a>
+                    )}
+                    {itemDetails.tmdbId && (
+                      <a 
+                        href={`https://www.themoviedb.org/${itemDetails.type}/${itemDetails.tmdbId}`} 
+                        target="_blank" 
+                        rel="noreferrer"
+                        className="btn btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                      >
+                        <i className="fas fa-film" style={{ marginRight: '4px' }}></i>
+                        View on TMDB
+                      </a>
+                    )}
+                    <button
+                      onClick={() => {
+                        const searchQuery = itemDetails.imdbId.replace(/:/g, '_')
+                        navigate('/database', { 
+                          state: { 
+                            prefillSearch: searchQuery,
+                            prefillType: itemDetails.type
+                          } 
+                        })
+                      }}
+                      className="btn btn-primary"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                    >
+                      <i className="fas fa-database" style={{ marginRight: '4px' }}></i>
+                      View in DB
+                    </button>
+                    <button
+                      onClick={handleRefresh}
+                      disabled={refreshMutation.isPending}
+                      className="btn btn-primary"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center' }}
+                    >
+                      <i className={`fas ${refreshMutation.isPending ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`} style={{ marginRight: '4px' }}></i>
+                      {refreshMutation.isPending ? 'Refreshing...' : 'Add/Refresh'}
+                    </button>
+                    <button
+                      onClick={handleTrailerClick}
+                      className="btn btn-success"
+                      style={{ fontSize: '11px', padding: '5px 10px', width: '100%', textAlign: 'center', backgroundColor: '#10b981', borderColor: '#10b981' }}
+                    >
+                      <i className="fab fa-youtube" style={{ marginRight: '4px' }}></i>
+                      Trailer
+                    </button>
+                  </div>
+                </div>
+                <div className="imdb-info">
+                  <h3>{tmdbData.title || tmdbData.name}</h3>
+                  <div className="imdb-meta">
+                    {(tmdbData.release_date || tmdbData.first_air_date) && (
+                      <span className="imdb-year">
+                        {new Date(tmdbData.release_date || tmdbData.first_air_date || '').getFullYear()}
+                      </span>
+                    )}
+                    {(tmdbData.runtime || (tmdbData.episode_run_time && tmdbData.episode_run_time.length > 0)) && (
+                      <span className="imdb-runtime">
+                        {tmdbData.runtime || tmdbData.episode_run_time?.[0]} min
+                      </span>
+                    )}
+                    <span className="imdb-rating">⭐ {tmdbData.vote_average?.toFixed(1)}/10</span>
+                    <span className="imdb-votes">({tmdbData.vote_count} votes)</span>
+                  </div>
+                  {tmdbData.genres && tmdbData.genres.length > 0 && (
+                    <div className="imdb-genres">
+                      {tmdbData.genres.map(g => g.name).join(', ')}
+                    </div>
+                  )}
+                  {tmdbData.credits?.crew && (
+                    <>
+                      {tmdbData.credits.crew.filter((c: any) => c.job === 'Director').length > 0 && (
+                        <div className="imdb-director">
+                          <strong>Director:</strong> {tmdbData.credits.crew.filter((c: any) => c.job === 'Director').map((c: any) => c.name).join(', ')}
+                        </div>
+                      )}
+                      {tmdbData.credits.crew.filter((c: any) => c.job === 'Writer' || c.job === 'Screenplay').length > 0 && (
+                        <div className="imdb-writer">
+                          <strong>Writer:</strong> {tmdbData.credits.crew.filter((c: any) => c.job === 'Writer' || c.job === 'Screenplay').slice(0, 3).map((c: any) => c.name).join(', ')}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {tmdbData.credits?.cast && tmdbData.credits.cast.length > 0 && (
+                    <div className="imdb-actors">
+                      <strong>Cast:</strong> {tmdbData.credits.cast.slice(0, 5).map((c: any) => c.name).join(', ')}
+                    </div>
+                  )}
+                  {tmdbData.overview && (
+                    <div className="imdb-plot">
+                      <strong>Overview:</strong> {tmdbData.overview}
+                    </div>
+                  )}
+                  {tmdbData.spoken_languages && tmdbData.spoken_languages.length > 0 && (
                     <div className="imdb-language">
-                      <strong>Language:</strong> {imdbData.Language}
+                      <strong>Language:</strong> {tmdbData.spoken_languages.map((l: any) => l.name).join(', ')}
                     </div>
                   )}
-                  {imdbData.Country && imdbData.Country !== 'N/A' && (
+                  {tmdbData.production_countries && tmdbData.production_countries.length > 0 && (
                     <div className="imdb-country">
-                      <strong>Country:</strong> {imdbData.Country}
-                    </div>
-                  )}
-                  {imdbData.Awards && imdbData.Awards !== 'N/A' && (
-                    <div className="imdb-awards">
-                      <strong>Awards:</strong> {imdbData.Awards}
-                    </div>
-                  )}
-                  {imdbData.Metascore && imdbData.Metascore !== 'N/A' && (
-                    <div className="imdb-metascore">
-                      <strong>Metascore:</strong> {imdbData.Metascore}
-                    </div>
-                  )}
-                  {imdbData.Ratings && imdbData.Ratings.length > 0 && (
-                    <div className="imdb-ratings">
-                      <strong>Ratings:</strong>
-                      <div style={{ marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                        {imdbData.Ratings.map((rating, idx) => (
-                          <span key={idx} style={{ fontSize: '0.9rem' }}>
-                            {rating.Source}: {rating.Value}
-                          </span>
-                        ))}
-                      </div>
+                      <strong>Country:</strong> {tmdbData.production_countries.map((c: any) => c.name).join(', ')}
                     </div>
                   )}
                 </div>
@@ -618,7 +667,7 @@ const ItemDetailsPage: React.FC = () => {
               }}>
                 <p style={{ color: '#94a3b8', marginBottom: '16px' }}>Searching for trailer...</p>
                 <a
-                  href={`https://www.youtube.com/results?search_query=${encodeURIComponent(imdbData?.Year ? `${itemDetails?.title} ${imdbData.Year.split('-')[0]} trailer` : `${itemDetails?.title} trailer`)}`}
+                  href={`https://www.youtube.com/results?search_query=${encodeURIComponent(tmdbData?.release_date || tmdbData?.first_air_date ? `${itemDetails?.title} ${new Date(tmdbData.release_date || tmdbData.first_air_date || '').getFullYear()} trailer` : `${itemDetails?.title} trailer`)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-success"

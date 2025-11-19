@@ -199,6 +199,9 @@ func main() {
 	// Apply YAML configuration to addon
 	applyYAMLConfiguration(yamlCfg, add, "startup")
 
+	// Check if precache data exists and populate if missing (after discovery sources are registered)
+	add.EnsurePrecacheData()
+
 	// Initialize cache UI handler after configuration is applied
 	// Ensure database is available before creating handler
 	db := add.GetDatabase()
@@ -877,8 +880,14 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 		cacheUIHandler.SetProwlarrClient(p)
 	})
 
+	// Initialize OMDB handler
+	omdbHandler := handlers.NewOMDBHandler(add)
+
+	// Initialize precache handler
+	precacheHandler := handlers.NewPrecacheHandler(add)
+
 	// Register all routes
-	setupRoutes(app, add, cacheUIHandler)
+	setupRoutes(app, add, cacheUIHandler, omdbHandler, precacheHandler)
 
 	return app
 }
@@ -950,8 +959,14 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 		}))
 	}
 
+	// Initialize OMDB handler
+	omdbHandler := handlers.NewOMDBHandler(add)
+
+	// Initialize precache handler
+	precacheHandler := handlers.NewPrecacheHandler(add)
+
 	// Register all routes
-	setupRoutes(httpsApp, add, cacheUIHandler)
+	setupRoutes(httpsApp, add, cacheUIHandler, omdbHandler, precacheHandler)
 
 	return httpsApp
 }
@@ -1145,7 +1160,7 @@ func httpGet(url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) {
+func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler, omdbHandler *handlers.OMDBHandler, precacheHandler *handlers.PrecacheHandler) {
 	log.Info("setupRoutes called")
 	// Basic routes
 	app.Get("/manifest.json", add.HandleGetManifest)
@@ -1600,6 +1615,21 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/v1/system/health", add.HandleGetHealth)
 	app.Get("/api/v1/system/info", add.HandleGetSystemInfo)
 
+	// API Routes - External APIs
+	app.Get("/api/omdb", omdbHandler.HandleGetIMDBData)
+
+	// API Routes - Precache Management
+	app.Post("/api/precache/all", precacheHandler.HandlePrecacheAll)
+	app.Post("/api/precache/category", precacheHandler.HandlePrecacheCategory)
+	app.Get("/api/precache/query", precacheHandler.HandleQueryPrecached)
+	app.Get("/api/precache/stats", precacheHandler.HandlePrecacheStats)
+	app.Post("/api/precache/refresh-cache-status", precacheHandler.HandleRefreshCacheStatus)
+	app.Post("/api/precache/cleanup", precacheHandler.HandleCleanupOldContent)
+
+	// API Routes - OMDB Status Management
+	app.Get("/api/omdb/status", precacheHandler.HandleGetOMDBStatus)
+	app.Post("/api/omdb/reset-rate-limit", precacheHandler.HandleResetOMDBRateLimit)
+
 	// API Routes - Configuration (legacy endpoints removed - using YAML endpoints instead)
 	// app.Get("/api/v1/config", add.HandleGetConfig) - REMOVED: use /api/v1/config/yaml
 	// app.Post("/api/v1/config", add.HandleUpdateConfig) - REMOVED: use /api/v1/config/yaml
@@ -1615,6 +1645,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// TMDB API endpoints
 	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
 	app.Get("/api/tmdb/videos/:tmdbId", add.HandleGetTmdbVideos)
+	app.Get("/api/tmdb/:type/:tmdbId", add.HandleGetTmdbDetails)
 	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
 	
 	// YouTube trailer search endpoint

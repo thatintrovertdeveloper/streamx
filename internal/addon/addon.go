@@ -1,6 +1,7 @@
 package addon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +70,7 @@ type Addon struct {
 	torrentService           *services.TorrentService           // Torrent search and processing service
 	cacheOptimizationService *services.CacheOptimizationService // Cache optimization service
 	unifiedDiscoveryService  *services.UnifiedDiscoveryService  // Unified multi-source discovery service
+	precacheService          *services.PrecacheService          // Precache service for discovery content
 
 	// Cache request service for full pipeline caching (parse->filter->persist)
 	cacheRequestService *services.CacheRequestService
@@ -141,6 +143,14 @@ func (add *Addon) GetTraktService() *services.TraktService {
 // immediate precache or maintenance tasks.
 func (add *Addon) GetTMDBService() *services.TMDBService {
 	return add.tmdbService
+}
+
+func (add *Addon) GetUnifiedDiscoveryService() *services.UnifiedDiscoveryService {
+	return add.unifiedDiscoveryService
+}
+
+func (add *Addon) GetPrecacheService() *services.PrecacheService {
+	return add.precacheService
 }
 
 // GetCinemetaClient exposes the CineMeta client for fetching metadata
@@ -290,7 +300,7 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		// Note: This requires a SetTraktService method on CinemetaService if needed
 		log.Debugf("Addon: TraktService is now available for CinemetaService")
 	}
-	
+
 	// Lazy initialize CinemetaService if it wasn't initialized before (prowlarrClient is optional for collection)
 	if add.cinemetaService == nil && add.cinemetaClient != nil && add.database != nil {
 		add.cinemetaService = services.NewCinemetaService(add.cinemetaClient, add.database, add.prowlarrClient, add.traktService)
@@ -510,6 +520,61 @@ func (add *Addon) HandleGetTmdbVideos(c *fiber.Ctx) error {
 	return c.JSON(tmdbResponse)
 }
 
+// HandleGetTmdbDetails handles requests for TMDB movie/TV details
+func (add *Addon) HandleGetTmdbDetails(c *fiber.Ctx) error {
+	tmdbType := c.Params("type") // "movie" or "tv"
+	tmdbId := c.Params("tmdbId")
+
+	if tmdbId == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "TMDB ID is required",
+		})
+	}
+
+	if tmdbType != "movie" && tmdbType != "tv" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "Type must be 'movie' or 'tv'",
+		})
+	}
+
+	if add.tmdbAPIKey == "" {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "TMDB API key not configured",
+		})
+	}
+
+	// Fetch from TMDB API with credits for cast/crew
+	log.Debugf("TMDB: Fetching details from API for %s/%s", tmdbType, tmdbId)
+	url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%s?api_key=%s&append_to_response=credits", tmdbType, tmdbId, add.tmdbAPIKey)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		log.Errorf("Failed to fetch TMDB details: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to fetch TMDB details",
+		})
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		log.Warnf("TMDB API returned status %d for details", resp.StatusCode)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "TMDB API request failed",
+		})
+	}
+
+	var tmdbResponse map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&tmdbResponse); err != nil {
+		log.Warnf("Failed to decode TMDB details response: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to parse TMDB response",
+		})
+	}
+
+	return c.JSON(tmdbResponse)
+}
+
 // HandleSearchYouTubeTrailer handles requests for YouTube trailer search
 func (add *Addon) HandleSearchYouTubeTrailer(c *fiber.Ctx) error {
 	query := c.Query("q")
@@ -645,12 +710,34 @@ func (add *Addon) StartBackgroundServices() {
 	// Note: CinemetaService and TMDBService StartNightlyPreCaching are deprecated
 	// They are now handled by TraktService.RunNightlyPreCaching via the collection pattern
 	go add.cacheService.StartCacheCleanup()
+
+	// Start precache scheduler if available
+	if add.precacheService != nil {
+		ctx := context.Background() // TODO: Use proper context from caller
+		add.precacheService.StartScheduler(ctx)
+		log.Infof("Addon: Precache scheduler started")
+	}
+
 	// Start conversion worker if available
 	if add.episodeDiscoveryService != nil && add.database != nil {
 		// Create conversion worker with modest concurrency
 		add.conversionWorker = services.NewConversionWorker(add.database, add.episodeDiscoveryService, 2, 5*time.Second)
 		add.conversionWorker.Start()
 		log.Infof("Addon: Conversion worker started")
+	}
+}
+
+// EnsurePrecacheData checks if precache data exists and populates it if missing
+// This should be called after YAML configuration and discovery sources are set up
+func (add *Addon) EnsurePrecacheData() {
+	if add.precacheService == nil {
+		log.Warn("Addon: Precache service not available for data check")
+		return
+	}
+
+	ctx := context.Background()
+	if err := add.precacheService.EnsurePrecacheData(ctx); err != nil {
+		log.Warnf("Addon: Failed to check/ensure precache data: %v", err)
 	}
 }
 
@@ -1583,7 +1670,22 @@ func New(opts ...Option) *Addon {
 			log.Infof("Addon: OMDB API key configured from environment variable for IMDB rating fetching")
 		}
 	}
-	
+
+	// Initialize precache service
+	if addon.database != nil {
+		precachedManager := database.NewPrecachedContentManager(addon.database)
+		addon.precacheService = services.NewPrecacheService(
+			addon.unifiedDiscoveryService,
+			addon.cacheService,
+			precachedManager,
+		)
+
+		// Configure scheduling (24 hours by default, can be made configurable)
+		addon.precacheService.ConfigureScheduling(true, 24*time.Hour)
+
+		log.Info("Addon: Initialized precache service with 24-hour scheduling")
+	}
+
 	// Register Trakt discovery source (only if client is configured with API key)
 	if addon.traktClient != nil && addon.traktClient.IsConfigured() && addon.traktCache != nil {
 		traktSource := services.NewTraktDiscoverySource(addon.traktClient, addon.traktCache, addon.database)
@@ -1592,7 +1694,7 @@ func New(opts ...Option) *Addon {
 	} else if addon.traktClient != nil || addon.traktCache != nil {
 		log.Debugf("Addon: Trakt client exists but not configured with API key, skipping discovery source registration")
 	}
-	
+
 	// Register TMDB discovery source (only if service is configured with API key)
 	if addon.tmdbService != nil {
 		tmdbClient := addon.tmdbService.GetTMDBClient()
