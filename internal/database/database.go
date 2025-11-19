@@ -190,8 +190,26 @@ func (d *Database) initialize() error {
 
 // migrate runs database migrations for existing tables
 func (d *Database) migrate() error {
+	// Add tmdb_details column to precached_content if it doesn't exist
+	_, err := d.db.Exec(`
+		DO $$ 
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns 
+				WHERE table_name = 'precached_content' AND column_name = 'tmdb_details'
+			) THEN
+				ALTER TABLE precached_content ADD COLUMN tmdb_details JSONB;
+				ALTER TABLE precached_content ADD COLUMN tmdb_details_updated_at TIMESTAMP;
+			END IF;
+		END $$;
+	`)
+	if err != nil {
+		log.Warnf("Database: Failed to add tmdb_details columns to precached_content: %v", err)
+	} else {
+		log.Debugf("Database: Migration completed - tmdb_details columns added to precached_content")
+	}
 	// Add year column to torrent_cache if it doesn't exist
-	_, err := d.db.Exec(`ALTER TABLE torrent_cache ADD COLUMN IF NOT EXISTS year INTEGER DEFAULT 0`)
+	_, err = d.db.Exec(`ALTER TABLE torrent_cache ADD COLUMN IF NOT EXISTS year INTEGER DEFAULT 0`)
 	if err != nil {
 		return fmt.Errorf("failed to add year column to torrent_cache: %v", err)
 	}

@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ type PrecacheService struct {
 	cacheService           *CacheService
 	precachedManager       *database.PrecachedContentManager
 	maxItemsPerCategory    int // Maximum items to fetch per category
+	tmdbAPIKey             string // TMDB API key for fetching details
 
 	// Scheduling configuration
 	enableScheduling       bool
@@ -35,6 +38,16 @@ func NewPrecacheService(
 		precachedManager:       precachedManager,
 		maxItemsPerCategory:    1000, // Fetch up to 1000 items per category
 	}
+}
+
+// SetTMDBAPIKey sets the TMDB API key for fetching details
+func (ps *PrecacheService) SetTMDBAPIKey(apiKey string) {
+	ps.tmdbAPIKey = apiKey
+}
+
+// GetPrecachedManager returns the precached content manager
+func (ps *PrecacheService) GetPrecachedManager() *database.PrecachedContentManager {
+	return ps.precachedManager
 }
 
 // ConfigureScheduling sets up the scheduling configuration
@@ -183,6 +196,12 @@ func (ps *PrecacheService) precacheCategory(ctx context.Context, contentType, ca
 	}
 
 	log.Infof("Successfully precached %d items for %s %s", len(precachedItems), contentType, category)
+
+	// Fetch and cache TMDB details for items with TMDB IDs (in background to not block)
+	if ps.tmdbAPIKey != "" {
+		go ps.fetchAndCacheTMDBDetails(precachedItems, contentType)
+	}
+
 	return nil
 }
 
@@ -380,4 +399,95 @@ func float64Ptr(f float64) *float64 {
 		return nil
 	}
 	return &f
+}
+
+// fetchAndCacheTMDBDetails fetches TMDB details for items with TMDB IDs and caches them
+func (ps *PrecacheService) fetchAndCacheTMDBDetails(items []database.PrecachedContentItem, contentType string) {
+	if ps.tmdbAPIKey == "" {
+		return
+	}
+
+	tmdbType := "movie"
+	if contentType == "series" {
+		tmdbType = "tv"
+	}
+
+	fetched := 0
+	skipped := 0
+	errors := 0
+
+	// Process items in batches to avoid rate limiting
+	batchSize := 10
+	for i := 0; i < len(items); i += batchSize {
+		end := i + batchSize
+		if end > len(items) {
+			end = len(items)
+		}
+
+		batch := items[i:end]
+		for _, item := range batch {
+			if item.TMDBID == nil || *item.TMDBID == 0 {
+				skipped++
+				continue
+			}
+
+			// Check if already cached and fresh
+			cachedDetails, updatedAt, err := ps.precachedManager.GetTMDBDetails(*item.TMDBID, contentType)
+			if err == nil && cachedDetails != nil && len(cachedDetails) > 0 {
+				if updatedAt != nil && time.Since(*updatedAt) < 7*24*time.Hour {
+					skipped++
+					continue
+				}
+			}
+
+			// Fetch from TMDB API
+			url := fmt.Sprintf("https://api.themoviedb.org/3/%s/%d?api_key=%s&append_to_response=credits", tmdbType, *item.TMDBID, ps.tmdbAPIKey)
+			client := &http.Client{Timeout: 10 * time.Second}
+			resp, err := client.Get(url)
+			if err != nil {
+				log.Debugf("Precache: Failed to fetch TMDB details for %s %d: %v", contentType, *item.TMDBID, err)
+				errors++
+				continue
+			}
+
+			if resp.StatusCode != 200 {
+				resp.Body.Close()
+				log.Debugf("Precache: TMDB API returned status %d for %s %d", resp.StatusCode, contentType, *item.TMDBID)
+				errors++
+				continue
+			}
+
+			var tmdbResponse map[string]interface{}
+			if err := json.NewDecoder(resp.Body).Decode(&tmdbResponse); err != nil {
+				resp.Body.Close()
+				log.Debugf("Precache: Failed to decode TMDB response for %s %d: %v", contentType, *item.TMDBID, err)
+				errors++
+				continue
+			}
+			resp.Body.Close()
+
+			// Cache the response
+			detailsJSON, err := json.Marshal(tmdbResponse)
+			if err != nil {
+				log.Debugf("Precache: Failed to marshal TMDB details for %s %d: %v", contentType, *item.TMDBID, err)
+				errors++
+				continue
+			}
+
+			if err := ps.precachedManager.SetTMDBDetails(*item.TMDBID, contentType, detailsJSON); err != nil {
+				log.Debugf("Precache: Failed to cache TMDB details for %s %d: %v", contentType, *item.TMDBID, err)
+				errors++
+				continue
+			}
+
+			fetched++
+		}
+
+		// Rate limiting: wait between batches
+		if i+batchSize < len(items) {
+			time.Sleep(1 * time.Second)
+		}
+	}
+
+	log.Infof("Precache: TMDB details - fetched: %d, skipped (cached): %d, errors: %d", fetched, skipped, errors)
 }

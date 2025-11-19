@@ -34,6 +34,7 @@ type UnifiedDiscoveryService struct {
 	omdbLastRateLimit time.Time // When rate limiting was last detected
 	omdbRateLimitType string // "daily" or "hourly" to track backoff duration
 	cache   *freecache.Cache // Cache for popular/trending/anticipated results
+	precacheService *PrecacheService // Optional precache service for caching search results
 }
 
 // NewUnifiedDiscoveryService creates a new unified discovery service
@@ -49,6 +50,13 @@ func (uds *UnifiedDiscoveryService) SetDatabase(db *database.Database) {
 	uds.mu.Lock()
 	defer uds.mu.Unlock()
 	uds.database = db
+}
+
+// SetPrecacheService sets the precache service for caching search results
+func (uds *UnifiedDiscoveryService) SetPrecacheService(ps *PrecacheService) {
+	uds.mu.Lock()
+	defer uds.mu.Unlock()
+	uds.precacheService = ps
 }
 
 // SetOMDBAPIKey sets the OMDB API key for fetching IMDB ratings
@@ -1274,6 +1282,36 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 		}
 	}
 
+	// Cache results in precached_content table (in background)
+	// Cache for: search (with query), popular, trending, and anticipated modes
+	// This ensures user-discovered content is stored in the database
+	shouldCache := false
+	cacheCategory := ""
+	
+	if responseMode == "search" && query != "" {
+		shouldCache = true
+		cacheCategory = "search"
+	} else if responseMode == "popular" {
+		shouldCache = true
+		cacheCategory = "popular"
+	} else if responseMode == "trending" {
+		shouldCache = true
+		cacheCategory = "trending"
+	} else if responseMode == "anticipated" {
+		shouldCache = true
+		cacheCategory = "anticipated"
+	}
+	
+	if shouldCache && len(items) > 0 {
+		uds.mu.RLock()
+		precacheService := uds.precacheService
+		uds.mu.RUnlock()
+		
+		if precacheService != nil {
+			go uds.cacheDiscoveryResults(items, contentType, cacheCategory)
+		}
+	}
+
 	return c.JSON(fiber.Map{
 		"query":      query,
 		"type":       contentType,
@@ -1320,6 +1358,99 @@ func (uds *UnifiedDiscoveryService) cacheItems(cacheKey string, items []Discover
 	
 	if err := uds.cache.Set([]byte(cacheKey), data, discoveryCacheExpiry); err != nil {
 		log.Debugf("UnifiedDiscovery: Failed to cache items: %v", err)
+	}
+}
+
+// cacheDiscoveryResults caches discovery results (search/trending/anticipated) in the precached_content table
+// This ensures items found during user discovery are stored in the database
+func (uds *UnifiedDiscoveryService) cacheDiscoveryResults(items []DiscoveryItem, contentType string, category string) {
+	uds.mu.RLock()
+	precacheService := uds.precacheService
+	uds.mu.RUnlock()
+	
+	if precacheService == nil {
+		return
+	}
+	
+	// Convert DiscoveryItems to PrecachedContentItems
+	// Use "search" as the category to distinguish from regular precached content
+	precachedItems := make([]database.PrecachedContentItem, 0, len(items))
+	
+	for _, item := range items {
+		// Skip items without IMDB ID (can't cache them properly)
+		if item.IMDBID == "" {
+			continue
+		}
+		
+		// Determine source
+		source := "trakt" // Default
+		if item.Source != "" {
+			source = item.Source
+		}
+		
+		precachedItem := database.PrecachedContentItem{
+			ContentType:   contentType,
+			Category:      category, // Mark with the discovery category (search/trending/anticipated)
+			IMDBID:        stringPtr(item.IMDBID),
+			TMDBID:        intPtr(item.TMDBID),
+			TraktID:       intPtr(item.TraktID),
+			TVDBID:        intPtr(item.TVDBID),
+			Title:         item.Title,
+			Year:          intPtr(item.Year),
+			Genres:        item.Genres,
+			Languages:     item.Languages,
+			Rating:        float64Ptr(item.Rating),
+			Runtime:       intPtr(item.Runtime),
+			Overview:      stringPtr(item.Overview),
+			PosterURL:     stringPtr(item.Poster),
+			FanartURL:     stringPtr(item.Fanart),
+			Certification: stringPtr(item.Certification),
+			Network:       stringPtr(item.Network),
+			Status:        stringPtr(item.Status),
+			Source:        source,
+			HasCache:      item.HasCache,
+			CacheStatus:   stringPtr(item.CacheStatus),
+		}
+		
+		// Handle date fields
+		if item.FirstAired != "" {
+			if t, err := time.Parse("2006-01-02", item.FirstAired); err == nil {
+				precachedItem.FirstAired = &t
+			}
+		}
+		if item.Released != "" {
+			if t, err := time.Parse("2006-01-02", item.Released); err == nil {
+				precachedItem.Released = &t
+			}
+		}
+		
+		precachedItems = append(precachedItems, precachedItem)
+	}
+	
+	if len(precachedItems) == 0 {
+		return
+	}
+	
+	// Store in database using upsert (will update if exists, insert if new)
+	precachedManager := precacheService.GetPrecachedManager()
+	if precachedManager != nil {
+		if err := precachedManager.UpsertSearchResults(precachedItems); err != nil {
+			log.Debugf("UnifiedDiscovery: Failed to cache %s results: %v", category, err)
+		} else {
+			log.Debugf("UnifiedDiscovery: Cached %d %s results in precached_content table (%s)", len(precachedItems), category, contentType)
+			
+			// Also fetch TMDB details for items with TMDB IDs (in background)
+			if precacheService.GetPrecachedManager() != nil {
+				// Check if TMDB API key is available
+				uds.mu.RLock()
+				hasTMDBKey := precacheService.tmdbAPIKey != ""
+				uds.mu.RUnlock()
+				
+				if hasTMDBKey {
+					go precacheService.fetchAndCacheTMDBDetails(precachedItems, contentType)
+				}
+			}
+		}
 	}
 }
 

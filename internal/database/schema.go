@@ -120,6 +120,8 @@ func getPostgreSQLSchemas() []string {
             source VARCHAR(50) NOT NULL, -- 'trakt', 'tmdb'
             has_cache BOOLEAN DEFAULT FALSE,
             cache_status VARCHAR(20),
+            tmdb_details JSONB, -- Full TMDB details with cast, crew, etc.
+            tmdb_details_updated_at TIMESTAMP, -- When TMDB details were last fetched
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )`,

@@ -354,6 +354,12 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 		}
 	}
 
+	// Set TMDB API key on precache service if it exists
+	if add.precacheService != nil {
+		add.precacheService.SetTMDBAPIKey(apiKey)
+		log.Debugf("Addon: Set TMDB API key on precache service")
+	}
+
 	// Update unified discovery service with TMDB source
 	if add.unifiedDiscoveryService != nil && add.tmdbService != nil {
 		tmdbClient := add.tmdbService.GetTMDBClient()
@@ -537,6 +543,41 @@ func (add *Addon) HandleGetTmdbDetails(c *fiber.Ctx) error {
 		})
 	}
 
+	// Convert tmdbId to int
+	tmdbIdInt, err := strconv.Atoi(tmdbId)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "Invalid TMDB ID",
+		})
+	}
+
+	// Map "tv" to "series" for content type
+	contentType := "movie"
+	if tmdbType == "tv" {
+		contentType = "series"
+	}
+
+	// Check cache first
+	if add.precacheService != nil {
+		precachedManager := add.precacheService.GetPrecachedManager()
+		if precachedManager != nil {
+			cachedDetails, updatedAt, err := precachedManager.GetTMDBDetails(tmdbIdInt, contentType)
+			if err == nil && cachedDetails != nil && len(cachedDetails) > 0 {
+				// Check if cache is fresh (less than 7 days old)
+				if updatedAt != nil && time.Since(*updatedAt) < 7*24*time.Hour {
+					log.Debugf("TMDB: Returning cached details for %s/%s (cached %v ago)", tmdbType, tmdbId, time.Since(*updatedAt))
+					var tmdbResponse map[string]interface{}
+					if err := json.Unmarshal(cachedDetails, &tmdbResponse); err == nil {
+						return c.JSON(tmdbResponse)
+					}
+					log.Warnf("TMDB: Failed to unmarshal cached details, falling back to API")
+				} else {
+					log.Debugf("TMDB: Cached details for %s/%s are stale (age: %v), fetching fresh", tmdbType, tmdbId, time.Since(*updatedAt))
+				}
+			}
+		}
+	}
+
 	if add.tmdbAPIKey == "" {
 		return c.Status(503).JSON(fiber.Map{
 			"error": "TMDB API key not configured",
@@ -570,6 +611,27 @@ func (add *Addon) HandleGetTmdbDetails(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{
 			"error": "Failed to parse TMDB response",
 		})
+	}
+
+	// Store the response in precached_content table for future use
+	if add.precacheService != nil {
+		precachedManager := add.precacheService.GetPrecachedManager()
+		if precachedManager != nil {
+			detailsJSON, err := json.Marshal(tmdbResponse)
+			if err == nil {
+				if err := precachedManager.SetTMDBDetails(tmdbIdInt, contentType, detailsJSON); err != nil {
+					log.Warnf("TMDB: Failed to store details in precached_content table: %v", err)
+				} else {
+					log.Infof("TMDB: Stored details in precached_content table for %s/%s (tmdb_id=%d)", tmdbType, tmdbId, tmdbIdInt)
+				}
+			} else {
+				log.Warnf("TMDB: Failed to marshal details for storage: %v", err)
+			}
+		} else {
+			log.Debugf("TMDB: PrecachedManager not available, details not stored in database")
+		}
+	} else {
+		log.Debugf("TMDB: PrecacheService not available, details not stored in database")
 	}
 
 	return c.JSON(tmdbResponse)
@@ -1680,8 +1742,19 @@ func New(opts ...Option) *Addon {
 			precachedManager,
 		)
 
+		// Set TMDB API key for fetching details during precaching
+		if addon.tmdbAPIKey != "" {
+			addon.precacheService.SetTMDBAPIKey(addon.tmdbAPIKey)
+		}
+
 		// Configure scheduling (24 hours by default, can be made configurable)
 		addon.precacheService.ConfigureScheduling(true, 24*time.Hour)
+
+		// Wire precache service to unified discovery service for caching search results
+		if addon.unifiedDiscoveryService != nil {
+			addon.unifiedDiscoveryService.SetPrecacheService(addon.precacheService)
+			log.Debug("Addon: Wired precache service to unified discovery service for search result caching")
+		}
 
 		log.Info("Addon: Initialized precache service with 24-hour scheduling")
 	}
@@ -1879,6 +1952,12 @@ func (add *Addon) HandleUnifiedSearch(c *fiber.Ctx) error {
 			"error": "Unified discovery service not available",
 		})
 	}
+
+	// Ensure unified discovery service has access to precache service for caching search results
+	if add.unifiedDiscoveryService != nil && add.precacheService != nil {
+		add.unifiedDiscoveryService.SetPrecacheService(add.precacheService)
+	}
+
 	return add.unifiedDiscoveryService.HandleUnifiedSearch(c)
 }
 
