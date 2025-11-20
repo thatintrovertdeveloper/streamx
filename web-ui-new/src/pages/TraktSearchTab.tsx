@@ -227,7 +227,6 @@ export default function TraktSearchTab() {
           return { items: [] }
         }
       } catch (error) {
-        console.error('Trakt search failed:', error)
         showNotification('error', 'Failed to search Trakt. Please try again.')
         return { items: [] }
       }
@@ -265,7 +264,7 @@ export default function TraktSearchTab() {
       }
       sessionStorage.setItem(indexKey, JSON.stringify(keys))
     } catch (err) {
-      console.error('Failed to persist Trakt search cache:', err)
+      // Failed to persist cache
     }
   }, [searchQuery.data, cacheStorageKey])
 

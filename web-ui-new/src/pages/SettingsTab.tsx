@@ -205,7 +205,7 @@ export default function SettingsTab() {
     let d = cfg.data
 
     if (typeof d === 'string') {
-      try { d = JSON.parse(d) } catch { console.error('Failed to parse config string from server'); return }
+      try { d = JSON.parse(d) } catch { return }
     }
     if (!d || typeof d !== 'object') return
     const flat = flattenConfig(d)
@@ -264,8 +264,7 @@ export default function SettingsTab() {
       }
     },
     onError: (error: any) => {
-      console.error('Configuration save failed:', error)
-      console.error('Error details:', error.response?.data || error.message)
+      // Configuration save failed
     },
   })
 

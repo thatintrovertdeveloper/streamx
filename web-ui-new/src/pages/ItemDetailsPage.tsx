@@ -78,8 +78,7 @@ const ItemDetailsPage: React.FC = () => {
     onSuccess: () => {
       setShowNotification({ type: 'success', message: 'Refreshing torrents from indexers...' })
     },
-    onError: (error: any) => {
-      console.error('Refresh failed:', error)
+    onError: () => {
       setShowNotification({ type: 'error', message: 'Failed to refresh torrents' })
     }
   })
@@ -128,7 +127,6 @@ const ItemDetailsPage: React.FC = () => {
             }
           } catch (searchErr) {
             // If lookup fails, that's okay - we'll try without additional metadata
-            console.debug('Could not find metadata via cache content:', searchErr)
           }
         }
 
@@ -142,7 +140,6 @@ const ItemDetailsPage: React.FC = () => {
         setError(null)
 
       } catch (err) {
-        console.error('Failed to load item details:', err)
         setError('Failed to load item details')
         setItemDetails(null)
       } finally {
@@ -164,7 +161,6 @@ const ItemDetailsPage: React.FC = () => {
           const response = await api.get(`/api/tmdb/${tmdbType}/${itemDetails.tmdbId}`)
           return response.data
         } catch (error: any) {
-          console.error('TMDB query by ID: Fetch error', error)
           // Fall through to IMDB ID lookup
         }
       }
@@ -172,11 +168,9 @@ const ItemDetailsPage: React.FC = () => {
       // Fallback: Try IMDB ID lookup
       if (itemDetails?.imdbId && itemDetails?.type) {
         try {
-          console.log('TMDB query: Falling back to IMDB ID lookup:', itemDetails.imdbId)
           const response = await api.get(`/api/tmdb/find?imdb_id=${itemDetails.imdbId}&type=${itemDetails.type}`)
           return response.data
         } catch (error: any) {
-          console.error('TMDB query by IMDB ID: Fetch error', error)
           return null
         }
       }
@@ -194,6 +188,19 @@ const ItemDetailsPage: React.FC = () => {
   useEffect(() => {
     if (tmdbQuery.data) {
       setTmdbData(tmdbQuery.data)
+      // Also update itemDetails.tmdbId if it wasn't set initially (e.g., from database page)
+      // This ensures the TMDB ID is available for trailer loading and other operations
+      if (tmdbQuery.data.id) {
+        setItemDetails(prev => {
+          if (prev && !prev.tmdbId) {
+            return {
+              ...prev,
+              tmdbId: tmdbQuery.data!.id
+            }
+          }
+          return prev
+        })
+      }
     }
   }, [tmdbQuery.data])
 
@@ -216,11 +223,26 @@ const ItemDetailsPage: React.FC = () => {
     setTrailerVideoId(null) // Reset video ID
     
     try {
+      // If we don't have tmdbId but tmdbQuery is loading, wait briefly for it
+      // This ensures we use the fast TMDB API path when possible (especially from database page)
+      if (!itemDetails.tmdbId && tmdbQuery.isLoading && !tmdbQuery.data) {
+        // Wait up to 1.5 seconds for the query to complete
+        let waited = 0
+        while (tmdbQuery.isLoading && !tmdbQuery.data && waited < 1500) {
+          await new Promise(resolve => setTimeout(resolve, 100))
+          waited += 100
+        }
+      }
+      
+      // Get TMDB ID from itemDetails or from tmdbQuery (which may have fetched it by IMDB ID)
+      // This is especially important when opening from database page where tmdbId might not be in URL
+      const tmdbId = itemDetails.tmdbId || tmdbQuery.data?.id
+      
       // First, try to get trailer from TMDB API (like IMDB and TMDB do)
-      if (itemDetails.tmdbId) {
+      if (tmdbId) {
         try {
           // Call backend endpoint to get TMDB videos
-          const response = await api.get(`/api/tmdb/videos/${itemDetails.tmdbId}`, { type: itemDetails.type })
+          const response = await api.get(`/api/tmdb/videos/${tmdbId}`, { type: itemDetails.type })
           
           if (response.data && response.data.results && Array.isArray(response.data.results)) {
             // Find trailer video (prefer official trailer, then any trailer)
@@ -255,7 +277,6 @@ const ItemDetailsPage: React.FC = () => {
         setTrailerVideoId(null)
       }
     } catch (error) {
-      console.error('Failed to fetch trailer:', error)
       setTrailerVideoId(null)
     }
   }

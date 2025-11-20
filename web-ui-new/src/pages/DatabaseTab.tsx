@@ -392,7 +392,6 @@ export default function DatabaseTab() {
             const response = await api.post(`/api/cache/refresh/${encodeURIComponent(item.cache_key)}`)
             if (response.data?.status === 'success') successCount++; else errorCount++
           } catch (itemError) {
-            console.error(`Failed to refresh ${item.title}:`, itemError)
             errorCount++
           }
           return
@@ -408,7 +407,6 @@ export default function DatabaseTab() {
             })
             if (response.data?.status === 'success') successCount++; else errorCount++
           } catch (itemError) {
-            console.error(`Failed to refresh ${item.title}:`, itemError)
             errorCount++
           }
         }

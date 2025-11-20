@@ -1905,19 +1905,16 @@
                 loadStats();
                 loadContent();
             } catch (error) {
-                console.error('Failed to initialize app:', error);
                 Utils.showNotification('Failed to initialize application', 'error');
             }
         });
 
         // Global error handler
         window.addEventListener('error', function(event) {
-            console.error('Global error:', event.error);
             Utils.showNotification('An unexpected error occurred', 'error');
         });
 
         window.addEventListener('unhandledrejection', function(event) {
-            console.error('Unhandled promise rejection:', event.reason);
             Utils.showNotification('An unexpected error occurred', 'error');
         });
 
@@ -2025,7 +2022,6 @@
                     Utils.showNotification('Failed to load statistics', 'error');
                 }
             } catch (error) {
-                console.error('Failed to load stats:', error);
                 Utils.showNotification('Failed to load statistics', 'error');
             }
         }
@@ -2067,7 +2063,6 @@
                     Utils.showNotification('Failed to load content: ' + (data.error || 'Unknown error'), 'error');
                 }
             } catch (error) {
-                console.error('Failed to load content:', error);
                 Utils.showNotification('Failed to load content: ' + error.message, 'error');
             } finally {
                 Utils.showLoading(false);
@@ -2077,7 +2072,6 @@
         function renderContentTable(content) {
             const tbody = document.getElementById('contentTableBody');
             if (!tbody) {
-                console.error('contentTableBody element not found');
                 return;
             }
             
@@ -2230,7 +2224,6 @@
         function updateFilterTags() {
             const filterTags = document.getElementById('filterTags');
             if (!filterTags) {
-                console.error('filterTags element not found');
                 return;
             }
             
@@ -2271,7 +2264,6 @@
         function renderPagination(pagination) {
             const paginationDiv = document.getElementById('pagination');
             if (!paginationDiv) {
-                console.error('pagination element not found');
                 return;
             }
             
@@ -2583,7 +2575,6 @@
                 
                 Utils.showNotification('Cache data exported successfully!', 'success');
             } catch (error) {
-                console.error('Export failed:', error);
                 Utils.showNotification('Failed to export data', 'error');
             }
         }
@@ -2613,7 +2604,6 @@
         function showSeriesDetailsModal(seriesData) {
             // Validate seriesData and provide fallbacks
             if (!seriesData) {
-                console.error('showSeriesDetailsModal: seriesData is null or undefined');
                 Utils.showNotification('Failed to load series details: Invalid data', 'error');
                 return;
             }
@@ -2797,7 +2787,6 @@
                 }, 2000);
                 
             } catch (error) {
-                console.error('Failed to request missing episodes:', error);
                 Utils.showNotification('Failed to request missing episodes: ' + error.message, 'error');
             }
         }
@@ -2820,7 +2809,6 @@
         function showEpisodeTorrentsModal(episodeData) {
             // Validate episodeData and provide fallbacks
             if (!episodeData) {
-                console.error('showEpisodeTorrentsModal: episodeData is null or undefined');
                 Utils.showNotification('Failed to load episode details: Invalid data', 'error');
                 return;
             }
@@ -2907,7 +2895,6 @@
             const content = document.getElementById('torrentDetailsContent');
             
             if (!modal || !title || !content) {
-                console.error('Torrent details modal elements not found');
                 return;
             }
 
@@ -2939,7 +2926,6 @@
                     throw new Error(data.error || 'Failed to load torrent details');
                 }
             } catch (error) {
-                console.error('Failed to load torrent details:', error);
                 title.textContent = 'Error Loading Torrent Details';
                 content.innerHTML = `
                     <div class="text-center" style="padding: 2rem;">
@@ -3059,7 +3045,6 @@
             navigator.clipboard.writeText(text).then(() => {
                 Utils.showNotification('Copied to clipboard!', 'success');
             }).catch(err => {
-                console.error('Failed to copy to clipboard:', err);
                 Utils.showNotification('Failed to copy to clipboard', 'error');
             });
         }
@@ -3130,7 +3115,6 @@
                 const searchResults = await searchContentAPI(query, contentType, year, quality);      
                 renderSearchResults(searchResults);
             } catch (error) {
-                console.error('Search failed:', error);
                 searchResults.innerHTML = `
                     <div class="text-center" style="padding: 2rem;">
                         <i class="fas fa-exclamation-triangle" style="font-size: 2rem; color: var(--danger-color); margin-bottom: 1rem;"></i>
@@ -3208,7 +3192,6 @@
                 return results;
                 
             } catch (error) {
-                console.error('Search API failed:', error);
                 throw new Error('Search service temporarily unavailable');
             }
         }
@@ -3330,7 +3313,6 @@
                     throw new Error(data.error || 'Failed to submit cache request');
                 }
             } catch (error) {
-                console.error('Cache request failed:', error);
                 Utils.showNotification('Failed to submit cache request: ' + error.message, 'error');
             }
         }

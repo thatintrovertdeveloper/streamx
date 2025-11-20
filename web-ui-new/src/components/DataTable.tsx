@@ -296,7 +296,6 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                         })
                         showNotification('success', `Download started: ${parsed.parsedTitle}`)
                       } catch (error: any) {
-                        console.error('Download failed:', error)
                         showNotification('error', `Failed to start download: ${error.response?.data?.error || error.message}`)
                       }
                     }
@@ -601,20 +600,20 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
             <button
               onClick={(e) => {
                 e.stopPropagation()
-                // Open details modal on current page (database tab)
-                const params = new URLSearchParams(window.location.search)
-                params.set('title', encodeURIComponent(row.title))
-                params.set('imdbId', row.imdb_id)
-                params.set('type', row.content_type)
-                // Use TMDB ID from row (from cache) or traktItem (from search)
-                if (row.tmdb_id) {
-                  params.set('tmdbId', row.tmdb_id.toString())
-                }
-                // Use poster from row (from cache) or traktItem (from search)
-                if (row.poster_url) {
-                  params.set('poster', row.poster_url)
-                }
-                navigate(`${window.location.pathname}?${params.toString()}`, { replace: false })
+                // Navigate to details page with item information (same pattern as search page)
+                const params = new URLSearchParams({
+                  title: encodeURIComponent(row.title),
+                  imdbId: row.imdb_id,
+                  type: row.content_type,
+                  ...(row.tmdb_id && { tmdbId: row.tmdb_id.toString() }),
+                  ...(row.poster_url && { poster: row.poster_url })
+                })
+                // Use search params instead of navigation to show modal
+                const currentParams = new URLSearchParams(window.location.search)
+                params.forEach((value, key) => {
+                  currentParams.set(key, value)
+                })
+                navigate(`${window.location.pathname}?${currentParams.toString()}`, { replace: false })
               }}
               className="btn btn-sm btn-primary"
               style={{ 
@@ -791,7 +790,6 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 })
                                 showNotification('success', `Download started: ${parsed.parsedTitle}`)
                               } catch (error: any) {
-                                console.error('Download failed:', error)
                                 showNotification('error', `Failed to start download: ${error.response?.data?.error || error.message}`)
                               }
                             }
