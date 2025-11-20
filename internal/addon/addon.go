@@ -360,6 +360,12 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 		log.Debugf("Addon: Set TMDB API key on precache service")
 	}
 
+	// Set TMDB API key on cacheRequestService for TMDB ID lookups
+	if add.cacheRequestService != nil {
+		add.cacheRequestService.SetTMDBAPIKey(apiKey)
+		log.Debugf("Addon: Set TMDB API key on cacheRequestService")
+	}
+
 	// Update unified discovery service with TMDB source
 	if add.unifiedDiscoveryService != nil && add.tmdbService != nil {
 		tmdbClient := add.tmdbService.GetTMDBClient()
@@ -1820,6 +1826,12 @@ func New(opts ...Option) *Addon {
 	// Ensure cacheRequestService has a valid Prowlarr client reference
 	if addon.cacheRequestService != nil && addon.prowlarrClient != nil {
 		addon.cacheRequestService.SetProwlarrClient(addon.prowlarrClient)
+	}
+
+	// Set TMDB API key on cacheRequestService for TMDB ID lookups
+	if addon.cacheRequestService != nil && addon.tmdbAPIKey != "" {
+		addon.cacheRequestService.SetTMDBAPIKey(addon.tmdbAPIKey)
+		log.Debugf("Addon: Set TMDB API key on cacheRequestService")
 	}
 
 	// Apply pruneTopN and cacheMinSeeders from YAML defaultUserData into CacheService

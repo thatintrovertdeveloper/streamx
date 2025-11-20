@@ -267,7 +267,13 @@ const ItemDetailsPage: React.FC = () => {
       }
       
       // Fallback: Use YouTube search if TMDB doesn't have trailer
-      const searchQuery = `${itemDetails.title} trailer`
+      // Include year if available from TMDB data for better search accuracy
+      const year = tmdbData?.release_date || tmdbData?.first_air_date 
+        ? new Date(tmdbData.release_date || tmdbData.first_air_date || '').getFullYear() 
+        : null
+      const searchQuery = year 
+        ? `${itemDetails.title} ${year} trailer`
+        : `${itemDetails.title} trailer`
       
       // Use backend endpoint to avoid CORS issues
       const response = await api.get('/api/youtube/trailer', { q: searchQuery })

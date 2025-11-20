@@ -1,8 +1,10 @@
 package services
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -25,6 +27,7 @@ type CacheRequestService struct {
 	userData       UserDataInterface
 	moviePipeline  *MovieFilteringPipeline
 	seriesPipeline *SeriesFilteringPipeline
+	tmdbAPIKey     string // TMDB API key for looking up TMDB IDs
 }
 
 // SetUserData sets the global user data (defaults) for caching filters
@@ -69,6 +72,15 @@ func (s *CacheRequestService) SetProwlarrClient(p *prowlarr.Prowlarr) {
 		return
 	}
 	s.prowlarr = p
+}
+
+// SetTMDBAPIKey sets the TMDB API key for looking up TMDB IDs
+func (s *CacheRequestService) SetTMDBAPIKey(apiKey string) {
+	if s == nil {
+		return
+	}
+	s.tmdbAPIKey = apiKey
+	log.Debugf("CacheRequestService: TMDB API key set")
 }
 
 // SendMagnetToDownloader sends a magnet directly to Transmission, bypassing tag filters
@@ -669,6 +681,12 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	}
 
 	log.Infof("Cache Request: Successfully cached %d torrents for %s (after filters)", storedCount, title)
+	
+	// Store TMDB ID in precached_content for faster lookups (async, non-blocking)
+	if storedCount > 0 {
+		go s.storeTMDBIDIfNeeded(finalIMDBID, title, contentType, year)
+	}
+	
 	return storedCount, nil
 }
 
@@ -907,6 +925,12 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	}
 
 	log.Infof("Cache Request: Successfully force refreshed %d torrents for %s (after filters)", storedCount, title)
+	
+	// Store TMDB ID in precached_content for faster lookups (async, non-blocking)
+	if storedCount > 0 {
+		go s.storeTMDBIDIfNeeded(imdbID, title, contentType, year)
+	}
+	
 	return storedCount, nil
 }
 
@@ -1041,6 +1065,121 @@ func (s *CacheRequestService) updateRequestStatus(result CacheRequestResult) Cac
 	}
 
 	return result
+}
+
+// storeTMDBIDIfNeeded looks up and stores TMDB ID in precached_content if not already present
+// This ensures the JOIN query in HandleGetCachedContent returns TMDB ID for faster trailer loading
+func (s *CacheRequestService) storeTMDBIDIfNeeded(imdbID, title, contentType string, year int) {
+	if s.database == nil {
+		return
+	}
+	
+	// Check if TMDB ID already exists in precached_content
+	pcm := database.NewPrecachedContentManager(s.database)
+	var existingTMDBID sql.NullInt64
+	err := s.database.QueryRow(
+		`SELECT tmdb_id FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`,
+		imdbID, contentType,
+	).Scan(&existingTMDBID)
+	
+	if err == nil && existingTMDBID.Valid && existingTMDBID.Int64 > 0 {
+		log.Debugf("Cache Request: TMDB ID already exists in precached_content for %s (%s)", title, imdbID)
+		return
+	}
+	
+	// If error is not "no rows", log it but continue (might be a database issue)
+	if err != nil && err != sql.ErrNoRows {
+		log.Debugf("Cache Request: Error checking for existing TMDB ID for %s (%s): %v", title, imdbID, err)
+	}
+	
+	// If no TMDB API key, skip lookup
+	if s.tmdbAPIKey == "" {
+		log.Debugf("Cache Request: TMDB API key not configured, skipping TMDB ID lookup for %s", title)
+		return
+	}
+	
+	// Lookup TMDB ID using TMDB find API
+	tmdbID, err := s.findTMDBIDByIMDB(imdbID, contentType)
+	if err != nil {
+		log.Debugf("Cache Request: Failed to find TMDB ID for %s (%s): %v", title, imdbID, err)
+		return
+	}
+	
+	if tmdbID == 0 {
+		log.Debugf("Cache Request: No TMDB ID found for %s (%s)", title, imdbID)
+		return
+	}
+	
+	// Upsert into precached_content
+	item := database.PrecachedContentItem{
+		ContentType: contentType,
+		Category:    "manual", // Mark as manually cached
+		IMDBID:      &imdbID,
+		TMDBID:      &tmdbID,
+		Title:       title,
+		Source:      "cache_request",
+		HasCache:    true,
+	}
+	
+	if year > 0 {
+		item.Year = &year
+	}
+	
+	_, err = pcm.UpsertContent([]database.PrecachedContentItem{item})
+	if err != nil {
+		log.Debugf("Cache Request: Failed to store TMDB ID in precached_content for %s: %v", title, err)
+	} else {
+		log.Debugf("Cache Request: Stored TMDB ID %d for %s (%s) in precached_content", tmdbID, title, imdbID)
+	}
+}
+
+// findTMDBIDByIMDB looks up TMDB ID using TMDB find API
+func (s *CacheRequestService) findTMDBIDByIMDB(imdbID, contentType string) (int, error) {
+	if s.tmdbAPIKey == "" {
+		return 0, fmt.Errorf("TMDB API key not configured")
+	}
+	
+	url := fmt.Sprintf("https://api.themoviedb.org/3/find/%s?api_key=%s&external_source=imdb_id", imdbID, s.tmdbAPIKey)
+	
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return 0, fmt.Errorf("failed to call TMDB find API: %v", err)
+	}
+	defer resp.Body.Close()
+	
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("TMDB API returned status %d", resp.StatusCode)
+	}
+	
+	var findResponse map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&findResponse); err != nil {
+		return 0, fmt.Errorf("failed to decode TMDB response: %v", err)
+	}
+	
+	// Extract the first result from movie_results or tv_results
+	var tmdbID int
+	
+	switch contentType {
+	case "movie":
+		if movieResults, ok := findResponse["movie_results"].([]interface{}); ok && len(movieResults) > 0 {
+			if movie, ok := movieResults[0].(map[string]interface{}); ok {
+				if id, ok := movie["id"].(float64); ok {
+					tmdbID = int(id)
+				}
+			}
+		}
+	case "series":
+		if tvResults, ok := findResponse["tv_results"].([]interface{}); ok && len(tvResults) > 0 {
+			if tv, ok := tvResults[0].(map[string]interface{}); ok {
+				if id, ok := tv["id"].(float64); ok {
+					tmdbID = int(id)
+				}
+			}
+		}
+	}
+	
+	return tmdbID, nil
 }
 
 // CleanupOldRequests removes old cache requests
