@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -378,18 +377,6 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 			} else {
 				log.Debugf("Addon: TMDB discovery source not properly configured")
 			}
-		}
-	}
-}
-
-// SetOMDBAPIKey updates OMDB API key for IMDB rating fetching
-func (add *Addon) SetOMDBAPIKey(apiKey string) {
-	if add.unifiedDiscoveryService != nil {
-		add.unifiedDiscoveryService.SetOMDBAPIKey(apiKey)
-		if apiKey != "" {
-			log.Infof("Addon: OMDB API key configured for IMDB rating fetching")
-		} else {
-			log.Debugf("Addon: OMDB API key cleared")
 		}
 	}
 }
@@ -1896,12 +1883,6 @@ func New(opts ...Option) *Addon {
 	// Set database for batch cache checking
 	if addon.database != nil {
 		addon.unifiedDiscoveryService.SetDatabase(addon.database)
-		// OMDB API key will be set from YAML config in applyYAMLConfiguration
-		// Fallback to environment variable if not in YAML
-		if omdbKey := os.Getenv("OMDB_API_KEY"); omdbKey != "" {
-			addon.unifiedDiscoveryService.SetOMDBAPIKey(omdbKey)
-			log.Infof("Addon: OMDB API key configured from environment variable for IMDB rating fetching")
-		}
 	}
 
 	// Initialize precache service

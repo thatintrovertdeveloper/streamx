@@ -25,7 +25,6 @@ export default function SettingsTab() {
   const [precacheWorking, setPrecacheWorking] = React.useState(false)
   const [showTraktApiKey, setShowTraktApiKey] = React.useState(false)
   const [showTmdbApiKey, setShowTmdbApiKey] = React.useState(false)
-  const [showOmdbApiKey, setShowOmdbApiKey] = React.useState(false)
 
   React.useEffect(() => {
     qc.invalidateQueries({ queryKey: ['config-yaml'] })
@@ -56,11 +55,6 @@ export default function SettingsTab() {
     // TMDB configuration
     if (d.tmdb && typeof d.tmdb === 'object') {
       flat.tmdbApiKey = d.tmdb.apiKey ?? ''
-    }
-    
-    // OMDB configuration
-    if (d.omdb && typeof d.omdb === 'object') {
-      flat.omdbApiKey = d.omdb.apiKey ?? ''
     }
     
     // SSL configuration
@@ -132,13 +126,6 @@ export default function SettingsTab() {
     if (flat.tmdbApiKey) {
       nested.tmdb = {
         apiKey: flat.tmdbApiKey
-      }
-    }
-    
-    // OMDB configuration
-    if (flat.omdbApiKey) {
-      nested.omdb = {
-        apiKey: flat.omdbApiKey
       }
     }
     
@@ -365,7 +352,7 @@ export default function SettingsTab() {
 
   const buildUserData = () => {
     const ud: any = {}
-    const keys = ['pUrl','pKey','pTags','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','tmdbApiKey','omdbApiKey']
+    const keys = ['pUrl','pKey','pTags','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','tmdbApiKey']
     keys.forEach(k => { if (form[k] !== undefined && form[k] !== '') ud[k] = form[k] })
     return ud
   }
@@ -538,29 +525,6 @@ export default function SettingsTab() {
                   >
                     {showTmdbApiKey ? 'Hide' : 'Show'}
                   </button>
-                </div>
-              </SettingsRow>
-            </SettingsSection>
-
-            <SettingsSection title="OMDB">
-              <SettingsRow label="API Key">
-                <div className="secret-input">
-                  <Input
-                    type={showOmdbApiKey ? 'text' : 'password'}
-                    value={form.omdbApiKey || ''}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('omdbApiKey', e.target.value)}
-                    placeholder="Your OMDB API key for IMDB ratings (optional)"
-                  />
-                  <button
-                    type="button"
-                    className="toggle-visibility"
-                    onClick={() => setShowOmdbApiKey((prev) => !prev)}
-                  >
-                    {showOmdbApiKey ? 'Hide' : 'Show'}
-                  </button>
-                </div>
-                <div style={{ fontSize: '0.85rem', color: '#666', marginTop: '0.25rem' }}>
-                  Get a free API key from <a href="http://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer">omdbapi.com</a>
                 </div>
               </SettingsRow>
             </SettingsSection>

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,11 +26,6 @@ type UnifiedDiscoveryService struct {
 	sources map[string]DiscoverySource
 	mu      sync.RWMutex
 	database *database.Database // For batch cache checking
-	omdbAPIKey string // Optional OMDB API key for fetching IMDB ratings
-	omdbKeyInvalid bool // Flag to track if OMDB API key is permanently invalid
-	omdbRateLimited bool // Flag to track if OMDB API is temporarily rate limited
-	omdbLastRateLimit time.Time // When rate limiting was last detected
-	omdbRateLimitType string // "daily" or "hourly" to track backoff duration
 	cache   *freecache.Cache // Cache for popular/trending/anticipated results
 	precacheService *PrecacheService // Optional precache service for caching search results
 }
@@ -57,67 +50,6 @@ func (uds *UnifiedDiscoveryService) SetPrecacheService(ps *PrecacheService) {
 	uds.mu.Lock()
 	defer uds.mu.Unlock()
 	uds.precacheService = ps
-}
-
-// SetOMDBAPIKey sets the OMDB API key for fetching IMDB ratings
-func (uds *UnifiedDiscoveryService) SetOMDBAPIKey(apiKey string) {
-	uds.mu.Lock()
-	defer uds.mu.Unlock()
-	uds.omdbAPIKey = apiKey
-	uds.omdbKeyInvalid = false // Reset invalid flag when new key is set
-	uds.omdbRateLimited = false // Reset rate limit flag when new key is set
-	uds.omdbRateLimitType = "" // Reset rate limit type when new key is set
-}
-
-// GetOMDBAPIKey returns the OMDB API key
-func (uds *UnifiedDiscoveryService) GetOMDBAPIKey() string {
-	uds.mu.RLock()
-	defer uds.mu.RUnlock()
-	return uds.omdbAPIKey
-}
-
-// GetOMDBStatus returns the current status of OMDB API access
-func (uds *UnifiedDiscoveryService) GetOMDBStatus() map[string]interface{} {
-	uds.mu.RLock()
-	defer uds.mu.RUnlock()
-
-	status := map[string]interface{}{
-		"has_key":           uds.omdbAPIKey != "",
-		"key_invalid":       uds.omdbKeyInvalid,
-		"rate_limited":      uds.omdbRateLimited,
-		"last_rate_limit":   uds.omdbLastRateLimit,
-		"time_since_limit":  time.Since(uds.omdbLastRateLimit),
-		"limit_type":        uds.omdbRateLimitType,
-	}
-
-	if uds.omdbRateLimited {
-		timeSinceLimit := time.Since(uds.omdbLastRateLimit)
-
-		// Use the correct backoff duration based on rate limit type
-		var backoffDuration time.Duration
-		if uds.omdbRateLimitType == "daily" {
-			backoffDuration = 24 * time.Hour
-		} else {
-			backoffDuration = time.Hour
-		}
-
-		if timeSinceLimit < backoffDuration {
-			status["retry_in"] = backoffDuration - timeSinceLimit
-		} else {
-			status["retry_in"] = time.Duration(0)
-		}
-		status["backoff_duration"] = backoffDuration.String()
-	}
-
-	return status
-}
-
-// ResetOMDBRateLimit manually resets the rate limit flag (for testing/admin purposes)
-func (uds *UnifiedDiscoveryService) ResetOMDBRateLimit() {
-	uds.mu.Lock()
-	defer uds.mu.Unlock()
-	uds.omdbRateLimited = false
-	log.Infof("UnifiedDiscoveryService: OMDB rate limit manually reset")
 }
 
 // RegisterSource registers a discovery source
@@ -206,8 +138,6 @@ func (uds *UnifiedDiscoveryService) Search(ctx context.Context, filters SearchFi
 	// This must happen after enrichment so TMDB items have IMDB IDs
 	uds.batchCheckCacheStatus(deduplicated)
 
-	// Batch fetch IMDB ratings for items that need them
-	uds.batchFetchIMDBRatings(deduplicated)
 
 	// Balance sources - interleave items from different sources to ensure fair representation
 	balanced := uds.balanceSources(deduplicated, sourcesToQuery)
@@ -438,8 +368,6 @@ func (uds *UnifiedDiscoveryService) aggregateListWithPageAndFilters(ctx context.
 	// Batch check cache status for all items (more efficient than per-item checks)
 	uds.batchCheckCacheStatus(deduplicated)
 
-	// Batch fetch IMDB ratings for items that need them
-	uds.batchFetchIMDBRatings(deduplicated)
 
 	// Balance sources - interleave items from different sources to ensure fair representation
 	balanced := uds.balanceSources(deduplicated, sourcesToQuery)
@@ -1008,210 +936,6 @@ func (uds *UnifiedDiscoveryService) batchCheckCacheStatus(items []DiscoveryItem)
 			}
 		}
 	}
-}
-
-// batchFetchIMDBRatings fetches IMDB ratings for items that have IMDB IDs but no rating
-// This ensures consistent rating filtering using IMDB ratings
-// For discovery/popular/trending/anticipated lists, we skip OMDB calls since TMDB provides sufficient ratings
-func (uds *UnifiedDiscoveryService) batchFetchIMDBRatings(items []DiscoveryItem) {
-	uds.mu.RLock()
-	omdbAPIKey := uds.omdbAPIKey
-	uds.mu.RUnlock()
-
-	// If no OMDB API key, skip rating fetching
-	if omdbAPIKey == "" {
-		return
-	}
-
-	// Collect items that need IMDB ratings (have IMDB ID but no rating or rating is 0)
-	// Skip TMDB-sourced items since TMDB VoteAverage is already an IMDb-style rating
-	// Skip Trakt-sourced items to avoid OMDB rate limits for discovery/popular/trending lists
-	itemsToFetch := make([]*DiscoveryItem, 0)
-	for i := range items {
-		if items[i].IMDBID != "" && items[i].Rating == 0 && items[i].Source != "tmdb" && items[i].Source != "trakt" {
-			itemsToFetch = append(itemsToFetch, &items[i])
-		}
-	}
-
-	if len(itemsToFetch) == 0 {
-		return
-	}
-
-	// Limit concurrent requests to avoid rate limiting (OMDB has rate limits)
-	const maxConcurrent = 5
-	semaphore := make(chan struct{}, maxConcurrent)
-	var wg sync.WaitGroup
-
-	// Fetch ratings with rate limiting
-	for _, item := range itemsToFetch {
-		wg.Add(1)
-		semaphore <- struct{}{} // Acquire semaphore
-
-		go func(it *DiscoveryItem) {
-			defer wg.Done()
-			defer func() { <-semaphore }() // Release semaphore
-
-			rating := uds.fetchIMDBRating(it.IMDBID, omdbAPIKey)
-			if rating > 0 {
-				it.Rating = rating
-				log.Debugf("UnifiedDiscoveryService: Fetched IMDB rating %.1f for %s (%s)", rating, it.Title, it.IMDBID)
-			}
-
-			// Small delay between requests to be more respectful to OMDB API
-			time.Sleep(100 * time.Millisecond)
-		}(item)
-	}
-
-	wg.Wait()
-}
-
-// fetchIMDBRating fetches IMDB rating from OMDB API
-func (uds *UnifiedDiscoveryService) fetchIMDBRating(imdbID string, apiKey string) float64 {
-	if imdbID == "" || apiKey == "" {
-		return 0
-	}
-
-	// Check if API key is marked as invalid
-	uds.mu.RLock()
-	keyInvalid := uds.omdbKeyInvalid
-	rateLimited := uds.omdbRateLimited
-	lastRateLimit := uds.omdbLastRateLimit
-	rateLimitType := uds.omdbRateLimitType
-	uds.mu.RUnlock()
-
-	if keyInvalid {
-		log.Debugf("UnifiedDiscoveryService: Skipping OMDB request for %s - API key marked as invalid", imdbID)
-		return 0
-	}
-
-	// Check if we're rate limited and if we should retry
-	if rateLimited {
-		// Check the appropriate backoff period based on rate limit type
-		backoffDuration := time.Hour // Default to 1 hour
-		if rateLimitType == "daily" {
-			backoffDuration = 24 * time.Hour
-		}
-
-		if time.Since(lastRateLimit) > backoffDuration {
-			log.Debugf("UnifiedDiscoveryService: Rate limit period expired, retrying OMDB request for %s", imdbID)
-			uds.mu.Lock()
-			uds.omdbRateLimited = false
-			uds.omdbRateLimitType = ""
-			uds.mu.Unlock()
-		} else {
-			log.Debugf("UnifiedDiscoveryService: Skipping OMDB request for %s - rate limited (%s)", imdbID, rateLimitType)
-			return 0
-		}
-	}
-
-	// Normalize IMDB ID (ensure it starts with 'tt')
-	normalizedID := imdbID
-	if !strings.HasPrefix(normalizedID, "tt") {
-		normalizedID = "tt" + normalizedID
-	}
-
-	url := fmt.Sprintf("http://www.omdbapi.com/?i=%s&apikey=%s", normalizedID, apiKey)
-
-	client := &http.Client{
-		Timeout: 10 * time.Second, // Increased timeout for OMDB API
-	}
-
-	resp, err := client.Get(url)
-	if err != nil {
-		log.Debugf("UnifiedDiscoveryService: Failed to fetch IMDB rating for %s: %v", imdbID, err)
-		return 0
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		// Parse response body to check for specific error messages
-		body, readErr := io.ReadAll(resp.Body)
-		if readErr != nil {
-			log.Debugf("UnifiedDiscoveryService: Failed to read OMDB error response: %v", readErr)
-			body = []byte{}
-		}
-
-		var omdbError struct {
-			Response string `json:"Response"`
-			Error    string `json:"Error"`
-		}
-
-		if err := json.Unmarshal(body, &omdbError); err == nil && omdbError.Error == "Request limit reached!" {
-			// Daily request limit reached - back off for 24 hours
-			uds.mu.Lock()
-			uds.omdbRateLimited = true
-			uds.omdbLastRateLimit = time.Now()
-			uds.omdbRateLimitType = "daily"
-			uds.mu.Unlock()
-			log.Warnf("UnifiedDiscoveryService: OMDB daily request limit reached - backing off for 24 hours")
-			return 0
-		}
-
-		// Could be invalid key OR other rate limiting. For now, assume rate limiting first
-		// If we've seen this multiple times, mark as invalid key
-		uds.mu.Lock()
-		if uds.omdbRateLimited {
-			// Already rate limited before, this might be invalid key
-			uds.omdbKeyInvalid = true
-			uds.omdbRateLimited = false
-			log.Warnf("UnifiedDiscoveryService: OMDB API key appears invalid (repeated 401) - disabling OMDB requests")
-		} else {
-			// First time, assume rate limiting
-			uds.omdbRateLimited = true
-			uds.omdbLastRateLimit = time.Now()
-			uds.omdbRateLimitType = "hourly"
-			log.Warnf("UnifiedDiscoveryService: OMDB API rate limited (401) - backing off for 1 hour")
-		}
-		uds.mu.Unlock()
-		return 0
-	}
-
-	// Reset rate limit flag on successful response
-	if resp.StatusCode == http.StatusOK {
-		uds.mu.Lock()
-		uds.omdbRateLimited = false
-		uds.mu.Unlock()
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.Debugf("UnifiedDiscoveryService: OMDB API returned status %d for %s", resp.StatusCode, imdbID)
-		return 0
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Debugf("UnifiedDiscoveryService: Failed to read OMDB response for %s: %v", imdbID, err)
-		return 0
-	}
-
-	var omdbResponse struct {
-		Response   string `json:"Response"`
-		IMDBRating string `json:"imdbRating"`
-		Error      string `json:"Error"`
-	}
-
-	if err := json.Unmarshal(body, &omdbResponse); err != nil {
-		log.Debugf("UnifiedDiscoveryService: Failed to parse OMDB response for %s: %v", imdbID, err)
-		return 0
-	}
-
-	if omdbResponse.Response == "False" || omdbResponse.Error != "" {
-		log.Debugf("UnifiedDiscoveryService: OMDB API error for %s: %s", imdbID, omdbResponse.Error)
-		return 0
-	}
-
-	// Parse IMDB rating (format: "7.5" or "N/A")
-	if omdbResponse.IMDBRating == "" || omdbResponse.IMDBRating == "N/A" {
-		return 0
-	}
-
-	rating, err := strconv.ParseFloat(omdbResponse.IMDBRating, 64)
-	if err != nil {
-		log.Debugf("UnifiedDiscoveryService: Failed to parse IMDB rating '%s' for %s: %v", omdbResponse.IMDBRating, imdbID, err)
-		return 0
-	}
-
-	return rating
 }
 
 // HandleUnifiedSearch handles HTTP requests for unified search

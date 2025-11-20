@@ -684,18 +684,6 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		log.Debug("No TMDB config section found in YAML")
 	}
 
-	// Apply OMDB configuration
-	if omdb, ok := yamlCfg["omdb"].(map[string]interface{}); ok {
-		log.Debugf("OMDB config section found: %+v", omdb)
-		if apiKey, _ := omdb["apiKey"].(string); apiKey != "" {
-			add.SetOMDBAPIKey(apiKey)
-			log.Infof("Applied OMDB configuration from YAML (key length: %d)", len(apiKey))
-		} else {
-			log.Warn("OMDB config section found but apiKey is empty or not a string")
-		}
-	} else {
-		log.Debug("No OMDB config section found in YAML")
-	}
 
 	// Apply Transmission configuration
 	if transmission, ok := yamlCfg["transmission"].(map[string]interface{}); ok {
@@ -885,14 +873,11 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 		cacheUIHandler.SetProwlarrClient(p)
 	})
 
-	// Initialize OMDB handler
-	omdbHandler := handlers.NewOMDBHandler(add)
-
 	// Initialize precache handler
 	precacheHandler := handlers.NewPrecacheHandler(add)
 
 	// Register all routes
-	setupRoutes(app, add, cacheUIHandler, omdbHandler, precacheHandler)
+	setupRoutes(app, add, cacheUIHandler, precacheHandler)
 
 	return app
 }
@@ -964,14 +949,11 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 		}))
 	}
 
-	// Initialize OMDB handler
-	omdbHandler := handlers.NewOMDBHandler(add)
-
 	// Initialize precache handler
 	precacheHandler := handlers.NewPrecacheHandler(add)
 
 	// Register all routes
-	setupRoutes(httpsApp, add, cacheUIHandler, omdbHandler, precacheHandler)
+	setupRoutes(httpsApp, add, cacheUIHandler, precacheHandler)
 
 	return httpsApp
 }
@@ -1165,7 +1147,7 @@ func httpGet(url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler, omdbHandler *handlers.OMDBHandler, precacheHandler *handlers.PrecacheHandler) {
+func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler, precacheHandler *handlers.PrecacheHandler) {
 	log.Info("setupRoutes called")
 	// Basic routes
 	app.Get("/manifest.json", add.HandleGetManifest)
@@ -1620,9 +1602,6 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/v1/system/health", add.HandleGetHealth)
 	app.Get("/api/v1/system/info", add.HandleGetSystemInfo)
 
-	// API Routes - External APIs
-	app.Get("/api/omdb", omdbHandler.HandleGetIMDBData)
-
 	// API Routes - Precache Management
 	app.Post("/api/precache/all", precacheHandler.HandlePrecacheAll)
 	app.Post("/api/precache/category", precacheHandler.HandlePrecacheCategory)
@@ -1630,10 +1609,6 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/precache/stats", precacheHandler.HandlePrecacheStats)
 	app.Post("/api/precache/refresh-cache-status", precacheHandler.HandleRefreshCacheStatus)
 	app.Post("/api/precache/cleanup", precacheHandler.HandleCleanupOldContent)
-
-	// API Routes - OMDB Status Management
-	app.Get("/api/omdb/status", precacheHandler.HandleGetOMDBStatus)
-	app.Post("/api/omdb/reset-rate-limit", precacheHandler.HandleResetOMDBRateLimit)
 
 	// API Routes - Configuration (legacy endpoints removed - using YAML endpoints instead)
 	// app.Get("/api/v1/config", add.HandleGetConfig) - REMOVED: use /api/v1/config/yaml

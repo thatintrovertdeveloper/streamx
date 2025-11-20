@@ -341,30 +341,3 @@ func (ph *PrecacheHandler) HandleCleanupOldContent(c *fiber.Ctx) error {
 	})
 }
 
-// HandleGetOMDBStatus returns the current OMDB API status
-func (ph *PrecacheHandler) HandleGetOMDBStatus(c *fiber.Ctx) error {
-	uds := ph.addon.GetUnifiedDiscoveryService()
-	if uds == nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-			"error": "Unified discovery service not available",
-		})
-	}
-
-	status := uds.GetOMDBStatus()
-	return c.JSON(status)
-}
-
-// HandleResetOMDBRateLimit resets the OMDB rate limit flag
-func (ph *PrecacheHandler) HandleResetOMDBRateLimit(c *fiber.Ctx) error {
-	uds := ph.addon.GetUnifiedDiscoveryService()
-	if uds == nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-			"error": "Unified discovery service not available",
-		})
-	}
-
-	uds.ResetOMDBRateLimit()
-	return c.JSON(fiber.Map{
-		"message": "OMDB rate limit flag reset",
-	})
-}
