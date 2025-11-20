@@ -12,7 +12,7 @@ import (
 
 const (
 	defaultLimit     = 50             // Default number of items to fetch
-	refreshThreshold = 24 * time.Hour // Only refresh if cache is older than 24 hours (never delete cache entries)
+	refreshThreshold = 7 * 24 * time.Hour // Only refresh if cache is older than 7 days (never delete cache entries)
 	// Cache Strategy: Keep data forever, only refresh when needed (browser cache style)
 )
 

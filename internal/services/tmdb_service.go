@@ -36,11 +36,11 @@ type TMDBService struct {
 
 // NewTMDBService creates a new TMDB service instance
 func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClient *prowlarr.Prowlarr) *TMDBService {
-	tmdbClient := tmdb.NewTMDB(tmdbAPIKey)
+	tmdbClient := tmdb.NewTMDB(tmdbAPIKey, database)
 	var tmdbCache *tmdb.TMDBCache
 	if tmdbClient != nil {
 		tmdbCache = tmdb.NewTMDBCache(tmdbClient)
-		log.Infof("TMDB Service: TMDB client initialized successfully")
+		log.Infof("TMDB Service: TMDB client initialized successfully with database caching")
 	} else {
 		log.Warnf("TMDB Service: TMDB client not initialized - API key: %s", map[bool]string{true: "provided", false: "missing"}[tmdbAPIKey != ""])
 	}

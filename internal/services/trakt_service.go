@@ -238,6 +238,28 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 
 	log.Debugf("Trakt Service: Received filter parameters - years: '%s', genres: '%s', languages: '%s', ratings: '%s'", years, genres, languages, ratings)
 
+	// Generate cache key for this search query
+	cacheKey := fmt.Sprintf("trakt_search_%s_%s_%s_%s_%s_%s_%d_%d",
+		query, filterType, years, genres, languages, ratings, page, limit)
+
+	// Check database cache first (24-hour cache duration for search results)
+	if ts.database != nil {
+		cachedData, createdAt, err := ts.database.GetMetadataWithTimestamp(cacheKey)
+		if err == nil && cachedData != nil {
+			// Check if cache is fresh (24 hours)
+			cacheAge := time.Since(createdAt)
+			if cacheAge < 24*time.Hour {
+				log.Infof("Trakt Service: Using cached search results for '%s' (cached %v ago)", query, cacheAge)
+				// Return cached response directly
+				return c.Type("json").Send(cachedData)
+			} else {
+				log.Debugf("Trakt Service: Cached search results for '%s' are stale (%v old), fetching fresh data", query, cacheAge)
+			}
+		}
+	}
+
+	// Cache miss or stale - fetch from Trakt API
+	log.Debugf("Trakt Service: Fetching fresh search results from API for '%s'", query)
 	results, err := ts.traktClient.Search(query, searchTypes, limit, page, extended, years, genres, languages, ratings)
 	if err != nil {
 		log.Errorf("Trakt Service: search failed for '%s': %v", query, err)
@@ -428,6 +450,18 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 		Limit:     limit,
 		ItemCount: len(items),
 		Items:     items,
+	}
+
+	// Store response in database cache for future requests
+	if ts.database != nil {
+		responseData, err := json.Marshal(response)
+		if err == nil {
+			if err := ts.database.SetMetadata(cacheKey, "trakt_search", responseData); err != nil {
+				log.Warnf("Trakt Service: Failed to cache search results: %v", err)
+			} else {
+				log.Infof("Trakt Service: Cached search results for '%s' (%d items)", query, len(items))
+			}
+		}
 	}
 
 	return c.JSON(response)

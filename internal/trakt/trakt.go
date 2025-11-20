@@ -1301,7 +1301,8 @@ func (t *Trakt) GetShowsByGenre(genre string, limit int) ([]*TraktShow, error) {
 	return shows, nil
 }
 
-// GetTopRatedMovies fetches top rated movies
+// GetTopRatedMovies fetches top rated movies  
+// Note: Trakt API v2 doesn't have a "/movies/rated" endpoint, so we use most watched movies as a proxy
 func (t *Trakt) GetTopRatedMovies(limit int) ([]*TraktMovie, error) {
 	if !t.IsConfigured() {
 		return nil, fmt.Errorf("Trakt client not configured")
@@ -1311,15 +1312,16 @@ func (t *Trakt) GetTopRatedMovies(limit int) ([]*TraktMovie, error) {
 		limit = 50
 	}
 
-	log.Infof("Trakt: Fetching top rated movies (limit: %d)", limit)
+	log.Infof("Trakt: Fetching top rated movies (using most watched) (limit: %d)", limit)
 
-	// Use the same approach as GetPopularMovies to handle the API response structure
+	// Use most watched movies as there's no "rated" endpoint in Trakt API v2
+	// Alternative: use /movies/recommended or /movies/watched/weekly
 	var rawResponse interface{}
 	resp, err := t.client.R().
 		SetQueryParam("limit", strconv.Itoa(limit)).
 		SetQueryParam("extended", "full").
 		SetResult(&rawResponse).
-		Get("/movies/rated")
+		Get("/movies/watched/weekly")
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch top rated movies: %v", err)
@@ -1417,6 +1419,7 @@ func (t *Trakt) GetTopRatedMovies(limit int) ([]*TraktMovie, error) {
 }
 
 // GetTopRatedShows fetches top rated shows
+// Note: Trakt API v2 doesn't have a "/shows/rated" endpoint, so we use most watched shows as a proxy
 func (t *Trakt) GetTopRatedShows(limit int) ([]*TraktShow, error) {
 	if !t.IsConfigured() {
 		return nil, fmt.Errorf("Trakt client not configured")
@@ -1426,15 +1429,16 @@ func (t *Trakt) GetTopRatedShows(limit int) ([]*TraktShow, error) {
 		limit = 50
 	}
 
-	log.Infof("Trakt: Fetching top rated shows (limit: %d)", limit)
+	log.Infof("Trakt: Fetching top rated shows (using most watched) (limit: %d)", limit)
 
-	// Use the same approach as GetPopularShows to handle the API response structure
+	// Use most watched shows as there's no "rated" endpoint in Trakt API v2
+	// Alternative: use /shows/recommended or /shows/watched/weekly
 	var rawResponse interface{}
 	resp, err := t.client.R().
 		SetQueryParam("limit", strconv.Itoa(limit)).
 		SetQueryParam("extended", "full").
 		SetResult(&rawResponse).
-		Get("/shows/rated")
+		Get("/shows/watched/weekly")
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch top rated shows: %v", err)

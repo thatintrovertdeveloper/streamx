@@ -16,6 +16,8 @@ export type CacheItem = {
   max_seeders?: number
   has_magnet?: boolean
   dimension?: string
+  tmdb_id?: number
+  poster_url?: string
 }
 
 export type SelectedItem = {
@@ -53,6 +55,8 @@ export type CombinedRow = {
   isSeriesGroup?: boolean
   episodeCount?: number
   episodes?: CacheItem[]
+  tmdb_id?: number
+  poster_url?: string
 }
 
 export type TraktResult = {

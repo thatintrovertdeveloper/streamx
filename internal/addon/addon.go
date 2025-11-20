@@ -637,6 +637,165 @@ func (add *Addon) HandleGetTmdbDetails(c *fiber.Ctx) error {
 	return c.JSON(tmdbResponse)
 }
 
+// HandleFindTmdbByImdb handles requests to find TMDB content by IMDB ID
+func (add *Addon) HandleFindTmdbByImdb(c *fiber.Ctx) error {
+	imdbId := c.Query("imdb_id")
+	contentType := c.Query("type") // "movie" or "series"
+
+	if imdbId == "" {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "IMDB ID is required",
+		})
+	}
+
+	if add.tmdbAPIKey == "" {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "TMDB API key not configured",
+		})
+	}
+
+	// Use TMDB's find endpoint to locate content by IMDB ID
+	log.Debugf("TMDB: Finding content by IMDB ID: %s", imdbId)
+	url := fmt.Sprintf("https://api.themoviedb.org/3/find/%s?api_key=%s&external_source=imdb_id", imdbId, add.tmdbAPIKey)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		log.Errorf("Failed to find TMDB content by IMDB ID: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to find TMDB content",
+		})
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		log.Warnf("TMDB API returned status %d for find by IMDB ID", resp.StatusCode)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "TMDB API request failed",
+		})
+	}
+
+	var findResponse map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&findResponse); err != nil {
+		log.Warnf("Failed to decode TMDB find response: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to parse TMDB response",
+		})
+	}
+
+	// Extract the first result from movie_results or tv_results
+	var tmdbId int
+	var tmdbType string
+
+	if movieResults, ok := findResponse["movie_results"].([]interface{}); ok && len(movieResults) > 0 {
+		if movie, ok := movieResults[0].(map[string]interface{}); ok {
+			if id, ok := movie["id"].(float64); ok {
+				tmdbId = int(id)
+				tmdbType = "movie"
+			}
+		}
+	} else if tvResults, ok := findResponse["tv_results"].([]interface{}); ok && len(tvResults) > 0 {
+		if tv, ok := tvResults[0].(map[string]interface{}); ok {
+			if id, ok := tv["id"].(float64); ok {
+				tmdbId = int(id)
+				tmdbType = "tv"
+			}
+		}
+	}
+
+	if tmdbId == 0 {
+		return c.Status(404).JSON(fiber.Map{
+			"error": "No TMDB content found for this IMDB ID",
+		})
+	}
+
+	// If content type was specified, validate it matches
+	if contentType != "" {
+		expectedType := "movie"
+		if tmdbType == "tv" {
+			expectedType = "series"
+		}
+		if contentType != expectedType {
+			log.Warnf("TMDB: Content type mismatch for IMDB %s - requested %s, found %s", imdbId, contentType, expectedType)
+		}
+	}
+
+	log.Infof("TMDB: Found TMDB ID %d (type: %s) for IMDB ID %s", tmdbId, tmdbType, imdbId)
+
+	// Map TMDB type to our content type
+	mappedContentType := "movie"
+	if tmdbType == "tv" {
+		mappedContentType = "series"
+	}
+
+	// Check database cache first (7-day cache duration)
+	var tmdbDetails map[string]interface{}
+	if add.precacheService != nil {
+		precachedManager := add.precacheService.GetPrecachedManager()
+		if precachedManager != nil {
+			cachedDetails, updatedAt, err := precachedManager.GetTMDBDetails(tmdbId, mappedContentType)
+			if err == nil && cachedDetails != nil && updatedAt != nil {
+				// Check if cache is fresh (7 days)
+				cacheAge := time.Since(*updatedAt)
+				if cacheAge < 7*24*time.Hour {
+					log.Infof("TMDB: Using cached details for TMDB ID %d (cached %v ago)", tmdbId, cacheAge)
+					if err := json.Unmarshal(cachedDetails, &tmdbDetails); err == nil {
+						return c.JSON(tmdbDetails)
+					} else {
+						log.Warnf("TMDB: Failed to unmarshal cached details: %v", err)
+					}
+				} else {
+					log.Debugf("TMDB: Cached details for TMDB ID %d are stale (%v old), fetching fresh data", tmdbId, cacheAge)
+				}
+			}
+		}
+	}
+
+	// Cache miss or stale - fetch from TMDB API
+	log.Debugf("TMDB: Fetching fresh details from API for TMDB ID %d", tmdbId)
+	detailsUrl := fmt.Sprintf("https://api.themoviedb.org/3/%s/%d?api_key=%s&append_to_response=credits", tmdbType, tmdbId, add.tmdbAPIKey)
+
+	detailsResp, err := client.Get(detailsUrl)
+	if err != nil {
+		log.Errorf("Failed to fetch TMDB details: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to fetch TMDB details",
+		})
+	}
+	defer detailsResp.Body.Close()
+
+	if detailsResp.StatusCode != 200 {
+		log.Warnf("TMDB API returned status %d for details", detailsResp.StatusCode)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "TMDB API request failed",
+		})
+	}
+
+	if err := json.NewDecoder(detailsResp.Body).Decode(&tmdbDetails); err != nil {
+		log.Warnf("Failed to decode TMDB details response: %v", err)
+		return c.Status(500).JSON(fiber.Map{
+			"error": "Failed to parse TMDB response",
+		})
+	}
+
+	// Store the freshly fetched response in precached_content table for future use
+	if add.precacheService != nil {
+		precachedManager := add.precacheService.GetPrecachedManager()
+		if precachedManager != nil {
+			detailsJSON, err := json.Marshal(tmdbDetails)
+			if err == nil {
+				if err := precachedManager.SetTMDBDetails(tmdbId, mappedContentType, detailsJSON); err != nil {
+					log.Warnf("TMDB: Failed to store details in precached_content table: %v", err)
+				} else {
+					log.Infof("TMDB: Stored fresh details in cache for IMDB %s (tmdb_id=%d, type=%s)", imdbId, tmdbId, mappedContentType)
+				}
+			}
+		}
+	}
+
+	return c.JSON(tmdbDetails)
+}
+
 // HandleSearchYouTubeTrailer handles requests for YouTube trailer search
 func (add *Addon) HandleSearchYouTubeTrailer(c *fiber.Ctx) error {
 	query := c.Query("q")

@@ -34,6 +34,7 @@ type CacheUIHandler struct {
 	traktService             *services.TraktService
 	tmdbService              *services.TMDBService
 	cinemetaClient           *cinemeta.CineMeta
+	precacheService          *services.PrecacheService
 }
 
 // SSE clients for cache updates
@@ -141,7 +142,13 @@ func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cache
 		traktService:             traktService,
 		tmdbService:              tmdbService,
 		cinemetaClient:           cinemetaClient,
+		precacheService:          nil, // Will be set via SetPrecacheService
 	}
+}
+
+// SetPrecacheService sets the precache service for caching database items
+func (h *CacheUIHandler) SetPrecacheService(ps *services.PrecacheService) {
+	h.precacheService = ps
 }
 
 // SetUserData wires the user configuration (single source of truth) into cache-time filtering
@@ -222,6 +229,8 @@ type CachedContent struct {
 	IsEpisode    bool      `json:"is_episode"`
 	SeriesTitle  string    `json:"series_title,omitempty"`
 	Seeders      int       `json:"seeders,omitempty"`
+	TMDBID       int       `json:"tmdb_id,omitempty"`
+	PosterURL    string    `json:"poster_url,omitempty"`
 }
 
 // CacheRequest represents a request to cache new content
@@ -280,11 +289,22 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	}
 
 	if search != "" {
-		searchLower := strings.ToLower(search)
-		totalCountParamCount++
-		totalCountQuery.WriteString(fmt.Sprintf(" AND (LOWER(title) LIKE $%d OR LOWER(imdb_id) LIKE $%d)", totalCountParamCount, totalCountParamCount+1))
-		totalCountParamCount++
-		totalCountArgs = append(totalCountArgs, "%"+searchLower+"%", "%"+searchLower+"%")
+		searchLower := strings.ToLower(strings.TrimSpace(search))
+		// Normalize IMDB ID for exact matching - if search looks like an IMDB ID, try exact match first
+		normalizedSearch := h.normalizeIMDBID(searchLower)
+		if normalizedSearch != "" && normalizedSearch == searchLower {
+			// If search is already a normalized IMDB ID (tt + digits), try exact match
+			totalCountParamCount++
+			totalCountQuery.WriteString(fmt.Sprintf(" AND (LOWER(title) LIKE $%d OR imdb_id = $%d)", totalCountParamCount, totalCountParamCount+1))
+			totalCountParamCount++
+			totalCountArgs = append(totalCountArgs, "%"+searchLower+"%", normalizedSearch)
+		} else {
+			// Otherwise use LIKE for title and partial IMDB ID match
+			totalCountParamCount++
+			totalCountQuery.WriteString(fmt.Sprintf(" AND (LOWER(title) LIKE $%d OR LOWER(imdb_id) LIKE $%d)", totalCountParamCount, totalCountParamCount+1))
+			totalCountParamCount++
+			totalCountArgs = append(totalCountArgs, "%"+searchLower+"%", "%"+searchLower+"%")
+		}
 	}
 
 	var totalCount int
@@ -298,28 +318,41 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	paramCount := 0
 
 	query.WriteString(`
-        SELECT cache_key, imdb_id, title, content_type, torrent_count, created_at
-        FROM torrent_cache 
-        WHERE scope = 'global'
+        SELECT tc.cache_key, tc.imdb_id, tc.title, tc.content_type, tc.torrent_count, tc.created_at,
+               pc.tmdb_id, pc.poster_url
+        FROM torrent_cache tc
+        LEFT JOIN precached_content pc ON tc.imdb_id = pc.imdb_id AND tc.content_type = pc.content_type
+        WHERE tc.scope = 'global'
     `)
 
 	if contentType != "" {
 		paramCount++
-		query.WriteString(fmt.Sprintf(" AND content_type = $%d", paramCount))
+		query.WriteString(fmt.Sprintf(" AND tc.content_type = $%d", paramCount))
 		args = append(args, contentType)
 	}
 
 	if search != "" {
 		// Make search case-insensitive and more flexible
-		searchLower := strings.ToLower(search)
-		paramCount++
-		query.WriteString(fmt.Sprintf(" AND (LOWER(title) LIKE $%d OR LOWER(imdb_id) LIKE $%d)", paramCount, paramCount+1))
-		paramCount++
-		args = append(args, "%"+searchLower+"%", "%"+searchLower+"%")
+		searchLower := strings.ToLower(strings.TrimSpace(search))
+		// Normalize IMDB ID for exact matching - if search looks like an IMDB ID, try exact match first
+		normalizedSearch := h.normalizeIMDBID(searchLower)
+		if normalizedSearch != "" && normalizedSearch == searchLower {
+			// If search is already a normalized IMDB ID (tt + digits), try exact match
+			paramCount++
+			query.WriteString(fmt.Sprintf(" AND (LOWER(tc.title) LIKE $%d OR tc.imdb_id = $%d)", paramCount, paramCount+1))
+			paramCount++
+			args = append(args, "%"+searchLower+"%", normalizedSearch)
+		} else {
+			// Otherwise use LIKE for title and partial IMDB ID match
+			paramCount++
+			query.WriteString(fmt.Sprintf(" AND (LOWER(tc.title) LIKE $%d OR LOWER(tc.imdb_id) LIKE $%d)", paramCount, paramCount+1))
+			paramCount++
+			args = append(args, "%"+searchLower+"%", "%"+searchLower+"%")
+		}
 	}
 
 	// Optimize ordering - use indexed columns first
-	query.WriteString(" ORDER BY content_type, title, created_at DESC")
+	query.WriteString(" ORDER BY tc.content_type, tc.title, tc.created_at DESC")
 
 	// Add a reasonable limit to prevent loading too much data
 	// We'll group and paginate in memory, but cap the initial query
@@ -351,12 +384,22 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		rowCount++
 		var item CachedContent
 		var torrentCount int
+		var tmdbID sql.NullInt64
+		var posterURL sql.NullString
 
 		err := rows.Scan(&item.CacheKey, &item.IMDBID, &item.Title,
-			&item.ContentType, &torrentCount, &item.CreatedAt)
+			&item.ContentType, &torrentCount, &item.CreatedAt, &tmdbID, &posterURL)
 		if err != nil {
 			log.Errorf("Cache UI: Failed to scan cached content row: %v", err)
 			continue
+		}
+		
+		// Set TMDB ID and poster URL if available
+		if tmdbID.Valid {
+			item.TMDBID = int(tmdbID.Int64)
+		}
+		if posterURL.Valid {
+			item.PosterURL = posterURL.String
 		}
 
 		// Use precomputed torrent_count
@@ -599,6 +642,30 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 		log.Debugf("Cache UI: Series count: %d", seriesCount)
 	}
 
+	// Get additional cache statistics for metadata, TMDB, and Trakt
+	var metadataCount, traktSearchCount, tmdbDetailsCount int
+	
+	// Count metadata cache entries
+	if err := h.database.QueryRow("SELECT COUNT(*) FROM metadata_cache").Scan(&metadataCount); err != nil {
+		log.Warnf("Cache UI: Failed to get metadata count: %v", err)
+		metadataCount = 0
+	}
+	
+	// Count Trakt search cache entries
+	if err := h.database.QueryRow("SELECT COUNT(*) FROM metadata_cache WHERE cache_type = 'trakt_search'").Scan(&traktSearchCount); err != nil {
+		log.Warnf("Cache UI: Failed to get Trakt search count: %v", err)
+		traktSearchCount = 0
+	}
+	
+	// Count TMDB details in precached_content
+	if err := h.database.QueryRow("SELECT COUNT(*) FROM precached_content WHERE tmdb_details IS NOT NULL").Scan(&tmdbDetailsCount); err != nil {
+		log.Warnf("Cache UI: Failed to get TMDB details count: %v", err)
+		tmdbDetailsCount = 0
+	}
+	
+	log.Debugf("Cache UI: Additional stats - metadata: %d, trakt_search: %d, tmdb_details: %d", 
+		metadataCount, traktSearchCount, tmdbDetailsCount)
+
 	cacheStats.TotalMovies = movieCount
 	cacheStats.TotalSeries = seriesCount
 
@@ -610,6 +677,18 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 		"data":   cacheStats,
 		"meta": fiber.Map{
 			"retrieved_at": time.Now(),
+		},
+		"additional_caches": fiber.Map{
+			"metadata_cache_entries":    metadataCount,
+			"trakt_search_cache_entries": traktSearchCount,
+			"tmdb_details_cached":       tmdbDetailsCount,
+			"cache_improvements": fiber.Map{
+				"tmdb_details_duration":     "7 days",
+				"trakt_popular_duration":    "7 days",
+				"trakt_search_duration":     "24 hours",
+				"cache_check_before_api":    true,
+				"database_persistence":      true,
+			},
 		},
 	})
 }
@@ -753,32 +832,101 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 		}
 	}
 
-	if err != nil {
+	// Parse torrents data (supports array or wrapper {records:[]})
+	var torrents []map[string]interface{}
+	if err == nil {
+		torrentsInterfaces, parseErr := h.unmarshalTorrentArray(torrentsData)
+		if parseErr != nil {
+			log.Errorf("Cache UI: Failed to parse torrents data: %v", parseErr)
+			torrents = []map[string]interface{}{}
+		} else {
+			for _, it := range torrentsInterfaces {
+				if m, ok := it.(map[string]interface{}); ok {
+					torrents = append(torrents, m)
+				}
+			}
+		}
+	} else {
+		// Cache key not found, but we might have data in precached_content
+		// Try to extract IMDB ID from cache key to look up in precached_content
+		if strings.HasPrefix(decodedCacheKey, "movie_") {
+			imdbID = strings.TrimPrefix(decodedCacheKey, "movie_")
+			contentType = "movie"
+		} else if strings.HasPrefix(decodedCacheKey, "series_") {
+			parts := strings.Split(decodedCacheKey, "_")
+			if len(parts) >= 2 {
+				imdbID = parts[1]
+				contentType = "series"
+			}
+		}
+		log.Debugf("Cache UI: Cache key not found, trying to get data from precached_content (imdb_id=%s, content_type=%s)", imdbID, contentType)
+		torrents = []map[string]interface{}{}
+	}
+
+	// Get metadata if available
+	var metadata *appmodel.MetaInfo
+	if imdbID != "" {
+		if metadataData, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil {
+			metadata = &appmodel.MetaInfo{}
+			json.Unmarshal(metadataData, metadata)
+		}
+	}
+
+	// Get TMDB ID from precached_content if available
+	var tmdbID *int
+	var year *int
+	var rating *float64
+	var posterURL *string
+	if imdbID != "" && contentType != "" {
+		precachedQuery := `SELECT tmdb_id, year, rating, poster_url FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`
+		precachedErr := h.database.QueryRow(precachedQuery, imdbID, contentType).Scan(&tmdbID, &year, &rating, &posterURL)
+		if precachedErr != nil {
+			log.Debugf("Cache UI: Item not in precached_content (imdb_id=%s, content_type=%s)", imdbID, contentType)
+		} else {
+			// If we found data in precached_content but not in torrent_cache, use title from precached_content
+			if title == "" {
+				var precachedTitle string
+				titleQuery := `SELECT title FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`
+				if titleErr := h.database.QueryRow(titleQuery, imdbID, contentType).Scan(&precachedTitle); titleErr == nil {
+					title = precachedTitle
+				}
+			}
+		}
+	}
+
+	// If cache key was not found and we don't have basic info, return 404
+	if err != nil && (imdbID == "" || title == "") {
 		log.Errorf("Cache UI: Failed to get cached content detail: %v", err)
 		return c.Status(404).JSON(fiber.Map{
 			"error": "Cached content not found",
 		})
 	}
 
-	// Parse torrents data (supports array or wrapper {records:[]})
-	torrentsInterfaces, err := h.unmarshalTorrentArray(torrentsData)
-	var torrents []map[string]interface{}
-	if err != nil {
-		log.Errorf("Cache UI: Failed to parse torrents data: %v", err)
-		torrents = []map[string]interface{}{}
-	} else {
-		for _, it := range torrentsInterfaces {
-			if m, ok := it.(map[string]interface{}); ok {
-				torrents = append(torrents, m)
+	// Cache this entry in precached_content if not already there (in background)
+	// This ensures items opened from database page are cached for future use
+	if h.precacheService != nil && h.precacheService.GetPrecachedManager() != nil {
+		go func() {
+			// Create a minimal precached entry from the cache data
+			precachedItem := database.PrecachedContentItem{
+				ContentType: contentType,
+				Category:    "database", // Mark as from database page
+				IMDBID:      &imdbID,
+				TMDBID:      tmdbID,
+				Title:       title,
+				Year:        year,
+				Rating:      rating,
+				PosterURL:   posterURL,
+				Source:      "database",
+				HasCache:    true, // Already has cache since it's in torrent_cache
 			}
-		}
-	}
-
-	// Get metadata if available
-	var metadata *appmodel.MetaInfo
-	if metadataData, err := h.database.GetMetadata("cinemeta_" + imdbID); err == nil {
-		metadata = &appmodel.MetaInfo{}
-		json.Unmarshal(metadataData, metadata)
+			
+			// Use upsert to add/update the entry
+			if err := h.precacheService.GetPrecachedManager().UpsertSearchResults([]database.PrecachedContentItem{precachedItem}); err != nil {
+				log.Debugf("Cache UI: Failed to cache database item in precached_content: %v", err)
+			} else {
+				log.Debugf("Cache UI: Cached database item in precached_content (imdb_id=%s, content_type=%s)", imdbID, contentType)
+			}
+		}()
 	}
 
 	return c.JSON(fiber.Map{
@@ -786,12 +934,16 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 		"data": fiber.Map{
 			"cache_key":     cacheKey,
 			"imdb_id":       imdbID,
+			"tmdb_id":       tmdbID,
 			"title":         title,
 			"content_type":  contentType,
 			"created_at":    createdAt,
 			"torrent_count": len(torrents),
 			"torrents":      torrents,
 			"metadata":      metadata,
+			"poster_url":    posterURL,
+			"year":          year,
+			"rating":        rating,
 		},
 		"meta": fiber.Map{
 			"retrieved_at": time.Now(),
@@ -1782,16 +1934,61 @@ PARSE_TORRENTS:
 		}
 	}
 
+	// Get TMDB ID from precached_content if available
+	normalizedIMDBID := h.normalizeIMDBID(item.IMDBID)
+	var tmdbID *int
+	var year *int
+	var rating *float64
+	var posterURL *string
+	if normalizedIMDBID != "" && item.ContentType != "" {
+		precachedQuery := `SELECT tmdb_id, year, rating, poster_url FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`
+		precachedErr := h.database.QueryRow(precachedQuery, normalizedIMDBID, item.ContentType).Scan(&tmdbID, &year, &rating, &posterURL)
+		if precachedErr != nil {
+			log.Debugf("Cache UI: Item not in precached_content (imdb_id=%s, content_type=%s)", normalizedIMDBID, item.ContentType)
+		}
+	}
+
+	// Cache this entry in precached_content if not already there (in background)
+	// This ensures items opened from database page are cached for future use
+	if h.precacheService != nil && h.precacheService.GetPrecachedManager() != nil {
+		go func() {
+			// Create a minimal precached entry from the cache data
+			precachedItem := database.PrecachedContentItem{
+				ContentType: item.ContentType,
+				Category:    "database", // Mark as from database page
+				IMDBID:      &normalizedIMDBID,
+				TMDBID:      tmdbID,
+				Title:       item.Title,
+				Year:        year,
+				Rating:      rating,
+				PosterURL:   posterURL,
+				Source:      "database",
+				HasCache:    true, // Already has cache since it's in torrent_cache
+			}
+			
+			// Use upsert to add/update the entry
+			if err := h.precacheService.GetPrecachedManager().UpsertSearchResults([]database.PrecachedContentItem{precachedItem}); err != nil {
+				log.Debugf("Cache UI: Failed to cache database item in precached_content: %v", err)
+			} else {
+				log.Debugf("Cache UI: Cached database item in precached_content (imdb_id=%s, content_type=%s)", normalizedIMDBID, item.ContentType)
+			}
+		}()
+	}
+
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"data": fiber.Map{
 			"cache_key":     item.CacheKey,
-			"imdb_id":       h.normalizeIMDBID(item.IMDBID),
+			"imdb_id":       normalizedIMDBID,
+			"tmdb_id":       tmdbID,
 			"title":         item.Title,
 			"content_type":  item.ContentType,
 			"torrent_count": len(formattedTorrents),
 			"torrents":      formattedTorrents,
 			"created_at":    item.CreatedAt,
+			"poster_url":    posterURL,
+			"year":          year,
+			"rating":        rating,
 		},
 		"meta": fiber.Map{
 			"retrieved_at": time.Now(),

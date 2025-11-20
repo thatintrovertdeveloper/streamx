@@ -410,13 +410,22 @@ func (uds *UnifiedDiscoveryService) aggregateListWithPageAndFilters(ctx context.
 
 	// Collect results
 	allItems := make([]DiscoveryItem, 0)
+	successfulSources := 0
+	failedSources := 0
 	for res := range resultsChan {
 		if res.err != nil {
-			log.Warnf("UnifiedDiscoveryService: Source aggregation failed: %v", res.err)
+			failedSources++
+			log.Debugf("UnifiedDiscoveryService: Source aggregation failed: %v", res.err)
 			continue
 		}
+		successfulSources++
 		log.Debugf("UnifiedDiscoveryService: Source returned %d items for %s", len(res.items), contentType)
 		allItems = append(allItems, res.items...)
+	}
+	
+	// Only log warning if ALL sources failed
+	if successfulSources == 0 && failedSources > 0 {
+		log.Warnf("UnifiedDiscoveryService: All sources failed for %s", contentType)
 	}
 	log.Debugf("UnifiedDiscoveryService: Collected %d total items from %d sources for %s", len(allItems), len(sourcesToQuery), contentType)
 

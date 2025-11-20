@@ -606,12 +606,13 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                 params.set('title', encodeURIComponent(row.title))
                 params.set('imdbId', row.imdb_id)
                 params.set('type', row.content_type)
-                params.set('mode', 'database')
-                if (row.traktItem?.tmdb_id) {
-                  params.set('tmdbId', row.traktItem.tmdb_id.toString())
+                // Use TMDB ID from row (from cache) or traktItem (from search)
+                if (row.tmdb_id) {
+                  params.set('tmdbId', row.tmdb_id.toString())
                 }
-                if (row.traktItem?.poster) {
-                  params.set('poster', row.traktItem.poster)
+                // Use poster from row (from cache) or traktItem (from search)
+                if (row.poster_url) {
+                  params.set('poster', row.poster_url)
                 }
                 navigate(`${window.location.pathname}?${params.toString()}`, { replace: false })
               }}

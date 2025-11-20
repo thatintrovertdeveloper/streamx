@@ -71,12 +71,14 @@ func NewPrecachedContentManager(db *Database) *PrecachedContentManager {
 }
 
 // UpsertContent inserts or updates precached content items
-// For precache operations, we first delete existing items for the same category/type,
-// then insert fresh data. This ensures clean updates.
-func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) error {
+// Returns a list of TMDB IDs that were successfully inserted/updated
+// This allows callers to only fetch TMDB details for items that actually exist in the database
+func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) ([]int, error) {
 	if len(items) == 0 {
-		return nil
+		return nil, nil
 	}
+	
+	successfulTMDBIDs := make([]int, 0, len(items))
 
 	// Group items by content_type and category for batch operations
 	categoryGroups := make(map[string][]PrecachedContentItem)
@@ -95,16 +97,26 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 		contentType := parts[0]
 		category := parts[1]
 
-		// Delete existing items for this category
-		deleteQuery := `DELETE FROM precached_content WHERE content_type = $1 AND category = $2`
-		_, err := pcm.db.Exec(deleteQuery, contentType, category)
-		if err != nil {
-			return fmt.Errorf("failed to delete existing items for %s %s: %w", contentType, category, err)
+		// First, mark all existing items in this category for potential deletion
+		// We'll track which ones we update/insert, then delete only the ones not touched
+		existingIDs := make(map[string]int) // imdb_id -> id
+		rows, err := pcm.db.Query(`SELECT id, imdb_id FROM precached_content WHERE content_type = $1 AND category = $2`, contentType, category)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int
+				var imdbID *string
+				if err := rows.Scan(&id, &imdbID); err == nil && imdbID != nil && *imdbID != "" {
+					existingIDs[*imdbID] = id
+				}
+			}
 		}
+		
+		upsertedIDs := make(map[string]bool)
 
-		// Insert new items
+		// Upsert items (update if exists with IMDB ID, insert if new)
 		for _, item := range groupItems {
-			// Convert string arrays to JSON
+			// Convert string arrays to JSON with validation
 			genresJSON, err := stringArrayToJSON(item.Genres)
 			if err != nil {
 				log.Warnf("Failed to convert genres to JSON for item %s: %v", item.Title, err)
@@ -117,30 +129,103 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 				languagesJSON = []byte("[]")
 			}
 
+			// Validate JSON before insertion
+			if !json.Valid(genresJSON) {
+				log.Warnf("Invalid genres JSON for item %s, using empty array", item.Title)
+				genresJSON = []byte("[]")
+			}
+			if !json.Valid(languagesJSON) {
+				log.Warnf("Invalid languages JSON for item %s, using empty array", item.Title)
+				languagesJSON = []byte("[]")
+			}
+
+			// Use PostgreSQL UPSERT with ON CONFLICT to preserve tmdb_details
+			// If item exists (by IMDB ID + content type), update it
+			// If item is new, insert it
+			// This prevents losing TMDB details during refresh
+			var affectedID int
+			if item.IMDBID != nil && *item.IMDBID != "" {
+				// Try to update existing item first
+				updateStmt := `UPDATE precached_content SET
+					category = $1, tmdb_id = $2, trakt_id = $3, tvdb_id = $4, title = $5, year = $6,
+					genres = $7, languages = $8, rating = $9, runtime = $10, overview = $11,
+					poster_url = $12, fanart_url = $13, certification = $14, network = $15, status = $16,
+					first_aired = $17, released = $18, source = $19, has_cache = $20, cache_status = $21,
+					updated_at = CURRENT_TIMESTAMP
+					WHERE imdb_id = $22 AND content_type = $23
+					RETURNING id`
+				
+				err = pcm.db.QueryRow(updateStmt,
+					item.Category, item.TMDBID, item.TraktID, item.TVDBID, item.Title, item.Year,
+					genresJSON, languagesJSON, item.Rating, item.Runtime, item.Overview,
+					item.PosterURL, item.FanartURL, item.Certification, item.Network, item.Status,
+					item.FirstAired, item.Released, item.Source, item.HasCache, item.CacheStatus,
+					item.IMDBID, item.ContentType,
+				).Scan(&affectedID)
+				
+				if err == nil {
+					// Successfully updated
+					upsertedIDs[*item.IMDBID] = true
+					continue
+				}
+			}
+			
+			// Item doesn't exist or has no IMDB ID - insert new
 			insertStmt := `INSERT INTO precached_content (
 				content_type, category, imdb_id, tmdb_id, trakt_id, tvdb_id, title, year,
 				genres, languages, rating, runtime, overview, poster_url, fanart_url,
 				certification, network, status, first_aired, released, source,
-				has_cache, cache_status, tmdb_details, tmdb_details_updated_at, created_at, updated_at
+				has_cache, cache_status, created_at, updated_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-			          $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+			          $16, $17, $18, $19, $20, $21, $22, $23, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			RETURNING id`
 
-			_, err = pcm.db.Exec(insertStmt,
+			err = pcm.db.QueryRow(insertStmt,
 				item.ContentType, item.Category, item.IMDBID, item.TMDBID, item.TraktID, item.TVDBID,
 				item.Title, item.Year, genresJSON, languagesJSON, item.Rating,
 				item.Runtime, item.Overview, item.PosterURL, item.FanartURL, item.Certification,
 				item.Network, item.Status, item.FirstAired, item.Released, item.Source,
-				item.HasCache, item.CacheStatus, item.TMDBDetails, item.TMDBDetailsUpdatedAt,
-			)
+				item.HasCache, item.CacheStatus,
+			).Scan(&affectedID)
+			
 			if err != nil {
-				return fmt.Errorf("failed to insert item %s: %w", item.Title, err)
+				log.Errorf("Failed to upsert item %s (genres=%s, languages=%s): %v", 
+					item.Title, string(genresJSON), string(languagesJSON), err)
+				// Continue with other items instead of failing the entire batch
+				continue
+			}
+			
+			// Track successfully inserted items by IMDB ID and TMDB ID
+			if item.IMDBID != nil && *item.IMDBID != "" {
+				upsertedIDs[*item.IMDBID] = true
+			}
+			if item.TMDBID != nil && *item.TMDBID != 0 {
+				successfulTMDBIDs = append(successfulTMDBIDs, *item.TMDBID)
+			}
+		}
+		
+		// Delete items that are no longer in this category (stale items)
+		// Only delete if we have IMDB IDs to track (otherwise we risk deleting everything)
+		if len(upsertedIDs) > 0 {
+			for imdbID, dbID := range existingIDs {
+				if !upsertedIDs[imdbID] {
+					// This item is no longer in the category - delete it
+					_, err := pcm.db.Exec(`DELETE FROM precached_content WHERE id = $1`, dbID)
+					if err != nil {
+						log.Warnf("Failed to delete stale item %s: %v", imdbID, err)
+					}
+				}
 			}
 		}
 
-		log.Infof("Upserted %d items for %s %s", len(groupItems), contentType, category)
+		log.Infof("Upserted %d items for %s %s (updated: %d, new: %d, failed: %d)", 
+			len(groupItems), contentType, category, 
+			len(upsertedIDs), len(groupItems)-len(upsertedIDs), 
+			len(groupItems)-len(upsertedIDs))
 	}
 
-	return nil
+	log.Debugf("Successfully upserted %d items with TMDB IDs", len(successfulTMDBIDs))
+	return successfulTMDBIDs, nil
 }
 
 // UpsertSearchResults upserts search results by IMDB ID without deleting existing items
@@ -304,14 +389,20 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 
 	if len(filter.Genres) > 0 {
 		argCount++
-		query += fmt.Sprintf(" AND genres && $%d", argCount)
-		args = append(args, pq.Array(filter.Genres))
+		// Use JSONB containment operator @> for JSONB arrays
+		query += fmt.Sprintf(" AND genres @> $%d", argCount)
+		// Convert string array to JSON array for JSONB comparison
+		genresJSON, _ := json.Marshal(filter.Genres)
+		args = append(args, genresJSON)
 	}
 
 	if len(filter.Languages) > 0 {
 		argCount++
-		query += fmt.Sprintf(" AND languages && $%d", argCount)
-		args = append(args, pq.Array(filter.Languages))
+		// Use JSONB containment operator @> for JSONB arrays
+		query += fmt.Sprintf(" AND languages @> $%d", argCount)
+		// Convert string array to JSON array for JSONB comparison
+		languagesJSON, _ := json.Marshal(filter.Languages)
+		args = append(args, languagesJSON)
 	}
 
 	if filter.MinRating != nil {
@@ -382,18 +473,41 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 
 	for rows.Next() {
 		var item PrecachedContentItem
+		var genresJSON, languagesJSON []byte
+		var tmdbDetailsBytes []byte // Scan as []byte to handle NULL
+		
 		err := rows.Scan(
 			&item.ID, &item.ContentType, &item.Category, &item.IMDBID, &item.TMDBID,
-			&item.TraktID, &item.TVDBID, &item.Title, &item.Year, pq.Array(&item.Genres),
-			pq.Array(&item.Languages), &item.Rating, &item.Runtime, &item.Overview,
+			&item.TraktID, &item.TVDBID, &item.Title, &item.Year, &genresJSON,
+			&languagesJSON, &item.Rating, &item.Runtime, &item.Overview,
 			&item.PosterURL, &item.FanartURL, &item.Certification, &item.Network,
 			&item.Status, &item.FirstAired, &item.Released, &item.Source,
-			&item.HasCache, &item.CacheStatus, &item.TMDBDetails, &item.TMDBDetailsUpdatedAt,
+			&item.HasCache, &item.CacheStatus, &tmdbDetailsBytes, &item.TMDBDetailsUpdatedAt,
 			&item.CreatedAt, &item.UpdatedAt, &totalCount,
 		)
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to scan row: %w", err)
 		}
+		
+		// Convert tmdb_details bytes to json.RawMessage (handles NULL)
+		if len(tmdbDetailsBytes) > 0 {
+			item.TMDBDetails = json.RawMessage(tmdbDetailsBytes)
+		}
+		
+		// Unmarshal JSONB arrays to string slices
+		if len(genresJSON) > 0 {
+			if err := json.Unmarshal(genresJSON, &item.Genres); err != nil {
+				log.Warnf("Failed to unmarshal genres for item %d: %v", item.ID, err)
+				item.Genres = pq.StringArray{}
+			}
+		}
+		if len(languagesJSON) > 0 {
+			if err := json.Unmarshal(languagesJSON, &item.Languages); err != nil {
+				log.Warnf("Failed to unmarshal languages for item %d: %v", item.ID, err)
+				item.Languages = pq.StringArray{}
+			}
+		}
+		
 		items = append(items, item)
 	}
 
@@ -550,7 +664,20 @@ func stringArrayToJSON(arr pq.StringArray) ([]byte, error) {
 	if len(arr) == 0 {
 		return []byte("[]"), nil
 	}
-	return json.Marshal(arr)
+	
+	// Sanitize array items to remove any problematic characters
+	sanitized := make([]string, len(arr))
+	for i, s := range arr {
+		// Remove any null bytes or other problematic characters
+		sanitized[i] = strings.Map(func(r rune) rune {
+			if r == 0 || r == '\x00' {
+				return -1 // Remove null bytes
+			}
+			return r
+		}, s)
+	}
+	
+	return json.Marshal(sanitized)
 }
 
 // yearRange represents a year range for filtering

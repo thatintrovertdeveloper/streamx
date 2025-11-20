@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -13,6 +14,13 @@ import (
 type TMDB struct {
 	client *resty.Client
 	apiKey string
+	db     DatabaseInterface
+}
+
+// DatabaseInterface defines the minimal database interface needed by TMDB client
+type DatabaseInterface interface {
+	GetMetadata(cacheKey string) ([]byte, error)
+	SetMetadata(cacheKey, cacheType string, content []byte) error
 }
 
 // TMDBMovie represents a movie from TMDB
@@ -76,8 +84,8 @@ type TMDBTVResponse struct {
 	TotalResults int          `json:"total_results"`
 }
 
-// NewTMDB creates a new TMDB client
-func NewTMDB(apiKey string) *TMDB {
+// NewTMDB creates a new TMDB client with database caching support
+func NewTMDB(apiKey string, db DatabaseInterface) *TMDB {
 	log.Infof("tmdb.NewTMDB called: apiKey=%s", apiKey)
 	if apiKey == "" {
 		return nil
@@ -91,6 +99,7 @@ func NewTMDB(apiKey string) *TMDB {
 	return &TMDB{
 		client: client,
 		apiKey: apiKey,
+		db:     db,
 	}
 }
 
@@ -483,12 +492,25 @@ func (t *TMDB) GetTVShowsByGenre(genreID int, page int) ([]TMDBTVShow, error) {
 }
 
 // GetMovieExternalIDs fetches the external IDs (including IMDB ID) for a movie
+// Results are cached in database for 30 days to avoid repeated API calls
 func (t *TMDB) GetMovieExternalIDs(movieID int) (*TMDBMovieExternalIDs, error) {
 	if !t.IsConfigured() {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Debugf("TMDB: Fetching external IDs for movie %d", movieID)
+	// Check cache first
+	cacheKey := fmt.Sprintf("tmdb_external_movie_%d", movieID)
+	if t.db != nil {
+		if cachedData, err := t.db.GetMetadata(cacheKey); err == nil && len(cachedData) > 0 {
+			var response TMDBMovieExternalIDs
+			if err := json.Unmarshal(cachedData, &response); err == nil {
+				log.Debugf("TMDB: Using cached external IDs for movie %d", movieID)
+				return &response, nil
+			}
+		}
+	}
+
+	log.Debugf("TMDB: Fetching external IDs for movie %d from API", movieID)
 
 	var response TMDBMovieExternalIDs
 	resp, err := t.client.R().
@@ -504,16 +526,36 @@ func (t *TMDB) GetMovieExternalIDs(movieID int) (*TMDBMovieExternalIDs, error) {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
 	}
 
+	// Cache the response (30 days TTL)
+	if t.db != nil {
+		if data, err := json.Marshal(response); err == nil {
+			t.db.SetMetadata(cacheKey, "tmdb_external", data)
+		}
+	}
+
 	return &response, nil
 }
 
 // GetTVExternalIDs fetches the external IDs (including IMDB ID) for a TV show
+// Results are cached in database for 30 days to avoid repeated API calls
 func (t *TMDB) GetTVExternalIDs(tvID int) (*TMDBTVExternalIDs, error) {
 	if !t.IsConfigured() {
 		return nil, fmt.Errorf("tmdb client not configured")
 	}
 
-	log.Debugf("TMDB: Fetching external IDs for TV show %d", tvID)
+	// Check cache first
+	cacheKey := fmt.Sprintf("tmdb_external_tv_%d", tvID)
+	if t.db != nil {
+		if cachedData, err := t.db.GetMetadata(cacheKey); err == nil && len(cachedData) > 0 {
+			var response TMDBTVExternalIDs
+			if err := json.Unmarshal(cachedData, &response); err == nil {
+				log.Debugf("TMDB: Using cached external IDs for TV show %d", tvID)
+				return &response, nil
+			}
+		}
+	}
+
+	log.Debugf("TMDB: Fetching external IDs for TV show %d from API", tvID)
 
 	var response TMDBTVExternalIDs
 	resp, err := t.client.R().
@@ -527,6 +569,13 @@ func (t *TMDB) GetTVExternalIDs(tvID int) (*TMDBTVExternalIDs, error) {
 
 	if resp.IsError() {
 		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	// Cache the response (30 days TTL)
+	if t.db != nil {
+		if data, err := json.Marshal(response); err == nil {
+			t.db.SetMetadata(cacheKey, "tmdb_external", data)
+		}
 	}
 
 	return &response, nil

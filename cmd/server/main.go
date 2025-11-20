@@ -209,6 +209,11 @@ func main() {
 		log.Fatalf("Fatal: Database is nil when initializing CacheUIHandler - this should never happen")
 	}
 	cacheUIHandler := handlers.NewCacheUIHandler(db, add.GetProwlarrClient(), add.GetCacheService(), add.GetTorrentService(), add.GetCacheOptimizationService(), add.GetTraktService(), add.GetTMDBService(), add.GetCinemetaClient())
+	// Wire precache service to cache UI handler for caching database items
+	if add.GetPrecacheService() != nil {
+		cacheUIHandler.SetPrecacheService(add.GetPrecacheService())
+		log.Debug("Server: Wired precache service to cache UI handler")
+	}
 
 	// After applying YAML, log final consolidated configuration status so only
 	// the final state (env + YAML) is reported to avoid contradictions.
@@ -1646,6 +1651,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
 	app.Get("/api/tmdb/videos/:tmdbId", add.HandleGetTmdbVideos)
 	app.Get("/api/tmdb/:type/:tmdbId", add.HandleGetTmdbDetails)
+	app.Get("/api/tmdb/find", add.HandleFindTmdbByImdb)
 	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
 	
 	// YouTube trailer search endpoint

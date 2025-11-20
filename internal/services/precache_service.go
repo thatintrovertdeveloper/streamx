@@ -109,7 +109,32 @@ func (ps *PrecacheService) PrecacheAllContent(ctx context.Context) error {
 	// Define all categories and content types to precache
 	categories := []string{"popular", "trending", "anticipated", "top_rated"}
 	contentTypes := []string{"movie", "series"}
-	sources := []string{"trakt", "tmdb"}
+	
+	// Only use sources that are actually configured
+	sources := []string{}
+	if ps.unifiedDiscoveryService != nil {
+		// Check which sources are available
+		testItems, _ := ps.unifiedDiscoveryService.GetPopular(ctx, "movie", 1, []string{})
+		if len(testItems) > 0 {
+			// If we got items without specifying sources, both are configured
+			sources = []string{"trakt", "tmdb"}
+		} else {
+			// Try each source individually to see which are configured
+			if items, _ := ps.unifiedDiscoveryService.GetPopular(ctx, "movie", 1, []string{"trakt"}); len(items) > 0 {
+				sources = append(sources, "trakt")
+			}
+			if items, _ := ps.unifiedDiscoveryService.GetPopular(ctx, "movie", 1, []string{"tmdb"}); len(items) > 0 {
+				sources = append(sources, "tmdb")
+			}
+		}
+	}
+	
+	// Fallback to both if detection failed
+	if len(sources) == 0 {
+		sources = []string{"trakt", "tmdb"}
+	}
+	
+	log.Infof("Precaching from sources: %v", sources)
 
 	var wg sync.WaitGroup
 	errorChan := make(chan error, len(categories)*len(contentTypes))
@@ -190,16 +215,36 @@ func (ps *PrecacheService) precacheCategory(ctx context.Context, contentType, ca
 	// Convert to precached content items
 	precachedItems := ps.convertToPrecachedItems(items, contentType, category)
 
-	// Store in database
-	if err := ps.precachedManager.UpsertContent(precachedItems); err != nil {
+	// Store in database and get list of successfully inserted TMDB IDs
+	successfulTMDBIDs, err := ps.precachedManager.UpsertContent(precachedItems)
+	if err != nil {
 		return fmt.Errorf("failed to store precached content: %w", err)
 	}
 
 	log.Infof("Successfully precached %d items for %s %s", len(precachedItems), contentType, category)
 
-	// Fetch and cache TMDB details for items with TMDB IDs (in background to not block)
-	if ps.tmdbAPIKey != "" {
-		go ps.fetchAndCacheTMDBDetails(precachedItems, contentType)
+	// Fetch and cache TMDB details only for items that were successfully inserted
+	// This prevents trying to store details for items that failed to insert (JSON errors, etc.)
+	if ps.tmdbAPIKey != "" && len(successfulTMDBIDs) > 0 {
+		// Add small delay to ensure database writes are fully committed
+		time.Sleep(100 * time.Millisecond)
+		
+		// Filter precachedItems to only include successfully inserted items
+		successfulItems := make([]database.PrecachedContentItem, 0, len(successfulTMDBIDs))
+		successMap := make(map[int]bool)
+		for _, tmdbID := range successfulTMDBIDs {
+			successMap[tmdbID] = true
+		}
+		
+		for _, item := range precachedItems {
+			if item.TMDBID != nil && successMap[*item.TMDBID] {
+				successfulItems = append(successfulItems, item)
+			}
+		}
+		
+		log.Debugf("Fetching TMDB details for %d successfully inserted items (skipping %d failed items)", 
+			len(successfulItems), len(precachedItems)-len(successfulItems))
+		ps.fetchAndCacheTMDBDetails(successfulItems, contentType)
 	}
 
 	return nil
@@ -367,7 +412,8 @@ func (ps *PrecacheService) RefreshCacheStatus() error {
 
 		// Update batch
 		if len(batchUpdates) > 0 {
-			if err := ps.precachedManager.UpsertContent(batchUpdates); err != nil {
+			_, err := ps.precachedManager.UpsertContent(batchUpdates)
+			if err != nil {
 				log.Warnf("Failed to update batch cache status: %v", err)
 			} else {
 				updated += len(batchUpdates)

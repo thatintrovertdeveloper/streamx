@@ -194,6 +194,8 @@ export default function DatabaseTab() {
           cache_key: item.cache_key,
           cacheItem: item,
           year,
+          tmdb_id: item.tmdb_id,
+          poster_url: item.poster_url,
           isSeriesGroup: true,
           episodeCount: 0, // Will be populated when episodes are loaded
           episodes: [] // Will be populated when episodes are loaded
@@ -212,6 +214,8 @@ export default function DatabaseTab() {
           cache_key: item.cache_key,
           cacheItem: item,
           year,
+          tmdb_id: item.tmdb_id,
+          poster_url: item.poster_url,
         })
       }
     })
