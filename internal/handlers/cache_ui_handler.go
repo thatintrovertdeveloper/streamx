@@ -132,7 +132,8 @@ func (h *CacheUIHandler) HandleEvents(c *fiber.Ctx) error {
 // NewCacheUIHandler creates a new cache UI handler
 func NewCacheUIHandler(db *database.Database, prowlarr *prowlarr.Prowlarr, cacheService *services.CacheService, torrentService *services.TorrentService, cacheOptimizationService *services.CacheOptimizationService, traktService *services.TraktService, tmdbService *services.TMDBService, cinemetaClient *cinemeta.CineMeta) *CacheUIHandler {
 	cacheRequestService := services.NewCacheRequestService(db, prowlarr, cacheService, torrentService)
-	episodeDiscovery := services.NewEpisodeDiscoveryService(db, prowlarr, cacheService, nil)
+
+	episodeDiscovery := services.NewEpisodeDiscoveryService(db, prowlarr, cacheService, cinemetaClient)
 	return &CacheUIHandler{
 		database:                 db,
 		prowlarr:                 prowlarr,
@@ -393,7 +394,7 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 			log.Errorf("Cache UI: Failed to scan cached content row: %v", err)
 			continue
 		}
-		
+
 		// Set TMDB ID and poster URL if available
 		if tmdbID.Valid {
 			item.TMDBID = int(tmdbID.Int64)
@@ -644,26 +645,26 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 
 	// Get additional cache statistics for metadata, TMDB, and Trakt
 	var metadataCount, traktSearchCount, tmdbDetailsCount int
-	
+
 	// Count metadata cache entries
 	if err := h.database.QueryRow("SELECT COUNT(*) FROM metadata_cache").Scan(&metadataCount); err != nil {
 		log.Warnf("Cache UI: Failed to get metadata count: %v", err)
 		metadataCount = 0
 	}
-	
+
 	// Count Trakt search cache entries
 	if err := h.database.QueryRow("SELECT COUNT(*) FROM metadata_cache WHERE cache_type = 'trakt_search'").Scan(&traktSearchCount); err != nil {
 		log.Warnf("Cache UI: Failed to get Trakt search count: %v", err)
 		traktSearchCount = 0
 	}
-	
+
 	// Count TMDB details in precached_content
 	if err := h.database.QueryRow("SELECT COUNT(*) FROM precached_content WHERE tmdb_details IS NOT NULL").Scan(&tmdbDetailsCount); err != nil {
 		log.Warnf("Cache UI: Failed to get TMDB details count: %v", err)
 		tmdbDetailsCount = 0
 	}
-	
-	log.Debugf("Cache UI: Additional stats - metadata: %d, trakt_search: %d, tmdb_details: %d", 
+
+	log.Debugf("Cache UI: Additional stats - metadata: %d, trakt_search: %d, tmdb_details: %d",
 		metadataCount, traktSearchCount, tmdbDetailsCount)
 
 	cacheStats.TotalMovies = movieCount
@@ -679,15 +680,15 @@ func (h *CacheUIHandler) HandleGetCacheStats(c *fiber.Ctx) error {
 			"retrieved_at": time.Now(),
 		},
 		"additional_caches": fiber.Map{
-			"metadata_cache_entries":    metadataCount,
+			"metadata_cache_entries":     metadataCount,
 			"trakt_search_cache_entries": traktSearchCount,
-			"tmdb_details_cached":       tmdbDetailsCount,
+			"tmdb_details_cached":        tmdbDetailsCount,
 			"cache_improvements": fiber.Map{
-				"tmdb_details_duration":     "7 days",
-				"trakt_popular_duration":    "7 days",
-				"trakt_search_duration":     "24 hours",
-				"cache_check_before_api":    true,
-				"database_persistence":      true,
+				"tmdb_details_duration":  "7 days",
+				"trakt_popular_duration": "7 days",
+				"trakt_search_duration":  "24 hours",
+				"cache_check_before_api": true,
+				"database_persistence":   true,
 			},
 		},
 	})
@@ -919,7 +920,7 @@ func (h *CacheUIHandler) HandleGetCachedContentDetail(c *fiber.Ctx) error {
 				Source:      "database",
 				HasCache:    true, // Already has cache since it's in torrent_cache
 			}
-			
+
 			// Use upsert to add/update the entry
 			if err := h.precacheService.GetPrecachedManager().UpsertSearchResults([]database.PrecachedContentItem{precachedItem}); err != nil {
 				log.Debugf("Cache UI: Failed to cache database item in precached_content: %v", err)
@@ -1256,7 +1257,7 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 
 	log.Debugf("Cache UI: Force refreshing cache for %s %s (%s) year %d", req.ContentType, req.Title, req.IMDBID, req.Year)
 
-	// Process cache request with force refresh (bypass existing cache check)
+	// Process cache request with force refresh
 	result, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
 		IMDBID:      normalizedID,
 		Title:       req.Title,
@@ -1306,9 +1307,44 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 	log.Infof("Cache UI: Force refreshing specific cache key: %s (converted to DB format: %s)", cacheKey, dbCacheKey)
 
 	// Get the existing cache entry to extract metadata
-	existingData, err := h.database.GetTorrentResults(dbCacheKey)
+	var existingData []byte
+	var err error
+
+	// Handle series group keys differently - they don't exist as direct cache entries
+	if strings.HasPrefix(dbCacheKey, "series_") && !strings.Contains(dbCacheKey, "_") {
+		// This is a series group key like "series_tt1234567"
+		// Find an existing episode cache entry for this series
+		seriesIMDB := strings.TrimPrefix(dbCacheKey, "series_")
+		debugRows, err := h.database.Query(convertSQLToPostgres(`SELECT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE 'series_%' LIMIT 1`), seriesIMDB)
+		if err != nil {
+			log.Errorf("Cache UI: Failed to query series episodes for %s: %v", seriesIMDB, err)
+			return c.Status(404).JSON(fiber.Map{
+				"error": "No cached episodes found for this series",
+			})
+		}
+		defer debugRows.Close()
+
+		var foundCacheKey string
+		if debugRows.Next() {
+			debugRows.Scan(&foundCacheKey)
+		}
+		debugRows.Close()
+
+		if foundCacheKey == "" {
+			log.Errorf("Cache UI: No episode cache entries found for series %s", seriesIMDB)
+			return c.Status(404).JSON(fiber.Map{
+				"error": "No cached episodes found for this series",
+			})
+		}
+
+		// Use the found episode cache key
+		dbCacheKey = foundCacheKey
+		log.Debugf("Cache UI: Using episode cache key %s for series refresh", dbCacheKey)
+	}
+
+	existingData, err = h.database.GetTorrentResults(dbCacheKey)
 	if err != nil {
-		log.Errorf("Cache UI: Failed to get existing cache data for %s: %v", cacheKey, err)
+		log.Errorf("Cache UI: Failed to get existing cache data for %s: %v", dbCacheKey, err)
 		return c.Status(404).JSON(fiber.Map{
 			"error": "Cache entry not found",
 		})
@@ -1389,7 +1425,7 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 
 	log.Infof("Cache UI: Refreshing %s %s (%s) year %d - Season: %d, Episode: %d", contentType, title, imdbID, year, season, episode)
 
-	// Process cache request with force refresh for this specific entry
+	// Process cache request with force refresh
 	result, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
 		IMDBID:      imdbID,
 		Title:       title,
@@ -1965,7 +2001,7 @@ PARSE_TORRENTS:
 				Source:      "database",
 				HasCache:    true, // Already has cache since it's in torrent_cache
 			}
-			
+
 			// Use upsert to add/update the entry
 			if err := h.precacheService.GetPrecachedManager().UpsertSearchResults([]database.PrecachedContentItem{precachedItem}); err != nil {
 				log.Debugf("Cache UI: Failed to cache database item in precached_content: %v", err)
@@ -2142,7 +2178,7 @@ func (h *CacheUIHandler) HandleSendTorrentToDownloader(c *fiber.Ctx) error {
 		log.Warnf("Failed to store download request record: %v", err)
 	}
 
-	// Attempt to send via cacheRequestService (bypass tag filters)
+	// Attempt to send via cacheRequestService
 	if h.cacheRequestService != nil {
 		if err := h.cacheRequestService.SendMagnetToDownloader(magnet, name); err == nil {
 			return c.JSON(fiber.Map{"status": "ok"})

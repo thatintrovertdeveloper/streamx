@@ -15,7 +15,6 @@ type CacheHandler struct {
 	traktCache        *database.TraktCache
 	getCacheStats     func() interface{}
 	clearIndexerCache func()
-	clearTagsCache    func()
 }
 
 // NewCacheHandler creates a new cache handler
@@ -24,14 +23,12 @@ func NewCacheHandler(
 	traktCache *database.TraktCache,
 	getCacheStats func() interface{},
 	clearIndexerCache func(),
-	clearTagsCache func(),
 ) *CacheHandler {
 	return &CacheHandler{
 		metadataService:   metadataService,
 		traktCache:        traktCache,
 		getCacheStats:     getCacheStats,
 		clearIndexerCache: clearIndexerCache,
-		clearTagsCache:    clearTagsCache,
 	}
 }
 
@@ -56,9 +53,6 @@ func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 	case "indexers":
 		ch.clearIndexerCache()
 		refreshed = append(refreshed, "indexers")
-	case "tags":
-		ch.clearTagsCache()
-		refreshed = append(refreshed, "tags")
 	case "metadata":
 		ch.metadataService.ClearMetadataCache()
 		refreshed = append(refreshed, "metadata")
@@ -67,13 +61,12 @@ func (ch *CacheHandler) HandleCacheRefresh(c *fiber.Ctx) error {
 		refreshed = append(refreshed, "trakt")
 	case "all":
 		ch.clearIndexerCache()
-		ch.clearTagsCache()
 		ch.metadataService.ClearMetadataCache()
 		ch.traktCache.ClearCache()
-		refreshed = []string{"indexers", "tags", "metadata", "trakt"}
+		refreshed = []string{"indexers", "metadata", "trakt"}
 	default:
 		return c.Status(400).JSON(fiber.Map{
-			"error": "Invalid cache type. Use: indexers, tags, metadata, trakt, or all",
+			"error": "Invalid cache type. Use: indexers, metadata, trakt, or all",
 		})
 	}
 

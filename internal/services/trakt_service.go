@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -35,7 +36,6 @@ type TraktService struct {
 	cinemetaClient           *cinemeta.CineMeta
 	backgroundOnce           sync.Once
 	backgroundStopFn         func()
-	defaultProwlarrTags      []int
 	precacheMutex            sync.Mutex
 	precacheRunning          bool
 	precacheStartTime        time.Time
@@ -481,7 +481,6 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		cacheOptimizationService: cacheOptimizationService,
 		seriesService:            NewSeriesService(), // Will be updated with episode discovery services
 		cinemetaClient:           cinemetaClient,
-		defaultProwlarrTags:      []int{},
 		workerPool:               workerPool,
 		filteringService:         GetFilteringService(),
 		moviePipeline:            nil, // Will be set when user data is available
@@ -540,22 +539,6 @@ func (ts *TraktService) SetTraktCache(cache *database.TraktCache) {
 		return
 	}
 	ts.traktCache = cache
-}
-
-func (ts *TraktService) SetDefaultProwlarrTags(tags []int) {
-	if ts == nil {
-		return
-	}
-	ts.defaultProwlarrTags = tags
-}
-
-func (ts *TraktService) resolveProwlarrTags() []int {
-	if len(ts.defaultProwlarrTags) > 0 {
-		return append([]int(nil), ts.defaultProwlarrTags...)
-	}
-
-	log.Debugf("Trakt Service: No default Prowlarr tags configured")
-	return []int{}
 }
 
 func (ts *TraktService) StopBackgroundTasks() {
@@ -1735,8 +1718,6 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)%s", title, imdbID, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
-	requestedTags := ts.resolveProwlarrTags()
-
 	// Note: Cache freshness check already done above (lines 1449-1460)
 	// If we reach here, cache is either stale (>= 30 days) or doesn't exist, so proceed with search
 
@@ -1748,11 +1729,23 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 	} else {
 		log.Warnf("Trakt Service: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
 	}
-	torrents, err := ts.prowlarrClient.SearchMoviesByTags(searchQuery, requestedTags)
+	// Get all indexers and search each one
+	allIndexers, err := ts.prowlarrClient.GetAllIndexers()
 	if err != nil {
-		log.Warnf("Trakt Service: Failed to search torrents for %s: %v", title, err)
+		log.Errorf("Trakt: Failed to get indexers: %v", err)
 		return false
 	}
+
+	allTorrents := make([]*prowlarr.Torrent, 0)
+	for _, indexer := range allIndexers {
+		indexerTorrents, searchErr := ts.prowlarrClient.SearchMoviesTorrents(indexer, searchQuery)
+		if searchErr != nil {
+			log.Warnf("Trakt: Failed to search indexer %s: %v", indexer.Name, searchErr)
+			continue
+		}
+		allTorrents = append(allTorrents, indexerTorrents...)
+	}
+	torrents := allTorrents
 
 	if len(torrents) == 0 {
 		log.Debugf("Trakt Service: No torrents found for %s", title)
@@ -2031,13 +2024,24 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 
 		// Use improved search query with year (if available) for better precision
 		searchQuery := ts.buildImprovedSearchQuery(title, year)
-		requestedTags := ts.resolveProwlarrTags()
 
-		results, err := ts.prowlarrClient.SearchSeriesByTags(searchQuery, requestedTags)
+		// Get all indexers and search each one for series
+		allIndexers, err := ts.prowlarrClient.GetAllIndexers()
 		if err != nil {
-			log.Errorf("Trakt Service: Failed to search series torrents for %s: %v", title, err)
+			log.Errorf("Trakt: Failed to get indexers: %v", err)
 			return false
 		}
+
+		allSeriesTorrents := make([]*prowlarr.Torrent, 0)
+		for _, indexer := range allIndexers {
+			indexerTorrents, searchErr := ts.prowlarrClient.SearchSeriesTorrents(indexer, searchQuery)
+			if searchErr != nil {
+				log.Warnf("Trakt: Failed to search indexer %s: %v", indexer.Name, searchErr)
+				continue
+			}
+			allSeriesTorrents = append(allSeriesTorrents, indexerTorrents...)
+		}
+		results := allSeriesTorrents
 		allTorrents = results
 	}
 
@@ -2711,7 +2715,62 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 		log.Infof("Trakt Service: Cache statistics after pre-cache - %v", stats)
 	}
 
-	// Cache optimization and cleanup removed - now available on-demand via UI/API
+	// Trigger comprehensive Full DB Prune after nightly precache completes
+	// Use the same endpoint as the settings UI button (/cache/prune-apply)
+	log.Info("Trakt Service: Triggering comprehensive Full DB Prune after nightly precache")
+
+	// Create a channel to wait for the prune job to complete
+	pruneDone := make(chan error, 1)
+
+	// Use worker pool to make HTTP request to the prune endpoint
+	job := utils.NewSimpleJob("full_db_prune", func() error {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Errorf("Trakt Service: Panic in Full DB Prune HTTP request: %v", r)
+				pruneDone <- r.(error)
+			}
+		}()
+
+		log.Info("Trakt Service: Making HTTP request to /cache/prune-apply endpoint")
+
+		// Make HTTP request to the same endpoint the UI button uses
+		// This ensures we use exactly the same logic and configuration
+		resp, err := http.Post("http://localhost:7000/cache/prune-apply", "application/json", nil)
+		if err != nil {
+			log.Errorf("Trakt Service: Failed to call /cache/prune-apply endpoint: %v", err)
+			pruneDone <- err
+			return err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != 202 {
+			err := fmt.Errorf("prune endpoint returned status %d", resp.StatusCode)
+			log.Errorf("Trakt Service: %v", err)
+			pruneDone <- err
+			return err
+		}
+
+		log.Info("Trakt Service: Full DB Prune HTTP request completed successfully")
+		pruneDone <- nil
+		return nil
+	}, nil)
+
+	if err := ts.workerPool.SubmitJob(job); err != nil {
+		log.Errorf("Trakt Service: Failed to submit Full DB Prune HTTP request job: %v", err)
+	} else {
+		log.Info("Trakt Service: Full DB Prune HTTP request job submitted successfully to worker pool")
+
+		// Wait for the prune job to complete before declaring nightly precache as fully finished
+		log.Info("Trakt Service: Waiting for Full DB Prune to complete...")
+		pruneErr := <-pruneDone
+		if pruneErr != nil {
+			log.Errorf("Trakt Service: Full DB Prune completed with error: %v", pruneErr)
+		} else {
+			log.Info("Trakt Service: Full DB Prune completed successfully")
+		}
+	}
+
+	log.Info("Trakt Service: Nightly precache process (including prune) fully completed")
 }
 
 // StartNightlyPreCaching starts the nightly pre-caching scheduler

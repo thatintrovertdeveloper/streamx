@@ -67,7 +67,6 @@ type cachedIndexers struct {
 type UserDataInterface interface {
 	GetProwlarrURL() string
 	GetProwlarrAPIKey() string
-	GetProwlarrTags() string
 	GetMinResolution() string
 	GetMaxResolution() string
 	GetMinSize() string

@@ -100,13 +100,12 @@ func (ts *TorrentService) SetCleanupInterval(d time.Duration) {
 }
 
 // SourceFromContextWithUserData creates a source function for the pipeline
-func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData interface{}, prowlarrClient *prowlarr.Prowlarr, prowlarrURL, prowlarrAPIKey, prowlarrTags, decodedContentID string) func() ([]*StreamRecord, error) {
+func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData interface{}, prowlarrClient *prowlarr.Prowlarr, prowlarrURL, prowlarrAPIKey, decodedContentID string) func() ([]*StreamRecord, error) {
 	return func() ([]*StreamRecord, error) {
 		// Cast userData to the interface we need
 		userDataInterface, ok := userData.(interface {
 			GetProwlarrURL() string
 			GetProwlarrAPIKey() string
-			GetProwlarrTags() string
 		})
 		if !ok {
 			return nil, errors.New("invalid user data interface")
@@ -115,7 +114,6 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		// Use final configuration values (environment + UI overrides)
 		finalProwlarrURL := userDataInterface.GetProwlarrURL()
 		finalProwlarrAPIKey := userDataInterface.GetProwlarrAPIKey()
-		prowlarrTags := userDataInterface.GetProwlarrTags()
 
 		// If UI values are empty, use environment variables
 		if finalProwlarrURL == "" && prowlarrURL != "" {
@@ -124,8 +122,6 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 		if finalProwlarrAPIKey == "" && prowlarrAPIKey != "" {
 			finalProwlarrAPIKey = prowlarrAPIKey
 		}
-		// Use prowlarrTags directly if needed
-		_ = prowlarrTags // Avoid unused variable warning
 
 		var finalProwlarrClient *prowlarr.Prowlarr
 
@@ -237,75 +233,11 @@ func (ts *TorrentService) FetchMetaInfo(r *StreamRecord) (*StreamRecord, error) 
 	return r, nil
 }
 
-// SearchDirectlyWithTags performs direct search using tags
-func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamRecord, error) {
+// SearchDirectly performs direct search
+func (ts *TorrentService) SearchDirectly(r *StreamRecord) ([]*StreamRecord, error) {
 	log.Debugf("Pipeline: Starting direct search for %s: %s", r.ContentType, r.MetaInfo.Name)
 
-	userDataInterface, ok := r.UserData.(interface {
-		GetProwlarrTags() string
-	})
-	if !ok {
-		return []*StreamRecord{}, errors.New("invalid user data interface")
-	}
-
-	// Parse user tags (support both names and IDs)
-	var requestedTags []int
-	if userDataInterface.GetProwlarrTags() != "" {
-		// We still need to resolve tag names to IDs, but only fetch tags when needed
-		log.Debugf("Pipeline: Resolving tags from user input: %s", userDataInterface.GetProwlarrTags())
-
-		tagStrs := strings.Split(userDataInterface.GetProwlarrTags(), ",")
-		for _, tagStr := range tagStrs {
-			tagStr = strings.TrimSpace(tagStr)
-			if tagStr == "" {
-				continue
-			}
-
-			// Try to parse as number first
-			if tagID, err := strconv.Atoi(tagStr); err == nil {
-				requestedTags = append(requestedTags, tagID)
-				log.Debugf("Pipeline: Added tag ID %d from user input", tagID)
-			} else {
-				// Need to resolve name to ID - fetch tags only when needed
-				allTags := ts.cacheService.GetCachedTags()
-				if allTags == nil {
-					log.Debugf("Pipeline: Tag cache miss, fetching tags from Prowlarr for name resolution")
-					fetchedTags, fetchErr := r.Prowlarr.GetAllTags()
-					if fetchErr != nil {
-						log.Warnf("Pipeline: Failed to load tags from Prowlarr: %v", fetchErr)
-						continue
-					}
-					allTags = fetchedTags
-					if ts.cacheService != nil {
-						ts.cacheService.CacheTags(allTags)
-					}
-				}
-
-				// Find tag by name
-				found := false
-				for _, tag := range allTags {
-					if strings.EqualFold(tag.Label, tagStr) {
-						requestedTags = append(requestedTags, tag.ID)
-						log.Debugf("Pipeline: Resolved tag name '%s' to ID %d", tagStr, tag.ID)
-						found = true
-						break
-					}
-				}
-				if !found {
-					log.Warnf("Pipeline: Unknown tag name '%s'", tagStr)
-				}
-			}
-		}
-
-		if len(requestedTags) == 0 {
-			log.Errorf("Pipeline: No valid tags found from user input '%s'", userDataInterface.GetProwlarrTags())
-			return []*StreamRecord{}, nil
-		}
-
-		log.Debugf("Pipeline: Using tag filter with IDs: %v", requestedTags)
-	} else {
-		log.Debugf("Pipeline: No tags specified, using all enabled indexers")
-	}
+	log.Debugf("Pipeline: Using all enabled indexers")
 
 	// Check cache first before querying Prowlarr
 	if ts.database != nil {
@@ -379,20 +311,36 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 		}
 	}
 
-	// Search torrents using tags
+	// Search torrents using all indexers
 	var torrents []*prowlarr.Torrent
-	var err error
 
 	// Build improved search query with IMDB ID and year for better precision
 	searchQuery := ts.buildImprovedSearchQuery(r.MetaInfo.Name, r.MetaInfo.FromYear)
 
-	if r.ContentType == "movie" {
-		// Use single query across all indexers for movies
-		torrents, err = r.Prowlarr.SearchMoviesByTags(searchQuery, requestedTags)
-	} else {
-		// Use single query across all indexers for series
-		torrents, err = r.Prowlarr.SearchSeriesByTags(searchQuery, requestedTags)
+	// Get all indexers and search each one
+	allIndexers, err := r.Prowlarr.GetAllIndexers()
+	if err != nil {
+		log.Errorf("Pipeline: Failed to get indexers: %v", err)
+		return []*StreamRecord{}, nil
 	}
+
+	allTorrents := make([]*prowlarr.Torrent, 0)
+	for _, indexer := range allIndexers {
+		var indexerTorrents []*prowlarr.Torrent
+		if r.ContentType == "movie" {
+			indexerTorrents, err = r.Prowlarr.SearchMoviesTorrents(indexer, searchQuery)
+		} else {
+			indexerTorrents, err = r.Prowlarr.SearchSeriesTorrents(indexer, searchQuery)
+		}
+
+		if err != nil {
+			log.Warnf("Pipeline: Failed to search indexer %s: %v", indexer.Name, err)
+			continue
+		}
+
+		allTorrents = append(allTorrents, indexerTorrents...)
+	}
+	torrents = allTorrents
 
 	if err != nil {
 		log.Errorf("Pipeline: Failed to search torrents: %v", err)
@@ -417,7 +365,7 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 			return nil
 		}
 		if idx, ok := indexersByID[indexerID]; ok {
-			if len(idx.Tags) > 0 || attemptedLiveIndexerFetch {
+			if attemptedLiveIndexerFetch {
 				return idx
 			}
 		}
@@ -425,7 +373,7 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 			attemptedLiveIndexerFetch = true
 			liveIndexers, fetchErr := r.Prowlarr.GetAllIndexers()
 			if fetchErr != nil {
-				log.Warnf("Pipeline: Failed to refresh indexers for tag search: %v", fetchErr)
+				log.Warnf("Pipeline: Failed to refresh indexers: %v", fetchErr)
 				return nil
 			}
 			for _, idx := range liveIndexers {
@@ -461,30 +409,13 @@ func (ts *TorrentService) SearchDirectlyWithTags(r *StreamRecord) ([]*StreamReco
 		}
 		matchedIndexer := resolveIndexer(torrent.IndexerId)
 		if matchedIndexer != nil {
-			if len(requestedTags) > 0 {
-				hasMatch := false
-				for _, idxTag := range matchedIndexer.Tags {
-					for _, reqTag := range requestedTags {
-						if idxTag == reqTag {
-							hasMatch = true
-							break
-						}
-					}
-					if hasMatch {
-						break
-					}
-				}
-				if !hasMatch {
-					log.Debugf("Pipeline: Skipping torrent %s - indexer %s lacks required tags %v", torrent.Title, matchedIndexer.Name, requestedTags)
-					continue
-				}
-			}
+			// Accept all torrents from enabled indexers
 			newRecord.Indexer = matchedIndexer
 		} else {
 			log.Debugf("Pipeline: Unable to resolve indexer for torrent %s (indexerId=%d)", torrent.Title, torrent.IndexerId)
-			if len(requestedTags) > 0 {
-				// Without indexer metadata we cannot satisfy the tag filter, so skip
-				log.Debugf("Pipeline: Skipping torrent %s due to missing indexer metadata for requested tags", torrent.Title)
+			if false {
+				// Skip torrents without indexer metadata
+				log.Debugf("Pipeline: Skipping torrent %s due to missing indexer metadata", torrent.Title)
 				continue
 			}
 		}
@@ -531,83 +462,13 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		allIndexers = liveIndexers
 	}
 
-	log.Debugf("Pipeline: Found %d indexers, filtering by tags and status", len(allIndexers))
+	log.Debugf("Pipeline: Found %d indexers", len(allIndexers))
 
-	userDataInterface, ok := r.UserData.(interface {
-		GetProwlarrTags() string
-	})
-	if !ok {
-		return []*StreamRecord{}, errors.New("invalid user data interface")
-	}
+	log.Debugf("Pipeline: Using all enabled indexers")
 
-	// Parse requested tags from user data (support both names and IDs)
-	var requestedTags []int
-	var hasTagFilter bool
-	if userDataInterface.GetProwlarrTags() != "" {
-		hasTagFilter = true
-		// Get all tags from Prowlarr to resolve names to IDs (try cache first)
-		allTags := ts.cacheService.GetCachedTags()
-		if allTags == nil {
-			log.Debugf("Pipeline: No cached tags found, fetching fresh tags from Prowlarr")
-			var err error
-			allTags, err = r.Prowlarr.GetAllTags()
-			if err != nil {
-				log.Warnf("Pipeline: Failed to load tags from Prowlarr, falling back to ID-only parsing: %v", err)
-				allTags = []*prowlarr.Tag{}
-			} else {
-				log.Debugf("Pipeline: Fetched %d tags from Prowlarr, caching for future use", len(allTags))
-				ts.cacheService.CacheTags(allTags)
-			}
-		} else {
-			log.Debugf("Pipeline: Using %d cached tags (performance optimization)", len(allTags))
-		}
-
-		// Parse comma-separated tags (support both names and IDs)
-		tagStrs := strings.Split(userDataInterface.GetProwlarrTags(), ",")
-		for _, tagStr := range tagStrs {
-			tagStr = strings.TrimSpace(tagStr)
-			if tagStr == "" {
-				continue
-			}
-
-			// Try parsing as ID first
-			if tagID, err := strconv.Atoi(tagStr); err == nil {
-				requestedTags = append(requestedTags, tagID)
-				log.Debugf("Pipeline: Added tag by ID: %d", tagID)
-			} else {
-				// Try to find by name
-				for _, tag := range allTags {
-					if strings.EqualFold(tag.Label, tagStr) {
-						requestedTags = append(requestedTags, tag.ID)
-						log.Debugf("Pipeline: Resolved tag name '%s' to ID: %d", tagStr, tag.ID)
-						goto nextTag
-					}
-				}
-				log.Warnf("Pipeline: Tag '%s' not found in Prowlarr (available: %v)", tagStr, func() []string {
-					var names []string
-					for _, t := range allTags {
-						names = append(names, t.Label)
-					}
-					return names
-				}())
-			nextTag:
-			}
-		}
-
-		if len(requestedTags) > 0 {
-			log.Debugf("Pipeline: Filtering indexers by resolved tag IDs: %v", requestedTags)
-		} else {
-			log.Errorf("Pipeline: No valid tags found from specified filter '%s' - returning no results", userDataInterface.GetProwlarrTags())
-			return []*StreamRecord{}, nil
-		}
-	} else {
-		log.Debugf("Pipeline: No tag filter specified, using all indexers")
-	}
-
-	// Filter indexers by enabled status and tags
+	// Filter indexers by enabled status only
 	var records []*StreamRecord
 	enabledCount := 0
-	tagFilteredCount := 0
 
 	for _, indexer := range allIndexers {
 		if !indexer.Enable {
@@ -616,30 +477,7 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		}
 		enabledCount++
 
-		// Apply tag filtering if specified
-		if hasTagFilter {
-			hasMatchingTag := false
-			for _, indexerTag := range indexer.Tags {
-				for _, requestedTag := range requestedTags {
-					if indexerTag == requestedTag {
-						hasMatchingTag = true
-						break
-					}
-				}
-				if hasMatchingTag {
-					break
-				}
-			}
-
-			if !hasMatchingTag {
-				log.Debugf("Pipeline: Skipping indexer %s - no matching tags (has: %v, want: %v)",
-					indexer.Name, indexer.Tags, requestedTags)
-				continue
-			}
-		}
-		tagFilteredCount++
-
-		log.Debugf("Pipeline: Adding indexer to search queue - %s (tags: %v)", indexer.Name, indexer.Tags)
+		log.Debugf("Pipeline: Adding indexer to search queue - %s", indexer.Name)
 
 		// Create a search record for this indexer
 		newRecord := &StreamRecord{
@@ -658,8 +496,7 @@ func (ts *TorrentService) FanOutToAllIndexers(r *StreamRecord) ([]*StreamRecord,
 		records = append(records, newRecord)
 	}
 
-	log.Debugf("Pipeline: Tag filtering results - %d enabled, %d tag-filtered, %d selected",
-		enabledCount, tagFilteredCount, len(records))
+	log.Debugf("Pipeline: Filtering results - %d enabled indexers, %d selected for search", enabledCount, len(records))
 
 	log.Debugf("Pipeline: Created %d search tasks from %d selected indexers", len(records), enabledCount)
 	return records, nil
@@ -1249,9 +1086,8 @@ func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
 	}
 }
 
-// DownloadBestTorrentWithTags sends the best torrent to Transmission for downloading (tag filtering removed)
-// Kept for backward compatibility - now just calls SendTorrent
-func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
+// DownloadBestTorrentFromRecord sends the best torrent to Transmission for downloading
+func (ts *TorrentService) DownloadBestTorrentFromRecord(record *StreamRecord) {
 	if record.Torrent == nil || record.Torrent.InfoHash == "" {
 		log.Warnf("Cannot download torrent - missing torrent or infoHash")
 		return
@@ -1260,12 +1096,11 @@ func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", record.Torrent.InfoHash, record.Torrent.Title)
 	log.Infof("Downloading torrent: %s", record.Torrent.Title)
 
-	// Download tag filtering removed - all downloads allowed if Transmission is configured
 	if ts.transmissionService == nil {
 		log.Warnf("Transmission service not available")
 		return
 	}
-	
+
 	if err := ts.transmissionService.SendTorrent(magnetURL, record.Torrent.Title); err != nil {
 		log.Errorf("Failed to send torrent to Transmission: %v", err)
 	} else {
@@ -1273,7 +1108,7 @@ func (ts *TorrentService) DownloadBestTorrentWithTags(record *StreamRecord) {
 	}
 }
 
-// DownloadBestTorrentWithMagnet sends a magnet directly to Transmission (no tag filtering)
+// DownloadBestTorrentWithMagnet sends a magnet directly to Transmission
 func (ts *TorrentService) DownloadBestTorrentWithMagnet(magnetURL, name string) {
 	if ts.transmissionService == nil {
 		log.Warnf("Transmission service not available")

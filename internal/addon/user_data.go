@@ -15,7 +15,6 @@ type UserData struct {
 // Interface methods for torrent service compatibility
 func (ud *UserData) GetProwlarrURL() string    { return ud.getUserConfig().ProwlarrURL }
 func (ud *UserData) GetProwlarrAPIKey() string { return ud.getUserConfig().ProwlarrAPIKey }
-func (ud *UserData) GetProwlarrTags() string   { return ud.getUserConfig().ProwlarrTags }
 func (ud *UserData) GetMinResolution() string  { return strconv.Itoa(ud.getUserConfig().MinResolution) }
 func (ud *UserData) GetMaxResolution() string  { return strconv.Itoa(ud.getUserConfig().MaxResolution) }
 func (ud *UserData) GetMinSize() string {

@@ -49,7 +49,6 @@ type Addon struct {
 	prowlarrClient *prowlarr.Prowlarr
 	prowlarrURL    string
 	prowlarrAPIKey string
-	prowlarrTags   string
 	traktClient    *trakt.Trakt
 	tmdbAPIKey     string
 
@@ -120,10 +119,6 @@ func (add *Addon) HasDefaultSearchSettings() bool {
 	return add.defaultUserData != nil
 }
 
-func (add *Addon) GetProwlarrTags() string {
-	return add.prowlarrTags
-}
-
 // Expose internal services to other packages that wire them (e.g. main -> handlers)
 func (add *Addon) GetDatabase() *database.Database             { return add.database }
 func (add *Addon) GetCacheService() *services.CacheService     { return add.cacheService }
@@ -182,7 +177,7 @@ func (add *Addon) RegisterProwlarrPropagation(cb func(*prowlarr.Prowlarr)) {
 }
 
 // SetProwlarr updates the Prowlarr client and related fields
-func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
+func (add *Addon) SetProwlarr(url string, apiKey string) {
 	if url == "" || apiKey == "" {
 		log.Warn("Addon: SetProwlarr called with empty url or apiKey; ignoring")
 		return
@@ -198,8 +193,7 @@ func (add *Addon) SetProwlarr(url string, apiKey string, tags string) {
 
 	add.prowlarrURL = url
 	add.prowlarrAPIKey = apiKey
-	add.prowlarrTags = strings.TrimSpace(tags)
-	log.Infof("Addon: Prowlarr updated successfully (tags=%s)", add.prowlarrTags)
+	log.Infof("Addon: Prowlarr updated successfully")
 
 	// Propagate the new client to services that hold a reference
 	add.PropagateProwlarr()
@@ -1212,7 +1206,6 @@ func (add *Addon) HandleGetConfig(c *fiber.Ctx) error {
 		"prowlarr": fiber.Map{
 			"url":     add.prowlarrURL,
 			"apiKey":  mask(add.prowlarrAPIKey),
-			"tags":    add.prowlarrTags,
 			"enabled": add.prowlarrClient != nil,
 		},
 		"trakt": fiber.Map{
@@ -1231,18 +1224,10 @@ func (add *Addon) HandleGetConfig(c *fiber.Ctx) error {
 // Validation is now handled in the YAML endpoint in main.go
 
 // Debug config endpoints
-// HandleDebugDownloadConfig - DEPRECATED: Download tag filtering removed
-func (add *Addon) HandleDebugDownloadConfig(c *fiber.Ctx) error {
-	return c.Status(410).JSON(fiber.Map{
-		"status":  "deprecated",
-		"message": "Download tag filtering has been removed. All downloads are allowed if Transmission is configured.",
-	})
-}
 
 func (add *Addon) HandleDebugConfig(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"prowlarr_url":        add.prowlarrURL,
-		"prowlarr_tags":       add.prowlarrTags,
 		"prowlarr_configured": add.prowlarrClient != nil,
 		"trakt_configured":    add.traktClient != nil,
 		"log_level":           currentAddonLogLevel.String(),
@@ -2047,9 +2032,6 @@ func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 	case "indexers":
 		add.cacheService.ClearIndexerCache()
 		refreshed = append(refreshed, "indexers")
-	case "tags":
-		add.cacheService.ClearTagsCache()
-		refreshed = append(refreshed, "tags")
 	case "metadata":
 		add.metadataService.ClearMetadataCache()
 		refreshed = append(refreshed, "metadata")
@@ -2058,13 +2040,12 @@ func (add *Addon) HandleCacheRefresh(c *fiber.Ctx) error {
 		refreshed = append(refreshed, "trakt")
 	case "all":
 		add.cacheService.ClearIndexerCache()
-		add.cacheService.ClearTagsCache()
 		add.metadataService.ClearMetadataCache()
 		add.traktCache.ClearCache()
-		refreshed = []string{"indexers", "tags", "metadata", "trakt"}
+		refreshed = []string{"indexers", "metadata", "trakt"}
 	default:
 		return c.Status(400).JSON(fiber.Map{
-			"error": "Invalid cache type. Use: indexers, tags, metadata, trakt, or all",
+			"error": "Invalid cache type. Use: indexers, metadata, trakt, or all",
 		})
 	}
 
@@ -2401,22 +2382,6 @@ func (add *Addon) HandleRepruneCacheKey(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"status": "ok", "cacheKey": body.CacheKey, "pruned": pruned, "original": orig})
 }
 
-// HandleGetDownloadTags - DEPRECATED: Download tag filtering removed
-func (add *Addon) HandleGetDownloadTags(c *fiber.Ctx) error {
-	return c.Status(410).JSON(fiber.Map{
-		"status":  "deprecated",
-		"message": "Download tag filtering has been removed. All downloads are allowed if Transmission is configured.",
-	})
-}
-
-// HandleSetDownloadTags - DEPRECATED: Download tag filtering removed
-func (add *Addon) HandleSetDownloadTags(c *fiber.Ctx) error {
-	return c.Status(410).JSON(fiber.Map{
-		"status":  "deprecated",
-		"message": "Download tag filtering has been removed. All downloads are allowed if Transmission is configured.",
-	})
-}
-
 func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	contentType := c.Params("type")
 	contentIDRaw := c.Params("id")
@@ -2445,12 +2410,6 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				}
 			} else {
 				userData = NewUserDataWithDefaults()
-			}
-			// Use environment tags if available
-			if add.prowlarrTags != "" {
-				userConfig := userData.GetUserConfig()
-				userConfig.ProwlarrTags = add.prowlarrTags
-				log.Infof("Config: Using environment tags: %s", add.prowlarrTags)
 			}
 		} else {
 			log.Warnf("Config: No environment configuration available, requiring UI setup")
@@ -2531,7 +2490,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Starting torrent service pipeline execution with %ds timeout", timeoutSeconds)
 
 		// Execute the pipeline using torrent service methods
-		sourceFunc := add.torrentService.SourceFromContextWithUserData(c, userData, add.prowlarrClient, add.prowlarrURL, add.prowlarrAPIKey, add.prowlarrTags, contentID)
+		sourceFunc := add.torrentService.SourceFromContextWithUserData(c, userData, add.prowlarrClient, add.prowlarrURL, add.prowlarrAPIKey, contentID)
 
 		// Get initial stream records
 		sourceRecords, err := sourceFunc()
@@ -2565,7 +2524,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				unfilteredRecords = []*streamRecord{}
 			} else {
 				// Search for torrents
-				searchResults, err := add.torrentService.SearchDirectlyWithTags(enrichedRecord)
+				searchResults, err := add.torrentService.SearchDirectly(enrichedRecord)
 				if err != nil {
 					log.Errorf("Pipeline: Failed to search torrents: %v", err)
 					unfilteredRecords = []*streamRecord{}
@@ -3157,12 +3116,6 @@ func parseUserData(add *Addon, c *fiber.Ctx) (*UserData, error) {
 	log.Infof("Parsed user data: ProwlarrURL=%s, ProwlarrAPIKey=%s",
 		userConfig.ProwlarrURL,
 		userConfig.ProwlarrAPIKey)
-
-	// If tags were not supplied via user data, fall back to environment/YAML tags
-	if strings.TrimSpace(userConfig.ProwlarrTags) == "" && strings.TrimSpace(add.prowlarrTags) != "" {
-		userConfig.ProwlarrTags = add.prowlarrTags
-		log.Infof("Using fallback Prowlarr tags from configuration: %s", add.prowlarrTags)
-	}
 
 	// Determine final configuration (environment variables + UI overrides)
 	finalProwlarrURL := userConfig.ProwlarrURL

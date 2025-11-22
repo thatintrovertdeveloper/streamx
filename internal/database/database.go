@@ -37,7 +37,7 @@ type Database struct {
 // NewWithDSN creates and initializes a PostgreSQL database using a DSN (connection string)
 func NewWithDSN(dsn string) (*Database, error) {
 	log.Infof("database.NewWithDSN: dsn=%s", dsn)
-	
+
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %v", err)
@@ -51,8 +51,8 @@ func NewWithDSN(dsn string) (*Database, error) {
 	// Configure connection pool to prevent "too many clients" errors
 	// PostgreSQL default max_connections is typically 100
 	// Set max open connections to a safe limit (leave room for other connections)
-	db.SetMaxOpenConns(25)  // Maximum number of open connections to the database
-	db.SetMaxIdleConns(5)   // Maximum number of connections in the idle connection pool
+	db.SetMaxOpenConns(25)                 // Maximum number of open connections to the database
+	db.SetMaxIdleConns(5)                  // Maximum number of connections in the idle connection pool
 	db.SetConnMaxLifetime(5 * time.Minute) // Maximum amount of time a connection may be reused
 	db.SetConnMaxIdleTime(1 * time.Minute) // Maximum amount of time a connection may be idle
 
@@ -83,7 +83,7 @@ func New(dbPath string) (*Database, error) {
 	if dbPath == "" || strings.HasPrefix(dbPath, "postgres://") || strings.HasPrefix(dbPath, "postgresql://") {
 		return NewFromEnv()
 	}
-	
+
 	// For non-DSN paths, use environment defaults
 	return NewFromEnv()
 }
@@ -94,14 +94,14 @@ func NewFromEnv() (*Database, error) {
 	if postgresDSN := os.Getenv("DATABASE_URL"); postgresDSN != "" {
 		return NewWithDSN(postgresDSN)
 	}
-	
+
 	// Check for individual PostgreSQL settings
 	postgresHost := os.Getenv("POSTGRES_HOST")
 	postgresUser := os.Getenv("POSTGRES_USER")
 	postgresPassword := os.Getenv("POSTGRES_PASSWORD")
 	postgresDB := os.Getenv("POSTGRES_DB")
 	postgresPort := os.Getenv("POSTGRES_PORT")
-	
+
 	// Set defaults if not provided
 	if postgresHost == "" {
 		postgresHost = "postgres"
@@ -118,7 +118,7 @@ func NewFromEnv() (*Database, error) {
 	if postgresPort == "" {
 		postgresPort = "5432"
 	}
-	
+
 	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
 		postgresHost, postgresPort, postgresUser, postgresPassword, postgresDB)
 	return NewWithDSN(dsn)
@@ -161,7 +161,7 @@ func getOptimalCacheSize() int {
 func (d *Database) initialize() error {
 	// Create tables with PostgreSQL-specific schema
 	schemas := getPostgreSQLSchemas()
-	
+
 	// Create performance indexes
 	indexes := getPostgreSQLIndexes()
 
@@ -628,54 +628,54 @@ func (d *Database) HasTorrentResults(cacheKey string) bool {
 		var episodeCount int
 		countErr := d.db.QueryRow(`SELECT COUNT(*) FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' AND cache_key LIKE $2`,
 			seriesIMDB, "series_"+seriesIMDB+"_%").Scan(&episodeCount)
-			if countErr == nil && episodeCount > 0 {
-				log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
-				return true
-			}
+		if countErr == nil && episodeCount > 0 {
+			log.Debugf("Database: HasTorrentResults - Found %d episode entries for series %s", episodeCount, seriesIMDB)
+			return true
+		}
 
-			// Debug: Show what cache keys actually exist for this series
-			var sampleKeys []string
-			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, seriesIMDB)
-			if rows != nil {
-				defer rows.Close()
-				for rows.Next() {
-					var key string
-					if rows.Scan(&key) == nil {
-						sampleKeys = append(sampleKeys, key)
-					}
+		// Debug: Show what cache keys actually exist for this series
+		var sampleKeys []string
+		rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, seriesIMDB)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var key string
+				if rows.Scan(&key) == nil {
+					sampleKeys = append(sampleKeys, key)
 				}
-				if len(sampleKeys) > 0 {
-					log.Debugf("Database: HasTorrentResults - Sample cache keys for series %s: %v", seriesIMDB, sampleKeys)
-				} else {
-					log.Debugf("Database: HasTorrentResults - No cache entries found for series %s", seriesIMDB)
-				}
+			}
+			if len(sampleKeys) > 0 {
+				log.Debugf("Database: HasTorrentResults - Sample cache keys for series %s: %v", seriesIMDB, sampleKeys)
+			} else {
+				log.Debugf("Database: HasTorrentResults - No cache entries found for series %s", seriesIMDB)
 			}
 		}
+	}
 
 	// For movie cache keys, debug what cache keys actually exist for this IMDB ID
 	if strings.HasPrefix(cacheKey, "movie_") {
 		movieIMDB := strings.TrimPrefix(cacheKey, "movie_")
 
-			// Debug: Show what cache keys actually exist for this movie
-			var sampleKeys []string
-			rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, movieIMDB)
-			if rows != nil {
-				defer rows.Close()
-				for rows.Next() {
-					var key string
-					if rows.Scan(&key) == nil {
-						sampleKeys = append(sampleKeys, key)
-					}
-				}
-				if len(sampleKeys) > 0 {
-					log.Debugf("Database: HasTorrentResults - Sample cache keys for movie %s: %v", movieIMDB, sampleKeys)
-				} else {
-					log.Debugf("Database: HasTorrentResults - No cache entries found for movie %s", movieIMDB)
+		// Debug: Show what cache keys actually exist for this movie
+		var sampleKeys []string
+		rows, _ := d.db.Query(`SELECT DISTINCT cache_key FROM torrent_cache WHERE imdb_id = $1 AND scope = 'global' LIMIT 5`, movieIMDB)
+		if rows != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var key string
+				if rows.Scan(&key) == nil {
+					sampleKeys = append(sampleKeys, key)
 				}
 			}
+			if len(sampleKeys) > 0 {
+				log.Debugf("Database: HasTorrentResults - Sample cache keys for movie %s: %v", movieIMDB, sampleKeys)
+			} else {
+				log.Debugf("Database: HasTorrentResults - No cache entries found for movie %s", movieIMDB)
+			}
 		}
+	}
 
-		return false
+	return false
 }
 
 // ClearTorrentCache removes a specific cache entry
@@ -713,28 +713,28 @@ func (d *Database) normalizeIMDBID(imdbID string) string {
 		return ""
 	}
 
-    if strings.HasPrefix(imdbID, "tt") {
-        idPart := strings.TrimPrefix(imdbID, "tt")
-        // Must be all digits
-        if !regexp.MustCompile(`^\d+$`).MatchString(idPart) {
-            return ""
-        }
-        // Ensure proper 7+ digit format with leading zeros
-        if len(idPart) < 7 {
-            idPart = strings.Repeat("0", 7-len(idPart)) + idPart
-        }
-        return "tt" + idPart
-    }
+	if strings.HasPrefix(imdbID, "tt") {
+		idPart := strings.TrimPrefix(imdbID, "tt")
+		// Must be all digits
+		if !regexp.MustCompile(`^\d+$`).MatchString(idPart) {
+			return ""
+		}
+		// Ensure proper 7+ digit format with leading zeros
+		if len(idPart) < 7 {
+			idPart = strings.Repeat("0", 7-len(idPart)) + idPart
+		}
+		return "tt" + idPart
+	}
 
-    // Without prefix, only accept pure digits
-    if !regexp.MustCompile(`^\d+$`).MatchString(imdbID) {
-        return ""
-    }
-    // Add "tt" prefix and ensure 7+ digits with leading zeros
-    if len(imdbID) < 7 {
-        imdbID = strings.Repeat("0", 7-len(imdbID)) + imdbID
-    }
-    return "tt" + imdbID
+	// Without prefix, only accept pure digits
+	if !regexp.MustCompile(`^\d+$`).MatchString(imdbID) {
+		return ""
+	}
+	// Add "tt" prefix and ensure 7+ digits with leading zeros
+	if len(imdbID) < 7 {
+		imdbID = strings.Repeat("0", 7-len(imdbID)) + imdbID
+	}
+	return "tt" + imdbID
 }
 
 // summarizeTorrents parses torrent JSON and extracts summary fields
@@ -812,7 +812,7 @@ func (d *Database) extractSeasonEpisode(cacheKey, title string) (int, int) {
 			}
 		}
 	}
-	
+
 	// Fallback to parsing SxxEyy format from cacheKey or title
 	parse := func(s string) (int, int) {
 		re := regexp.MustCompile(`(?i)S(\d{1,2})E(\d{1,2})`)
@@ -1082,7 +1082,7 @@ func (d *Database) GetTraktStats() (map[string]interface{}, error) {
 
 // Specialized methods for metadata cache operations
 
-// SetMetadata stores metadata (CineMeta, indexers, tags)
+// SetMetadata stores metadata (CineMeta, indexers)
 func (d *Database) SetMetadata(cacheKey, cacheType string, content []byte) error {
 	metadata := map[string]string{
 		"cache_type": cacheType,
@@ -1180,7 +1180,7 @@ func (d *Database) GetMetadataStats() (map[string]interface{}, error) {
 	stats := make(map[string]interface{})
 
 	// Count entries by type
-	types := []string{"cinemeta", "indexers", "tags"}
+	types := []string{"cinemeta", "indexers"}
 	totalEntries := 0
 
 	for _, cacheType := range types {

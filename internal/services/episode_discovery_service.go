@@ -232,12 +232,23 @@ func (s *EpisodeDiscoveryService) GetSeriesSearchResults(seriesID string) ([]*pr
 	// Fetch fresh results using single query across all indexers (more efficient)
 	log.Debugf("EpisodeDiscovery: Fetching fresh series search results for %s", seriesName)
 
-	// Use SearchSeriesByTags for efficient single-query search across all indexers
-	allResults, err := s.prowlarrClient.SearchSeriesByTags(seriesName, []int{})
+	// Use indexer-based search across all configured indexers
+	allIndexers, err := s.prowlarrClient.GetAllIndexers()
 	if err != nil {
-		log.Errorf("EpisodeDiscovery: Failed to search series torrents for %s: %v", seriesName, err)
-		return nil, err
+		log.Errorf("Episode Discovery: Failed to get indexers: %v", err)
+		return []*prowlarr.Torrent{}, err
 	}
+
+	allTorrents := make([]*prowlarr.Torrent, 0)
+	for _, indexer := range allIndexers {
+		indexerTorrents, searchErr := s.prowlarrClient.SearchSeriesTorrents(indexer, seriesName)
+		if searchErr != nil {
+			log.Warnf("Episode Discovery: Failed to search indexer %s: %v", indexer.Name, searchErr)
+			continue
+		}
+		allTorrents = append(allTorrents, indexerTorrents...)
+	}
+	allResults := allTorrents
 
 	// Cache the results
 	s.seriesSearchCacheLock.Lock()

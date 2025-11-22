@@ -222,7 +222,7 @@ func main() {
 	// Final-stage consolidated logs for all main configurable services
 	// Prowlarr
 	if add.GetProwlarrClient() != nil {
-		log.Infof("Final: Prowlarr configured (client available), tags=%s", add.GetProwlarrTags())
+		log.Infof("Final: Prowlarr configured (client available)")
 	} else {
 		log.Infof("Final: Prowlarr not configured")
 	}
@@ -484,11 +484,7 @@ func logConfigurationStatus(yamlCfg map[string]interface{}) {
 		if prowlarrSection, ok := yamlCfg["prowlarr"].(map[string]interface{}); ok {
 			if url, ok := prowlarrSection["url"].(string); ok && url != "" {
 				if apiKey, ok := prowlarrSection["apiKey"].(string); ok && apiKey != "" {
-					tags := ""
-					if t, ok := prowlarrSection["tags"].(string); ok {
-						tags = t
-					}
-					log.Infof("Prowlarr: CONFIGURED (YAML) - URL: %s, Tags: %s", maskURL(url), tags)
+					log.Infof("Prowlarr: CONFIGURED (YAML) - URL: %s", maskURL(url))
 				}
 			}
 		} else {
@@ -593,7 +589,7 @@ func logConfigurationStatus(yamlCfg map[string]interface{}) {
 			log.Infof("Host IP: %s - will be used for SSL certificates if available", hostIP)
 		}
 
-		// Downloads configuration (tag filtering removed - all downloads allowed if Transmission configured)
+		// Downloads configuration
 		log.Infof("Downloads: Enabled (all downloads allowed if Transmission configured)")
 
 		log.Infof("Full YAML configuration loaded")
@@ -632,11 +628,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 			log.Debugf("Found Prowlarr section: %+v", prowlarr)
 			if url, _ := prowlarr["url"].(string); url != "" {
 				if apiKey, _ := prowlarr["apiKey"].(string); apiKey != "" {
-					tags := ""
-					if t, _ := prowlarr["tags"].(string); t != "" {
-						tags = t
-					}
-					add.SetProwlarr(url, apiKey, tags)
+					add.SetProwlarr(url, apiKey)
 					// Propagate the new client to services that hold a reference
 					add.PropagateProwlarr()
 					log.Infof("Applied Prowlarr configuration from YAML")
@@ -654,8 +646,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 	if !prowlarrConfigured {
 		if prowlarrURL := os.Getenv("PROWLARR_URL"); prowlarrURL != "" {
 			if prowlarrAPIKey := os.Getenv("PROWLARR_API_KEY"); prowlarrAPIKey != "" {
-				prowlarrTags := os.Getenv("PROWLARR_TAGS")
-				add.SetProwlarr(prowlarrURL, prowlarrAPIKey, prowlarrTags)
+				add.SetProwlarr(prowlarrURL, prowlarrAPIKey)
 				// Propagate the new client to services that hold a reference
 				add.PropagateProwlarr()
 				log.Infof("Applied Prowlarr configuration from environment variables")
@@ -684,7 +675,6 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		log.Debug("No TMDB config section found in YAML")
 	}
 
-
 	// Apply Transmission configuration
 	if transmission, ok := yamlCfg["transmission"].(map[string]interface{}); ok {
 		transmissionService := add.GetTransmissionService()
@@ -705,7 +695,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 
 	// Apply Downloads configuration
 	if downloads, ok := yamlCfg["downloads"].(map[string]interface{}); ok {
-		// Download tag filtering removed - downloads work if Transmission is configured
+		// Downloads work if Transmission is configured
 		log.Infof("Downloads: All downloads allowed if Transmission configured")
 
 		if torrentSvc := add.GetTorrentService(); torrentSvc != nil {
@@ -724,14 +714,6 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		if v, ok := downloads["seriesDebug"].(bool); ok {
 			if seriesSvc := add.GetSeriesService(); seriesSvc != nil {
 				seriesSvc.SetVerboseDebug(v)
-			}
-		}
-		if traktSvc := add.GetTraktService(); traktSvc != nil {
-			if tagsValue, ok := downloads["tags"].(string); ok && tagsValue != "" {
-				ids := resolveProwlarrTagIDs(tagsValue, add.GetProwlarrClient())
-				if len(ids) > 0 {
-					traktSvc.SetDefaultProwlarrTags(ids)
-				}
 			}
 		}
 	}
@@ -1174,7 +1156,6 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/cache-stats", add.HandleCacheStats)
 	app.Get("/cache-stats/by-type", add.HandleCacheStatsByType)
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
-	// Download tag endpoints removed - tag filtering for downloads is no longer supported
 	app.Get("/debug/config", add.HandleDebugConfig)
 	app.Get("/debug/certs", certsDebugHandler)
 	app.Post("/config/reload", add.HandleReloadConfig)
@@ -1453,7 +1434,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// Unified discovery routes (multi-source)
 	app.Get("/discover/search", add.HandleUnifiedSearch)
-	app.Get("/api/discover/search", add.HandleUnifiedSearch) // Also available under /api prefix
+	app.Get("/api/discover/search", add.HandleUnifiedSearch)        // Also available under /api prefix
 	app.Get("/api/discover/sources", add.HandleGetAvailableSources) // Get available discovery sources
 
 	// Debug routes
@@ -1628,7 +1609,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/tmdb/:type/:tmdbId", add.HandleGetTmdbDetails)
 	app.Get("/api/tmdb/find", add.HandleFindTmdbByImdb)
 	app.Delete("/api/tmdb/images/cache", add.HandleClearTmdbImagesCache)
-	
+
 	// YouTube trailer search endpoint
 	app.Get("/api/youtube/trailer", add.HandleSearchYouTubeTrailer)
 
@@ -1670,43 +1651,4 @@ func certsDebugHandler(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"status": "success", "data": info})
-}
-
-func resolveProwlarrTagIDs(tagString string, client *prowlarr.Prowlarr) []int {
-	if client == nil {
-		return []int{}
-	}
-	var ids []int
-	parts := strings.Split(tagString, ",")
-	for _, raw := range parts {
-		value := strings.TrimSpace(raw)
-		if value == "" {
-			continue
-		}
-		if tagID, err := strconv.Atoi(value); err == nil {
-			ids = append(ids, tagID)
-			continue
-		}
-	}
-	if len(ids) > 0 {
-		return ids
-	}
-	tags, err := client.GetAllTags()
-	if err != nil {
-		log.Warnf("Failed to resolve Prowlarr tags from YAML: %v", err)
-		return []int{}
-	}
-	for _, raw := range parts {
-		value := strings.TrimSpace(raw)
-		if value == "" {
-			continue
-		}
-		for _, tag := range tags {
-			if strings.EqualFold(tag.Label, value) {
-				ids = append(ids, tag.ID)
-				break
-			}
-		}
-	}
-	return ids
 }

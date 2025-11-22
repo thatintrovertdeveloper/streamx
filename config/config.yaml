@@ -1,10 +1,11 @@
 downloads:
     autoDeleteCompleted: false
     cleanupIntervalMinutes: "60"
+    enabled: false
+    mode: whitelist
 logLevel: info
 prowlarr:
     apiKey: 65da93ff12bc41ae9572f9a77c5f0492
-    tags: ""
     url: http://servarr.router.al:9696
 search:
     excludedQualities: cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr

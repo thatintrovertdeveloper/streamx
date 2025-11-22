@@ -83,7 +83,7 @@ func (s *CacheRequestService) SetTMDBAPIKey(apiKey string) {
 	log.Debugf("CacheRequestService: TMDB API key set")
 }
 
-// SendMagnetToDownloader sends a magnet directly to Transmission, bypassing tag filters
+// SendMagnetToDownloader sends a magnet directly to Transmission
 func (s *CacheRequestService) SendMagnetToDownloader(magnetURL, name string) error {
 	if s == nil || s.torrentService == nil {
 		return fmt.Errorf("downloader unavailable")
@@ -485,14 +485,32 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		log.Warnf("Cache Request: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
 	}
 
-	switch contentType {
-	case "movie":
-		torrents, err = s.prowlarr.SearchMoviesByTags(searchQuery, []int{})
-	case "series":
-		torrents, err = s.prowlarr.SearchSeriesByTags(searchQuery, []int{})
-	default:
-		return 0, fmt.Errorf("unsupported content type: %s", contentType)
+	// Get all indexers and search each one
+	allIndexers, err := s.prowlarr.GetAllIndexers()
+	if err != nil {
+		return 0, fmt.Errorf("failed to get indexers: %v", err)
 	}
+
+	allTorrents := make([]*prowlarr.Torrent, 0)
+	for _, indexer := range allIndexers {
+		var indexerTorrents []*prowlarr.Torrent
+		switch contentType {
+		case "movie":
+			indexerTorrents, err = s.prowlarr.SearchMoviesTorrents(indexer, searchQuery)
+		case "series":
+			indexerTorrents, err = s.prowlarr.SearchSeriesTorrents(indexer, searchQuery)
+		default:
+			return 0, fmt.Errorf("unsupported content type: %s", contentType)
+		}
+
+		if err != nil {
+			log.Warnf("Cache Request: Failed to search indexer %s: %v", indexer.Name, err)
+			continue
+		}
+
+		allTorrents = append(allTorrents, indexerTorrents...)
+	}
+	torrents = allTorrents
 
 	if err != nil {
 		return 0, fmt.Errorf("failed to search torrents: %v", err)
@@ -681,12 +699,12 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	}
 
 	log.Infof("Cache Request: Successfully cached %d torrents for %s (after filters)", storedCount, title)
-	
+
 	// Store TMDB ID in precached_content for faster lookups (async, non-blocking)
 	if storedCount > 0 {
 		go s.storeTMDBIDIfNeeded(finalIMDBID, title, contentType, year)
 	}
-	
+
 	return storedCount, nil
 }
 
@@ -729,14 +747,32 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		log.Warnf("Cache Request: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
 	}
 
-	switch contentType {
-	case "movie":
-		torrents, err = s.prowlarr.SearchMoviesByTags(searchQuery, []int{})
-	case "series":
-		torrents, err = s.prowlarr.SearchSeriesByTags(searchQuery, []int{})
-	default:
-		return 0, fmt.Errorf("unsupported content type: %s", contentType)
+	// Get all indexers and search each one
+	allIndexers, err := s.prowlarr.GetAllIndexers()
+	if err != nil {
+		return 0, fmt.Errorf("failed to get indexers: %v", err)
 	}
+
+	allTorrents := make([]*prowlarr.Torrent, 0)
+	for _, indexer := range allIndexers {
+		var indexerTorrents []*prowlarr.Torrent
+		switch contentType {
+		case "movie":
+			indexerTorrents, err = s.prowlarr.SearchMoviesTorrents(indexer, searchQuery)
+		case "series":
+			indexerTorrents, err = s.prowlarr.SearchSeriesTorrents(indexer, searchQuery)
+		default:
+			return 0, fmt.Errorf("unsupported content type: %s", contentType)
+		}
+
+		if err != nil {
+			log.Warnf("Cache Request: Failed to search indexer %s: %v", indexer.Name, err)
+			continue
+		}
+
+		allTorrents = append(allTorrents, indexerTorrents...)
+	}
+	torrents = allTorrents
 
 	if err != nil {
 		return 0, fmt.Errorf("failed to search torrents: %v", err)
@@ -925,12 +961,12 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	}
 
 	log.Infof("Cache Request: Successfully force refreshed %d torrents for %s (after filters)", storedCount, title)
-	
+
 	// Store TMDB ID in precached_content for faster lookups (async, non-blocking)
 	if storedCount > 0 {
 		go s.storeTMDBIDIfNeeded(imdbID, title, contentType, year)
 	}
-	
+
 	return storedCount, nil
 }
 
@@ -1073,7 +1109,7 @@ func (s *CacheRequestService) storeTMDBIDIfNeeded(imdbID, title, contentType str
 	if s.database == nil {
 		return
 	}
-	
+
 	// Check if TMDB ID already exists in precached_content
 	pcm := database.NewPrecachedContentManager(s.database)
 	var existingTMDBID sql.NullInt64
@@ -1081,35 +1117,35 @@ func (s *CacheRequestService) storeTMDBIDIfNeeded(imdbID, title, contentType str
 		`SELECT tmdb_id FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`,
 		imdbID, contentType,
 	).Scan(&existingTMDBID)
-	
+
 	if err == nil && existingTMDBID.Valid && existingTMDBID.Int64 > 0 {
 		log.Debugf("Cache Request: TMDB ID already exists in precached_content for %s (%s)", title, imdbID)
 		return
 	}
-	
+
 	// If error is not "no rows", log it but continue (might be a database issue)
 	if err != nil && err != sql.ErrNoRows {
 		log.Debugf("Cache Request: Error checking for existing TMDB ID for %s (%s): %v", title, imdbID, err)
 	}
-	
+
 	// If no TMDB API key, skip lookup
 	if s.tmdbAPIKey == "" {
 		log.Debugf("Cache Request: TMDB API key not configured, skipping TMDB ID lookup for %s", title)
 		return
 	}
-	
+
 	// Lookup TMDB ID using TMDB find API
 	tmdbID, err := s.findTMDBIDByIMDB(imdbID, contentType)
 	if err != nil {
 		log.Debugf("Cache Request: Failed to find TMDB ID for %s (%s): %v", title, imdbID, err)
 		return
 	}
-	
+
 	if tmdbID == 0 {
 		log.Debugf("Cache Request: No TMDB ID found for %s (%s)", title, imdbID)
 		return
 	}
-	
+
 	// Upsert into precached_content
 	item := database.PrecachedContentItem{
 		ContentType: contentType,
@@ -1120,11 +1156,11 @@ func (s *CacheRequestService) storeTMDBIDIfNeeded(imdbID, title, contentType str
 		Source:      "cache_request",
 		HasCache:    true,
 	}
-	
+
 	if year > 0 {
 		item.Year = &year
 	}
-	
+
 	_, err = pcm.UpsertContent([]database.PrecachedContentItem{item})
 	if err != nil {
 		log.Debugf("Cache Request: Failed to store TMDB ID in precached_content for %s: %v", title, err)
@@ -1138,28 +1174,28 @@ func (s *CacheRequestService) findTMDBIDByIMDB(imdbID, contentType string) (int,
 	if s.tmdbAPIKey == "" {
 		return 0, fmt.Errorf("TMDB API key not configured")
 	}
-	
+
 	url := fmt.Sprintf("https://api.themoviedb.org/3/find/%s?api_key=%s&external_source=imdb_id", imdbID, s.tmdbAPIKey)
-	
+
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
 		return 0, fmt.Errorf("failed to call TMDB find API: %v", err)
 	}
 	defer resp.Body.Close()
-	
+
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("TMDB API returned status %d", resp.StatusCode)
 	}
-	
+
 	var findResponse map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&findResponse); err != nil {
 		return 0, fmt.Errorf("failed to decode TMDB response: %v", err)
 	}
-	
+
 	// Extract the first result from movie_results or tv_results
 	var tmdbID int
-	
+
 	switch contentType {
 	case "movie":
 		if movieResults, ok := findResponse["movie_results"].([]interface{}); ok && len(movieResults) > 0 {
@@ -1178,7 +1214,7 @@ func (s *CacheRequestService) findTMDBIDByIMDB(imdbID, contentType string) (int,
 			}
 		}
 	}
-	
+
 	return tmdbID, nil
 }
 

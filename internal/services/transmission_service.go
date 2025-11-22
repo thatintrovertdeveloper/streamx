@@ -131,13 +131,6 @@ func getEnvOrDefault(key, defaultValue string) string {
 	return defaultValue
 }
 
-// SendTorrentWithTags sends a magnet URL to Transmission for downloading (tag filtering removed)
-// Kept for backward compatibility - now just calls SendTorrent
-func (ts *TransmissionService) SendTorrentWithTags(magnetURL, name string, indexerTags []string) error {
-	log.Infof("TransmissionService.SendTorrentWithTags: name=%s", name)
-	// Download tag filtering removed - all downloads allowed if Transmission is configured
-	return ts.SendTorrent(magnetURL, name)
-}
 
 // SendTorrent sends a magnet URL to Transmission for downloading
 func (ts *TransmissionService) SendTorrent(magnetURL, name string) error {

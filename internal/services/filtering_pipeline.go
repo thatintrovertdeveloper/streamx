@@ -568,9 +568,6 @@ func (d *PipelineUserDataAdapter) GetProwlarrAPIKey() string {
 	return d.Config.ProwlarrAPIKey
 }
 
-func (d *PipelineUserDataAdapter) GetProwlarrTags() string {
-	return d.Config.ProwlarrTags
-}
 
 func (d *PipelineUserDataAdapter) GetMinResolution() string {
 	return strconv.Itoa(d.Config.MinResolution)
@@ -629,9 +626,6 @@ func (a *UserDataToPipelineAdapter) GetProwlarrAPIKey() string {
 	return a.userData.GetProwlarrAPIKey()
 }
 
-func (a *UserDataToPipelineAdapter) GetProwlarrTags() string {
-	return a.userData.GetProwlarrTags()
-}
 
 func (a *UserDataToPipelineAdapter) GetMinResolution() string {
 	return a.userData.GetMinResolution()

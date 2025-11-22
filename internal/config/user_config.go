@@ -12,7 +12,6 @@ type UserConfig struct {
 	// Prowlarr Configuration
 	ProwlarrURL    string `json:"prowlarr_url"`
 	ProwlarrAPIKey string `json:"prowlarr_api_key"`
-	ProwlarrTags   string `json:"prowlarr_tags"`
 
 	// Filter Configuration
 	MinResolution     int      `json:"min_resolution"`     // Minimum resolution (480, 720, 1080, 2160)
@@ -37,7 +36,6 @@ func DefaultUserConfig() *UserConfig {
 	return &UserConfig{
 		ProwlarrURL:       "",
 		ProwlarrAPIKey:    "",
-		ProwlarrTags:      "",   // Empty = use all indexers
 		MinResolution:     720,  // 720p minimum for good quality
 		MaxResolution:     2160, // 4K maximum
 		MinSizeGB:         0.5,  // 0.5GB minimum to avoid low quality
@@ -61,9 +59,6 @@ func (uc *UserConfig) ApplyDefaults() {
 	}
 	if uc.ProwlarrAPIKey == "" {
 		uc.ProwlarrAPIKey = defaults.ProwlarrAPIKey
-	}
-	if uc.ProwlarrTags == "" {
-		uc.ProwlarrTags = defaults.ProwlarrTags
 	}
 	if uc.MinResolution == 0 {
 		uc.MinResolution = defaults.MinResolution
@@ -111,9 +106,6 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		}
 		if apiKey, ok := prowlarr["apiKey"].(string); ok {
 			config.ProwlarrAPIKey = apiKey
-		}
-		if tags, ok := prowlarr["tags"].(string); ok {
-			config.ProwlarrTags = tags
 		}
 	}
 
@@ -191,7 +183,6 @@ func (uc *UserConfig) ToYAMLConfig() Config {
 		"prowlarr": map[string]interface{}{
 			"url":    uc.ProwlarrURL,
 			"apiKey": uc.ProwlarrAPIKey,
-			"tags":   uc.ProwlarrTags,
 		},
 		"search": map[string]interface{}{
 			"minResolution":     strconv.Itoa(uc.MinResolution),
@@ -276,7 +267,6 @@ func (uc *UserConfig) Clone() *UserConfig {
 	clone := &UserConfig{
 		ProwlarrURL:       uc.ProwlarrURL,
 		ProwlarrAPIKey:    uc.ProwlarrAPIKey,
-		ProwlarrTags:      uc.ProwlarrTags,
 		MinResolution:     uc.MinResolution,
 		MaxResolution:     uc.MaxResolution,
 		MinSizeGB:         uc.MinSizeGB,

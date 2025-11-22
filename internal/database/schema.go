@@ -31,7 +31,7 @@ func getPostgreSQLSchemas() []string {
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`,
 
-		// Metadata (CineMeta, indexers, tags)
+		// Metadata (CineMeta, indexers)
 		`CREATE TABLE IF NOT EXISTS metadata_cache (
 			cache_key VARCHAR(255) PRIMARY KEY,
 			cache_type VARCHAR(50) NOT NULL,

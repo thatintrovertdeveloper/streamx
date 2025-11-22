@@ -44,7 +44,6 @@ export default function SettingsTab() {
     if (d.prowlarr && typeof d.prowlarr === 'object') {
       flat.pUrl = d.prowlarr.url ?? ''
       flat.pKey = d.prowlarr.apiKey ?? ''
-      flat.pTags = Array.isArray(d.prowlarr.tags) ? d.prowlarr.tags.join(',') : (d.prowlarr.tags ?? '')
     }
     
     // Trakt configuration
@@ -107,11 +106,10 @@ export default function SettingsTab() {
     const nested: any = {}
     
     // Prowlarr configuration
-    if (flat.pUrl || flat.pKey || flat.pTags) {
+    if (flat.pUrl || flat.pKey) {
       nested.prowlarr = {
         url: flat.pUrl || '',
-        apiKey: flat.pKey || '',
-        tags: flat.pTags || ''
+        apiKey: flat.pKey || ''
       }
     }
     
@@ -352,7 +350,7 @@ export default function SettingsTab() {
 
   const buildUserData = () => {
     const ud: any = {}
-    const keys = ['pUrl','pKey','pTags','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','tmdbApiKey']
+    const keys = ['pUrl','pKey','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','tmdbApiKey']
     keys.forEach(k => { if (form[k] !== undefined && form[k] !== '') ud[k] = form[k] })
     return ud
   }
@@ -395,9 +393,6 @@ export default function SettingsTab() {
               </SettingsRow>
               <SettingsRow label="API Key">
                 <Input value={form.pKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pKey', e.target.value)} />
-              </SettingsRow>
-              <SettingsRow label="Tags (comma)">
-                <Input value={form.pTags||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pTags', e.target.value)} />
               </SettingsRow>
             </SettingsSection>
 

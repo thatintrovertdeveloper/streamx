@@ -444,33 +444,6 @@
             color: var(--text-muted);
         }
 
-        .filter-tags {
-            display: flex;
-            gap: 0.5rem;
-            flex-wrap: wrap;
-            margin-top: 1rem;
-        }
-
-        .filter-tag {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.5rem;
-            padding: 0.25rem 0.75rem;
-            background: var(--primary-color);
-            color: white;
-            border-radius: 1rem;
-            font-size: 0.75rem;
-            font-weight: 500;
-        }
-
-        .filter-tag .remove {
-            cursor: pointer;
-            opacity: 0.8;
-        }
-
-        .filter-tag .remove:hover {
-            opacity: 1;
-        }
 
         /* Data Table */
         .data-table-container {
@@ -1598,7 +1571,6 @@
             </div>
         </div>
 
-                    <div class="filter-tags" id="filterTags"></div>
                 </div>
 
                 <!-- Data Table -->
@@ -2058,7 +2030,6 @@
                 if (data.status === 'success') {
                     renderContentTable(data.data.content);
                     renderPagination(data.data.pagination);
-                    updateFilterTags();
                 } else {
                     Utils.showNotification('Failed to load content: ' + (data.error || 'Unknown error'), 'error');
                 }
@@ -2217,48 +2188,9 @@
             if (searchInput) searchInput.value = '';
             if (sortSelect) sortSelect.value = 'title';
             
-            updateFilterTags();
             loadContent();
         }
 
-        function updateFilterTags() {
-            const filterTags = document.getElementById('filterTags');
-            if (!filterTags) {
-                return;
-            }
-            
-            filterTags.innerHTML = '';
-            
-            if (AppState.currentType) {
-                const tag = createFilterTag('Content Type', AppState.currentType, () => {
-                    AppState.currentType = '';
-                    const contentTypeFilter = document.getElementById('contentTypeFilter');
-                    if (contentTypeFilter) contentTypeFilter.value = '';
-                    loadContent();
-                });
-                filterTags.appendChild(tag);
-            }
-            
-            if (AppState.currentSearch) {
-                const tag = createFilterTag('Search', AppState.currentSearch, () => {
-                    AppState.currentSearch = '';
-                    const searchInput = document.getElementById('searchInput');
-                    if (searchInput) searchInput.value = '';
-                    loadContent();
-                });
-                filterTags.appendChild(tag);
-            }
-        }
-
-        function createFilterTag(label, value, onRemove) {
-            const tag = document.createElement('div');
-            tag.className = 'filter-tag';
-            tag.innerHTML = `
-                <span>${label}: ${value}</span>
-                <i class="fas fa-times remove" onclick="this.parentElement.remove(); onRemove();"></i>
-            `;
-            return tag;
-        }
 
         // Pagination functions
         function renderPagination(pagination) {
