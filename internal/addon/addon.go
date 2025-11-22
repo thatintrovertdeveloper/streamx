@@ -2832,7 +2832,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Phase 1: Parallel fetch for top records needed for immediate Stremio response
 	if maxStreamsForResponse > 0 {
 		var wg sync.WaitGroup
-		sem := make(chan struct{}, 5) // Max 5 concurrent fetches
+		sem := make(chan struct{}, pruneTopN) // Max pruneTopN concurrent fetches
 
 		for i := 0; i < len(records) && i < maxStreamsForResponse; i++ {
 			// Skip if already has InfoHash

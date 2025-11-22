@@ -245,16 +245,12 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 		// Convert pq.StringArray to []string for genres and languages
 		if len(item.Genres) > 0 {
 			genres := make([]string, len(item.Genres))
-			for j, genre := range item.Genres {
-				genres[j] = genre
-			}
+			copy(genres, item.Genres)
 			result["genres"] = genres
 		}
 		if len(item.Languages) > 0 {
 			languages := make([]string, len(item.Languages))
-			for j, lang := range item.Languages {
-				languages[j] = lang
-			}
+			copy(languages, item.Languages)
 			result["languages"] = languages
 		}
 

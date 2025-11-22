@@ -551,7 +551,7 @@ export default function SettingsTab() {
                     {pruneWorking ? 'Pruning…' : 'Run Full Prune'}
                   </button>
                   <div className="field-help">
-                    Removes surplus torrents per entry according to prune rules (runs in background).
+                    Comprehensive database cleanup: fixes corrupted IMDB IDs, removes ambiguous entries, keeps only top-quality torrents per item, and cleans up unrelated torrents. Runs in background and cannot be undone.
                   </div>
                 </div>
               </SettingsRow>

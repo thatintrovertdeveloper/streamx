@@ -2711,42 +2711,7 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 		log.Infof("Trakt Service: Cache statistics after pre-cache - %v", stats)
 	}
 
-	// Trigger cache optimization and cleanup immediately after precache completes
-	if ts.cacheOptimizationService != nil {
-		log.Info("Trakt Service: Triggering cache optimization and cleanup after nightly precache")
-
-		// Use worker pool instead of unbounded goroutine
-		job := utils.NewSimpleJob("cache_opt_cleanup", func() error {
-			// Add panic recovery to catch any silent failures
-			defer func() {
-				if r := recover(); r != nil {
-					log.Errorf("Trakt Service: Panic in cache optimization job: %v", r)
-				}
-			}()
-
-			log.Info("Trakt Service: Cache optimization job started")
-			ts.cacheOptimizationService.ManualOptimizeCache()
-			log.Info("Trakt Service: Cache optimization completed after nightly precache")
-			// Trigger cache cleanup (file/db maintenance) now that data is normalized
-			if ts.database != nil {
-				cs := NewCacheService(ts.database)
-				cs.CleanupCaches()
-				log.Info("Trakt Service: Cache cleanup completed after nightly precache")
-			}
-			return nil
-		}, nil)
-
-		if err := ts.workerPool.SubmitJob(job); err != nil {
-			log.Errorf("Trakt Service: Failed to submit cache opt+cleanup job: %v", err)
-		} else {
-			log.Info("Trakt Service: Cache optimization job submitted successfully to worker pool")
-		}
-	} else {
-		log.Warn("Trakt Service: Cache optimization service not available")
-	}
-
-	// PostgreSQL handles WAL automatically
-	log.Info("Trakt Service: PostgreSQL handles WAL management automatically")
+	// Cache optimization and cleanup removed - now available on-demand via UI/API
 }
 
 // StartNightlyPreCaching starts the nightly pre-caching scheduler
