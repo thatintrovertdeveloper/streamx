@@ -12,17 +12,8 @@ import (
 //go:embed configure.html
 var configure []byte
 
-//go:embed cache-ui.html
-var cacheUI []byte
-
 //go:embed logging-config.html
 var loggingConfig []byte
-
-func HandleCacheUI(c *fiber.Ctx) error {
-	c.Response().Header.Add("Cache-control", "max-age=3600, public")
-	c.Set(fiber.HeaderContentType, fiber.MIMETextHTML)
-	return c.Send(cacheUI)
-}
 
 func HandleConfigure(c *fiber.Ctx) error {
 	c.Response().Header.Add("Cache-control", "max-age=86400, public")

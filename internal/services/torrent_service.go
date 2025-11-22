@@ -317,33 +317,15 @@ func (ts *TorrentService) SearchDirectly(r *StreamRecord) ([]*StreamRecord, erro
 	// Build improved search query with IMDB ID and year for better precision
 	searchQuery := ts.buildImprovedSearchQuery(r.MetaInfo.Name, r.MetaInfo.FromYear)
 
-	// Get all indexers and search each one
-	allIndexers, err := r.Prowlarr.GetAllIndexers()
-	if err != nil {
-		log.Errorf("Pipeline: Failed to get indexers: %v", err)
-		return []*StreamRecord{}, nil
+	// Search all indexers at once (single API call instead of N calls)
+	var err error
+	if r.ContentType == "movie" {
+		torrents, err = r.Prowlarr.SearchMoviesTorrentsAllIndexers(searchQuery)
+	} else {
+		torrents, err = r.Prowlarr.SearchSeriesTorrentsAllIndexers(searchQuery)
 	}
-
-	allTorrents := make([]*prowlarr.Torrent, 0)
-	for _, indexer := range allIndexers {
-		var indexerTorrents []*prowlarr.Torrent
-		if r.ContentType == "movie" {
-			indexerTorrents, err = r.Prowlarr.SearchMoviesTorrents(indexer, searchQuery)
-		} else {
-			indexerTorrents, err = r.Prowlarr.SearchSeriesTorrents(indexer, searchQuery)
-		}
-
-		if err != nil {
-			log.Warnf("Pipeline: Failed to search indexer %s: %v", indexer.Name, err)
-			continue
-		}
-
-		allTorrents = append(allTorrents, indexerTorrents...)
-	}
-	torrents = allTorrents
-
 	if err != nil {
-		log.Errorf("Pipeline: Failed to search torrents: %v", err)
+		log.Errorf("Pipeline: Failed to search all indexers: %v", err)
 		return []*StreamRecord{}, nil
 	}
 

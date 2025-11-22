@@ -513,6 +513,29 @@ func (cs *CacheService) GetCachedIndexers() []*prowlarr.Indexer {
 	return cached.Indexers
 }
 
+// GetIndexersWithCacheFirst returns cached indexers if available, otherwise fetches from Prowlarr and caches them
+func (cs *CacheService) GetIndexersWithCacheFirst(prowlarrClient *prowlarr.Prowlarr) ([]*prowlarr.Indexer, error) {
+	// First try to get cached indexers
+	if cached := cs.GetCachedIndexers(); len(cached) > 0 {
+		log.Debugf("Using cached indexers (%d indexers)", len(cached))
+		return cached, nil
+	}
+
+	// Cache miss or expired - fetch from Prowlarr
+	log.Debugf("Indexer cache miss - fetching from Prowlarr")
+	indexers, err := prowlarrClient.GetAllIndexers()
+	if err != nil {
+		log.Errorf("Failed to fetch indexers from Prowlarr: %v", err)
+		return nil, err
+	}
+
+	// Cache the fresh indexers for future use
+	cs.CacheIndexers(indexers)
+	log.Debugf("Fetched and cached %d indexers from Prowlarr", len(indexers))
+
+	return indexers, nil
+}
+
 // CacheIndexers stores Prowlarr indexers in cache
 func (cs *CacheService) CacheIndexers(indexers []*prowlarr.Indexer) {
 	log.Infof("CacheService.CacheIndexers: count=%d", len(indexers))
@@ -548,60 +571,6 @@ func (cs *CacheService) CacheIndexers(indexers []*prowlarr.Indexer) {
 	}
 }
 
-// Prowlarr Tags Caching Methods
-
-// GetCachedTags retrieves cached Prowlarr tags
-func (cs *CacheService) GetCachedTags() []*prowlarr.Tag {
-	cacheKey := "prowlarr_tags"
-	data, err := cs.database.GetMetadata(cacheKey)
-	if err != nil {
-		log.Debugf("Cache: Tags cache miss - %v", err)
-		cs.RecordMetadataCacheMiss()
-		return nil
-	}
-
-	var tags []*prowlarr.Tag
-	err = json.Unmarshal(data, &tags)
-	if err != nil {
-		log.Errorf("Failed to unmarshal cached tags: %v", err)
-		cs.RecordMetadataCacheMiss()
-		return nil
-	}
-
-	// Record cache hit
-	cs.RecordMetadataCacheHit()
-	log.Debugf("Cache: Retrieved %d cached tags from PostgreSQL", len(tags))
-	return tags
-}
-
-// CacheTags stores Prowlarr tags in cache
-func (cs *CacheService) CacheTags(tags []*prowlarr.Tag) {
-	log.Infof("CacheService.CacheTags: count=%d", len(tags))
-	if len(tags) == 0 {
-		return
-	}
-
-	cacheKey := "prowlarr_tags"
-	data, err := json.Marshal(tags)
-	if err != nil {
-		log.Errorf("Failed to marshal tags: %v", err)
-		return
-	}
-
-	if cs.database != nil {
-		err = cs.database.SetMetadata(cacheKey, "tags", data)
-		if err != nil {
-			log.Errorf("Failed to cache tags: %v", err)
-		} else {
-			log.Debugf("Cached %d tags", len(tags))
-
-			// Skip WAL checkpoint for metadata operations - handled by major operations
-		}
-	} else {
-		log.Warn("Database not available, skipping tags caching")
-	}
-}
-
 // Cache Clearing Methods
 
 // ClearIndexerCache clears the indexer cache
@@ -610,14 +579,6 @@ func (cs *CacheService) ClearIndexerCache() {
 	cacheKey := "prowlarr_indexers"
 	cs.database.DeleteMetadata(cacheKey)
 	log.Debugf("Cleared indexers cache")
-}
-
-// ClearTagsCache clears the tags cache
-func (cs *CacheService) ClearTagsCache() {
-	log.Info("CacheService.ClearTagsCache called")
-	cacheKey := "prowlarr_tags"
-	cs.database.DeleteMetadata(cacheKey)
-	log.Debugf("Cleared tags cache")
 }
 
 // Cache Warming Methods
@@ -708,16 +669,6 @@ func (cs *CacheService) WarmProwlarrCache(prowlarrClient *prowlarr.Prowlarr) {
 	} else {
 		cs.CacheIndexers(indexers)
 		log.Infof("Cache warming: Successfully cached %d indexers", len(indexers))
-	}
-
-	// Warm tags cache
-	log.Info("Cache warming: Loading tags...")
-	tags, err := prowlarrClient.GetAllTags()
-	if err != nil {
-		log.Errorf("Cache warming: Failed to load tags: %v", err)
-	} else {
-		cs.CacheTags(tags)
-		log.Infof("Cache warming: Successfully cached %d tags", len(tags))
 	}
 
 	log.Info("Cache warming: Background cache warming completed")

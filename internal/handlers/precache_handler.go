@@ -189,10 +189,10 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 	items := make([]map[string]interface{}, len(precachedItems))
 	for i, item := range precachedItems {
 		result := map[string]interface{}{
-			"title":         item.Title,
-			"type":          item.ContentType, // "movie" or "series"
-			"has_cache":     item.HasCache,
-			"source":        item.Source,
+			"title":     item.Title,
+			"type":      item.ContentType, // "movie" or "series"
+			"has_cache": item.HasCache,
+			"source":    item.Source,
 		}
 
 		// Handle optional fields
@@ -258,9 +258,9 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"items": items,
-		"total": total,
-		"limit": filter.Limit,
+		"items":  items,
+		"total":  total,
+		"limit":  filter.Limit,
 		"offset": filter.Offset,
 	})
 }
@@ -336,4 +336,3 @@ func (ph *PrecacheHandler) HandleCleanupOldContent(c *fiber.Ctx) error {
 		"days":    days,
 	})
 }
-

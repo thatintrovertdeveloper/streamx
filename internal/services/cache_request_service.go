@@ -485,35 +485,17 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		log.Warnf("Cache Request: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
 	}
 
-	// Get all indexers and search each one
-	allIndexers, err := s.prowlarr.GetAllIndexers()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get indexers: %v", err)
+	// Search all indexers at once (single API call instead of N calls)
+	switch contentType {
+	case "movie":
+		torrents, err = s.prowlarr.SearchMoviesTorrentsAllIndexers(searchQuery)
+	case "series":
+		torrents, err = s.prowlarr.SearchSeriesTorrentsAllIndexers(searchQuery)
+	default:
+		return 0, fmt.Errorf("unsupported content type: %s", contentType)
 	}
-
-	allTorrents := make([]*prowlarr.Torrent, 0)
-	for _, indexer := range allIndexers {
-		var indexerTorrents []*prowlarr.Torrent
-		switch contentType {
-		case "movie":
-			indexerTorrents, err = s.prowlarr.SearchMoviesTorrents(indexer, searchQuery)
-		case "series":
-			indexerTorrents, err = s.prowlarr.SearchSeriesTorrents(indexer, searchQuery)
-		default:
-			return 0, fmt.Errorf("unsupported content type: %s", contentType)
-		}
-
-		if err != nil {
-			log.Warnf("Cache Request: Failed to search indexer %s: %v", indexer.Name, err)
-			continue
-		}
-
-		allTorrents = append(allTorrents, indexerTorrents...)
-	}
-	torrents = allTorrents
-
 	if err != nil {
-		return 0, fmt.Errorf("failed to search torrents: %v", err)
+		return 0, fmt.Errorf("failed to search all indexers: %v", err)
 	}
 
 	if len(torrents) == 0 {
@@ -747,35 +729,17 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		log.Warnf("Cache Request: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
 	}
 
-	// Get all indexers and search each one
-	allIndexers, err := s.prowlarr.GetAllIndexers()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get indexers: %v", err)
+	// Search all indexers at once (single API call instead of N calls)
+	switch contentType {
+	case "movie":
+		torrents, err = s.prowlarr.SearchMoviesTorrentsAllIndexers(searchQuery)
+	case "series":
+		torrents, err = s.prowlarr.SearchSeriesTorrentsAllIndexers(searchQuery)
+	default:
+		return 0, fmt.Errorf("unsupported content type: %s", contentType)
 	}
-
-	allTorrents := make([]*prowlarr.Torrent, 0)
-	for _, indexer := range allIndexers {
-		var indexerTorrents []*prowlarr.Torrent
-		switch contentType {
-		case "movie":
-			indexerTorrents, err = s.prowlarr.SearchMoviesTorrents(indexer, searchQuery)
-		case "series":
-			indexerTorrents, err = s.prowlarr.SearchSeriesTorrents(indexer, searchQuery)
-		default:
-			return 0, fmt.Errorf("unsupported content type: %s", contentType)
-		}
-
-		if err != nil {
-			log.Warnf("Cache Request: Failed to search indexer %s: %v", indexer.Name, err)
-			continue
-		}
-
-		allTorrents = append(allTorrents, indexerTorrents...)
-	}
-	torrents = allTorrents
-
 	if err != nil {
-		return 0, fmt.Errorf("failed to search torrents: %v", err)
+		return 0, fmt.Errorf("failed to search all indexers: %v", err)
 	}
 
 	if len(torrents) == 0 {

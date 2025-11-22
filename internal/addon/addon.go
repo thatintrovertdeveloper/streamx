@@ -263,7 +263,7 @@ func (add *Addon) SetTraktAPIKey(clientID string) {
 		add.traktService.StopNightlyPreCaching()
 		add.traktService.StartNightlyPreCaching()
 	} else {
-		add.traktService = services.NewTraktService(newClient, newCache, add.database, add.prowlarrClient, add.cacheOptimizationService, add.cinemetaClient)
+		add.traktService = services.NewTraktService(newClient, newCache, add.database, add.prowlarrClient, add.cacheService, add.cacheOptimizationService, add.cinemetaClient)
 		// Set default user data on newly created TraktService
 		if add.defaultUserData != nil {
 			add.traktService.SetUserData(add.defaultUserData)
@@ -326,7 +326,7 @@ func (add *Addon) SetTmdbAPIKey(apiKey string) {
 
 	// Initialize TMDB service if not already done
 	if add.tmdbService == nil {
-		add.tmdbService = services.NewTMDBService(add.tmdbAPIKey, add.database, add.prowlarrClient)
+		add.tmdbService = services.NewTMDBService(add.tmdbAPIKey, add.database, add.prowlarrClient, add.cacheService)
 		if add.tmdbService != nil && add.cinemetaClient != nil {
 			add.tmdbService.SetCinemetaClient(add.cinemetaClient)
 			log.Infof("Addon: Set Cinemeta client on TMDB service for IMDB ID lookups")
@@ -1738,7 +1738,7 @@ func New(opts ...Option) *Addon {
 	}
 
 	// Initialize services after configuration is applied
-	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheOptimizationService, addon.cinemetaClient)
+	addon.traktService = services.NewTraktService(addon.traktClient, addon.traktCache, addon.database, addon.prowlarrClient, addon.cacheService, addon.cacheOptimizationService, addon.cinemetaClient)
 
 	// Initialize CinemetaService early - for collection we only need cinemetaClient and database
 	// prowlarrClient and traktService are optional (only needed for deprecated precaching methods)
@@ -1760,7 +1760,7 @@ func New(opts ...Option) *Addon {
 
 	// TMDB service is initialized in SetTmdbAPIKey when API key is set
 	if addon.tmdbService == nil && addon.tmdbAPIKey != "" {
-		addon.tmdbService = services.NewTMDBService(addon.tmdbAPIKey, addon.database, addon.prowlarrClient)
+		addon.tmdbService = services.NewTMDBService(addon.tmdbAPIKey, addon.database, addon.prowlarrClient, addon.cacheService)
 		if addon.tmdbService != nil && addon.cinemetaClient != nil {
 			addon.tmdbService.SetCinemetaClient(addon.cinemetaClient)
 			log.Infof("Addon: Set Cinemeta client on TMDB service for IMDB ID lookups")

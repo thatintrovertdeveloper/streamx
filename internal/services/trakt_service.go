@@ -30,6 +30,7 @@ type TraktService struct {
 	traktCache               *database.TraktCache
 	database                 *database.Database
 	prowlarrClient           *prowlarr.Prowlarr
+	cacheService             *CacheService
 	cacheOptimizationService *CacheOptimizationService
 	seriesService            *SeriesService
 	episodeDiscoveryService  *EpisodeDiscoveryService
@@ -468,7 +469,7 @@ func (ts *TraktService) HandleTraktSearch(c *fiber.Ctx) error {
 }
 
 // NewTraktService creates a new Trakt service instance
-func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, database *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheOptimizationService *CacheOptimizationService, cinemetaClient *cinemeta.CineMeta) *TraktService {
+func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, database *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheService *CacheService, cacheOptimizationService *CacheOptimizationService, cinemetaClient *cinemeta.CineMeta) *TraktService {
 	// Create worker pool for background tasks (5 workers, 100 job queue)
 	workerPool := utils.NewWorkerPool(5, 100)
 	workerPool.Start()
@@ -478,6 +479,7 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		traktCache:               traktCache,
 		database:                 database,
 		prowlarrClient:           prowlarrClient,
+		cacheService:             cacheService,
 		cacheOptimizationService: cacheOptimizationService,
 		seriesService:            NewSeriesService(), // Will be updated with episode discovery services
 		cinemetaClient:           cinemetaClient,
@@ -1729,21 +1731,11 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 	} else {
 		log.Warnf("Trakt Service: Searching Prowlarr for '%s' WITHOUT year (year=0) - query: '%s'. Results may include wrong years!", title, searchQuery)
 	}
-	// Get all indexers and search each one
-	allIndexers, err := ts.prowlarrClient.GetAllIndexers()
+	// Search all indexers at once (single API call instead of N calls)
+	allTorrents, err := ts.prowlarrClient.SearchMoviesTorrentsAllIndexers(searchQuery)
 	if err != nil {
-		log.Errorf("Trakt: Failed to get indexers: %v", err)
+		log.Errorf("Trakt: Failed to search all indexers for movies: %v", err)
 		return false
-	}
-
-	allTorrents := make([]*prowlarr.Torrent, 0)
-	for _, indexer := range allIndexers {
-		indexerTorrents, searchErr := ts.prowlarrClient.SearchMoviesTorrents(indexer, searchQuery)
-		if searchErr != nil {
-			log.Warnf("Trakt: Failed to search indexer %s: %v", indexer.Name, searchErr)
-			continue
-		}
-		allTorrents = append(allTorrents, indexerTorrents...)
 	}
 	torrents := allTorrents
 
@@ -2025,21 +2017,11 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 		// Use improved search query with year (if available) for better precision
 		searchQuery := ts.buildImprovedSearchQuery(title, year)
 
-		// Get all indexers and search each one for series
-		allIndexers, err := ts.prowlarrClient.GetAllIndexers()
+		// Search all indexers at once (single API call instead of N calls)
+		allSeriesTorrents, err := ts.prowlarrClient.SearchSeriesTorrentsAllIndexers(searchQuery)
 		if err != nil {
-			log.Errorf("Trakt: Failed to get indexers: %v", err)
+			log.Errorf("Trakt: Failed to search all indexers for series: %v", err)
 			return false
-		}
-
-		allSeriesTorrents := make([]*prowlarr.Torrent, 0)
-		for _, indexer := range allIndexers {
-			indexerTorrents, searchErr := ts.prowlarrClient.SearchSeriesTorrents(indexer, searchQuery)
-			if searchErr != nil {
-				log.Warnf("Trakt: Failed to search indexer %s: %v", indexer.Name, searchErr)
-				continue
-			}
-			allSeriesTorrents = append(allSeriesTorrents, indexerTorrents...)
 		}
 		results := allSeriesTorrents
 		allTorrents = results

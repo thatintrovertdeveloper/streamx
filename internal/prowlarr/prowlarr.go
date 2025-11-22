@@ -95,31 +95,6 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 	return result, nil
 }
 
-func (j *Prowlarr) GetAllTags() ([]*Tag, error) {
-	log.Info("Prowlarr.GetAllTags called")
-	log.Infof("Getting all tags from Prowlarr: %s", j.apiURL)
-
-	result := []*Tag{}
-	resp, err := j.client.
-		R().
-		SetResult(&result).
-		Get("/api/v1/tag")
-
-	if err != nil {
-		log.Errorf("Network error getting tags from Prowlarr: %v", err)
-		return nil, fmt.Errorf("network error: %v", err)
-	}
-
-	if resp.IsError() {
-		log.Errorf("HTTP error %d getting tags from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
-
-	log.Infof("Successfully loaded %d tags from Prowlarr", len(result))
-
-	return result, nil
-}
-
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 
@@ -211,6 +186,96 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 	return result, nil
 }
 
+// SearchMoviesTorrentsAllIndexers searches for movies across all enabled indexers in one API call
+func (j *Prowlarr) SearchMoviesTorrentsAllIndexers(name string) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting movie search for '%s' across all indexers", name)
+
+	result := []*Torrent{}
+	resp, err := j.client.
+		R().
+		SetQueryParam("query", name).
+		SetQueryParam("categories", moviesCategory).
+		SetQueryParam("type", "movie").
+		SetQueryParam("limit", "100").
+		// Omit indexerIds to search all enabled indexers
+		SetResult(&result).
+		Get("/api/v1/search")
+
+	if err != nil {
+		log.Errorf("Prowlarr: Network error searching for movie '%s' across all indexers: %v", name, err)
+		return nil, err
+	}
+
+	log.Infof("Prowlarr: Movie search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
+
+	if resp.IsError() {
+		log.Errorf("Prowlarr: HTTP error %d searching for movie '%s' across all indexers: %s", resp.StatusCode(), name, string(resp.Body()))
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	log.Infof("Prowlarr: Processing %d movie torrents from all indexers", len(result))
+
+	missingInfoHash := 0
+	for _, torrent := range result {
+		normaliseTorrent(torrent, j.apiURL)
+		if torrent.InfoHash == "" {
+			missingInfoHash++
+		}
+	}
+
+	if missingInfoHash > 0 {
+		log.Debugf("Prowlarr: %d of %d torrents missing InfoHash (will be fetched if needed)", missingInfoHash, len(result))
+	}
+
+	log.Infof("Prowlarr: Movie search completed for '%s' across all indexers - returning %d torrents", name, len(result))
+	return result, nil
+}
+
+// SearchSeriesTorrentsAllIndexers searches for series across all enabled indexers in one API call
+func (j *Prowlarr) SearchSeriesTorrentsAllIndexers(name string) ([]*Torrent, error) {
+	log.Infof("Prowlarr: Starting series search for '%s' across all indexers", name)
+
+	result := []*Torrent{}
+	resp, err := j.client.
+		R().
+		SetQueryParam("query", name).
+		SetQueryParam("categories", tvCategory).
+		SetQueryParam("type", "tvsearch").
+		SetQueryParam("limit", "100").
+		// Omit indexerIds to search all enabled indexers
+		SetResult(&result).
+		Get("/api/v1/search")
+
+	if err != nil {
+		log.Errorf("Prowlarr: Network error searching for series '%s' across all indexers: %v", name, err)
+		return nil, err
+	}
+
+	log.Infof("Prowlarr: Series search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
+
+	if resp.IsError() {
+		log.Errorf("Prowlarr: HTTP error %d searching for series '%s' across all indexers: %s", resp.StatusCode(), name, string(resp.Body()))
+		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
+	}
+
+	log.Infof("Prowlarr: Processing %d series torrents from all indexers", len(result))
+
+	missingInfoHash := 0
+	for _, torrent := range result {
+		normaliseTorrent(torrent, j.apiURL)
+		if torrent.InfoHash == "" {
+			missingInfoHash++
+		}
+	}
+
+	if missingInfoHash > 0 {
+		log.Debugf("Prowlarr: %d of %d torrents missing InfoHash (will be fetched if needed)", missingInfoHash, len(result))
+	}
+
+	log.Infof("Prowlarr: Series search completed for '%s' across all indexers - returning %d torrents", name, len(result))
+	return result, nil
+}
+
 func (j *Prowlarr) SearchMoviesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 
@@ -298,118 +363,6 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 	}
 
 	log.Infof("Prowlarr: Series search completed for '%s' on %s - returning %d torrents", name, indexer.Name, len(result))
-	return result, nil
-}
-
-// SearchMoviesByTags searches for movies across all indexers with specified tags
-func (j *Prowlarr) SearchMoviesByTags(name string, tags []int) ([]*Torrent, error) {
-	log.Infof("Prowlarr: Starting movie search for '%s' with tags %v", name, tags)
-
-	result := []*Torrent{}
-	req := j.client.R().
-		SetQueryParam("query", name).
-		SetQueryParam("categories", moviesCategory).
-		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "1000"). // Increase limit to get more results, filtering will handle quality
-		SetResult(&result)
-
-	// Add tags if specified
-	if len(tags) > 0 {
-		var tagStrings []string
-		for _, tag := range tags {
-			tagStrings = append(tagStrings, strconv.Itoa(tag))
-		}
-		req.SetQueryParam("tags", strings.Join(tagStrings, ","))
-		log.Infof("Prowlarr: Using tags filter: %v", tags)
-	} else {
-		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
-	}
-
-	resp, err := req.Get("/api/v1/search")
-	if err != nil {
-		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
-		return nil, err
-	}
-
-	log.Infof("Prowlarr: Search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
-
-	if resp.IsError() {
-		log.Errorf("Prowlarr: HTTP error %d searching for '%s': %s", resp.StatusCode(), name, string(resp.Body()))
-		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
-	}
-
-	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
-
-	missingInfoHash := 0
-	for _, torrent := range result {
-		normaliseTorrent(torrent, j.apiURL)
-		if torrent.InfoHash == "" {
-			missingInfoHash++
-		}
-	}
-
-	// Log InfoHash summary at debug level (normal occurrence, will be fetched if needed)
-	if missingInfoHash > 0 {
-		log.Debugf("Prowlarr: %d of %d torrents missing InfoHash (will be fetched if needed)", missingInfoHash, len(result))
-	}
-
-	log.Infof("Prowlarr: Movie search completed for '%s' - returning %d torrents", name, len(result))
-	return result, nil
-}
-
-// SearchSeriesByTags searches for series across all indexers with specified tags
-func (j *Prowlarr) SearchSeriesByTags(name string, tags []int) ([]*Torrent, error) {
-	log.Infof("Prowlarr: Starting series search for '%s' with tags %v", name, tags)
-
-	result := []*Torrent{}
-	req := j.client.R().
-		SetQueryParam("query", name).
-		SetQueryParam("categories", tvCategory).
-		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "1000"). // Increase limit to get more results, filtering will handle quality
-		SetResult(&result)
-
-	// Add tags if specified
-	if len(tags) > 0 {
-		var tagStrings []string
-		for _, tag := range tags {
-			tagStrings = append(tagStrings, strconv.Itoa(tag))
-		}
-		req.SetQueryParam("tags", strings.Join(tagStrings, ","))
-		log.Infof("Prowlarr: Using tags filter: %v", tags)
-	} else {
-		log.Infof("Prowlarr: No tags specified, searching all enabled indexers")
-	}
-
-	resp, err := req.Get("/api/v1/search")
-	if err != nil {
-		log.Errorf("Prowlarr: Network error searching for '%s': %v", name, err)
-		return nil, err
-	}
-
-	log.Infof("Prowlarr: Search response - Status: %d, Results: %d", resp.StatusCode(), len(result))
-
-	if resp.IsError() {
-		log.Errorf("Prowlarr: HTTP error %d searching for '%s': %s", resp.StatusCode(), name, string(resp.Body()))
-		return nil, fmt.Errorf("error response from prowlarr: %v", resp.Error())
-	}
-
-	log.Infof("Prowlarr: Processing %d torrents from tag-filtered search", len(result))
-
-	missingInfoHash := 0
-	for _, torrent := range result {
-		normaliseTorrent(torrent, j.apiURL)
-		if torrent.InfoHash == "" {
-			missingInfoHash++
-		}
-	}
-
-	// Log InfoHash summary at debug level (normal occurrence, will be fetched if needed)
-	if missingInfoHash > 0 {
-		log.Debugf("Prowlarr: %d of %d torrents missing InfoHash (will be fetched if needed)", missingInfoHash, len(result))
-	}
-
-	log.Infof("Prowlarr: Series search completed for '%s' - returning %d torrents", name, len(result))
 	return result, nil
 }
 

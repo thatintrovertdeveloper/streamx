@@ -25,6 +25,7 @@ type TMDBService struct {
 	tmdbCache        *tmdb.TMDBCache
 	database         *database.Database
 	prowlarrClient   *prowlarr.Prowlarr
+	cacheService     *CacheService
 	cinemetaClient   *cinemeta.CineMeta
 	traktService     *TraktService // Reuse TraktService precache methods (which uses user settings)
 	userData         UserDataInterface
@@ -35,7 +36,7 @@ type TMDBService struct {
 }
 
 // NewTMDBService creates a new TMDB service instance
-func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClient *prowlarr.Prowlarr) *TMDBService {
+func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClient *prowlarr.Prowlarr, cacheService *CacheService) *TMDBService {
 	tmdbClient := tmdb.NewTMDB(tmdbAPIKey, database)
 	var tmdbCache *tmdb.TMDBCache
 	if tmdbClient != nil {
@@ -50,6 +51,7 @@ func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClie
 		tmdbCache:          tmdbCache,
 		database:           database,
 		prowlarrClient:     prowlarrClient,
+		cacheService:       cacheService,
 		filteringService:   GetFilteringService(),
 		moviePipeline:      nil, // Will be set when user data is available
 		seriesPipeline:     nil, // Will be set when user data is available
@@ -818,23 +820,12 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
-	// Search for torrents using Prowlarr across all indexers
-	allIndexers, err := ts.prowlarrClient.GetAllIndexers()
+	// Search all indexers at once (single API call instead of N calls)
+	torrents, err := ts.prowlarrClient.SearchSeriesTorrentsAllIndexers(searchQuery)
 	if err != nil {
-		log.Errorf("TMDB: Failed to get indexers: %v", err)
+		log.Errorf("TMDB: Failed to search all indexers: %v", err)
 		return
 	}
-
-	allTorrents := make([]*prowlarr.Torrent, 0)
-	for _, indexer := range allIndexers {
-		indexerTorrents, searchErr := ts.prowlarrClient.SearchSeriesTorrents(indexer, searchQuery)
-		if searchErr != nil {
-			log.Warnf("TMDB: Failed to search indexer %s: %v", indexer.Name, searchErr)
-			continue
-		}
-		allTorrents = append(allTorrents, indexerTorrents...)
-	}
-	torrents := allTorrents
 
 	if len(torrents) == 0 {
 		log.Debugf("TMDB Service: No torrents found for TV show %s", metaInfo.Name)
@@ -1020,23 +1011,12 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
-	// Search for torrents using Prowlarr across all indexers
-	allIndexers, err := ts.prowlarrClient.GetAllIndexers()
+	// Search all indexers at once (single API call instead of N calls)
+	torrents, err := ts.prowlarrClient.SearchMoviesTorrentsAllIndexers(searchQuery)
 	if err != nil {
-		log.Errorf("TMDB: Failed to get indexers: %v", err)
+		log.Errorf("TMDB: Failed to search all indexers: %v", err)
 		return
 	}
-
-	allTorrents := make([]*prowlarr.Torrent, 0)
-	for _, indexer := range allIndexers {
-		indexerTorrents, searchErr := ts.prowlarrClient.SearchMoviesTorrents(indexer, searchQuery)
-		if searchErr != nil {
-			log.Warnf("TMDB: Failed to search indexer %s: %v", indexer.Name, searchErr)
-			continue
-		}
-		allTorrents = append(allTorrents, indexerTorrents...)
-	}
-	torrents := allTorrents
 
 	if len(torrents) == 0 {
 		log.Debugf("TMDB Service: No torrents found for %s", searchQuery)

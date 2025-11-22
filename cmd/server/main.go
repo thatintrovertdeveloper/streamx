@@ -1153,12 +1153,14 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 		userData := c.Params("userData")
 		return c.Redirect("/settings?userData="+userData, 302)
 	})
-	app.Get("/cache-stats", add.HandleCacheStats)
-	app.Get("/cache-stats/by-type", add.HandleCacheStatsByType)
+	// Cache stats routes - commented out (not used by UI)
+	// app.Get("/cache-stats", add.HandleCacheStats)
+	// app.Get("/cache-stats/by-type", add.HandleCacheStatsByType)
 	app.Post("/cache-refresh", add.HandleCacheRefresh)
-	app.Get("/debug/config", add.HandleDebugConfig)
-	app.Get("/debug/certs", certsDebugHandler)
-	app.Post("/config/reload", add.HandleReloadConfig)
+	// Debug routes - commented out (not used by UI)
+	// app.Get("/debug/config", add.HandleDebugConfig)
+	// app.Get("/debug/certs", certsDebugHandler)
+	// app.Post("/config/reload", add.HandleReloadConfig)
 
 	// New endpoints to persist/reload YAML config from UI
 	// YAML config endpoints with validation
@@ -1375,61 +1377,57 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 		return c.JSON(fiber.Map{"status": "ok", "data": newCfg})
 	})
 
-	// Manual cert refresh endpoint for admins/debugging
-	app.Post("/api/v1/certs/refresh", func(c *fiber.Ctx) error {
-		// Determine preferred cert dir (persisted config dir preferred)
-		cfgPath := cfgfile.GetConfigFilePath()
-		certDir := "/etc/streamx"
-		if cfgPath == "" {
-			certDir = "/etc/ssl/local-ip-co"
-		} else {
-			if st, err := os.Stat(filepath.Dir(cfgPath)); err == nil && st.IsDir() {
-				certDir = filepath.Dir(cfgPath)
-			}
-		}
+	// Manual cert refresh endpoint for admins/debugging - commented out (not used by UI)
+	// app.Post("/api/v1/certs/refresh", func(c *fiber.Ctx) error {
+	// 	// Determine preferred cert dir (persisted config dir preferred)
+	// 	cfgPath := cfgfile.GetConfigFilePath()
+	// 	certDir := "/etc/streamx"
+	// 	if cfgPath == "" {
+	// 		certDir = "/etc/ssl/local-ip-co"
+	// 	} else {
+	// 		if st, err := os.Stat(filepath.Dir(cfgPath)); err == nil && st.IsDir() {
+	// 			certDir = filepath.Dir(cfgPath)
+	// 		}
+	// 	}
 
-		// Run refresh (returns error if download failed)
-		var refreshErr error
-		if err := refreshCertsIfNeeded(certDir, 30); err != nil {
-			log.Warnf("Manual cert refresh failed for %s: %v", certDir, err)
-			refreshErr = err
-		}
+	// 	// Run refresh (returns error if download failed)
+	// 	var refreshErr error
+	// 	if err := refreshCertsIfNeeded(certDir, 30); err != nil {
+	// 		log.Warnf("Manual cert refresh failed for %s: %v", certDir, err)
+	// 		refreshErr = err
+	// 	}
 
-		// Return diagnostic info about files
-		info := fiber.Map{}
-		if st, err := os.Stat(certDir + "/server.pem"); err == nil {
-			info["cert"] = map[string]interface{}{"path": certDir + "/server.pem", "size": st.Size()}
-		} else {
-			info["cert"] = nil
-		}
-		if st, err := os.Stat(certDir + "/server.key"); err == nil {
-			info["key"] = map[string]interface{}{"path": certDir + "/server.key", "size": st.Size()}
-		} else {
-			info["key"] = nil
-		}
+	// 	// Return diagnostic info about files
+	// 	info := fiber.Map{}
+	// 	if st, err := os.Stat(certDir + "/server.pem"); err == nil {
+	// 		info["cert"] = map[string]interface{}{"path": certDir + "/server.pem", "size": st.Size()}
+	// 	} else {
+	// 		info["cert"] = nil
+	// 	}
+	// 	if st, err := os.Stat(certDir + "/server.key"); err == nil {
+	// 		info["key"] = map[string]interface{}{"path": certDir + "/server.key", "size": st.Size()}
+	// 	} else {
+	// 		info["key"] = nil
+	// 	}
 
-		// Apply YAML configuration to ensure HTTPS picks up new certs if necessary
-		yamlCfgNow, _ := cfgfile.LoadConfig(cfgfile.GetConfigFilePath())
-		if yamlCfgNow != nil {
-			yamlCfg = yamlCfgNow
-			applyYAMLConfiguration(yamlCfg, add, "cert-refresh-endpoint")
-			logConfigurationStatus(yamlCfg)
-		}
+	// 	// Apply YAML configuration to ensure HTTPS picks up new certs if necessary
+	// 	yamlCfgNow, _ := cfgfile.LoadConfig(cfgfile.GetConfigFilePath())
+	// 	if yamlCfgNow != nil {
+	// 		yamlCfg = yamlCfgNow
+	// 		applyYAMLConfiguration(yamlCfg, add, "cert-refresh-endpoint")
+	// 		logConfigurationStatus(yamlCfg)
+	// 	}
 
-		// Always return OK with diagnostics; do not fail the app if certs cannot be refreshed —
-		// user can fix via config and retry.
-		resp := fiber.Map{"status": "ok", "data": info}
-		if refreshErr != nil {
-			resp["warning"] = refreshErr.Error()
-		}
-		return c.JSON(resp)
-	})
+	// 	// Always return OK with diagnostics; do not fail the app if certs cannot be refreshed —
+	// 	// user can fix via config and retry.
+	// 	resp := fiber.Map{"status": "ok", "data": info}
+	// 	if refreshErr != nil {
+	// 		resp["warning"] = refreshErr.Error()
+	// 	}
+	// 	return c.JSON(resp)
+	// })
 
-	// Trakt routes (kept for backward compatibility)
-	app.Get("/trakt/trending", add.HandleTraktTrending)
-	app.Get("/trakt/popular", add.HandleTraktPopular)
-	app.Get("/trakt/anticipated", add.HandleTraktAnticipated)
-	app.Get("/trakt/debug", add.HandleTraktDebug)
+	// Trakt routes (keeping only actively used /trakt/search)
 	app.Get("/trakt/search", add.HandleTraktSearch)
 
 	// Unified discovery routes (multi-source)
@@ -1437,9 +1435,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/discover/search", add.HandleUnifiedSearch)        // Also available under /api prefix
 	app.Get("/api/discover/sources", add.HandleGetAvailableSources) // Get available discovery sources
 
-	// Debug routes
-	app.Get("/metadata/debug", add.HandleMetadataDebug)
-	app.Get("/database/debug", add.HandleDatabaseDebug)
+	// Debug routes - removed (unused by UI)
 
 	// Cache management routes
 	app.Post("/cache/cleanup", add.HandleManualCleanup)
@@ -1505,17 +1501,16 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/api/cache/request", cacheUIHandler.HandleRequestCacheContent)
 	app.Get("/api/cache/duplicate-prevention-stats", cacheUIHandler.HandleGetDuplicatePreventionStats)
 
-	// Episode Discovery API routes
-	app.Get("/api/episodes/discover/:seriesId/:season", add.HandleDiscoverEpisodes)
-	app.Get("/api/episodes/coverage/:seriesId/:season", add.HandleGetEpisodeCoverage)
-	app.Get("/api/episodes/summary/:seriesId", add.HandleGetSeriesCoverageSummary)
-	app.Get("/api/episodes/availability/:seriesId/:season/:episode", add.HandleValidateEpisodeAvailability)
-	app.Get("/api/episodes/recommendations/:seriesId/:season", add.HandleGetCoverageRecommendations)
-	app.Get("/api/episodes/export/:seriesId", add.HandleExportCoverageReport)
-	app.Get("/api/episodes/series/:seriesId/:season", add.HandleGetSeriesWithDiscovery)
+	// Episode Discovery API routes - commented out (not used by UI)
+	// app.Get("/api/episodes/discover/:seriesId/:season", add.HandleDiscoverEpisodes)
+	// app.Get("/api/episodes/coverage/:seriesId/:season", add.HandleGetEpisodeCoverage)
+	// app.Get("/api/episodes/summary/:seriesId", add.HandleGetSeriesCoverageSummary)
+	// app.Get("/api/episodes/availability/:seriesId/:season/:episode", add.HandleValidateEpisodeAvailability)
+	// app.Get("/api/episodes/recommendations/:seriesId/:season", add.HandleGetCoverageRecommendations)
+	// app.Get("/api/episodes/export/:seriesId", add.HandleExportCoverageReport)
+	// app.Get("/api/episodes/series/:seriesId/:season", add.HandleGetSeriesWithDiscovery)
 
-	// Cache UI routes
-	app.Get("/cache-ui", static.HandleCacheUI)
+	// Cache UI routes - removed
 
 	// API Routes - Cache Management
 	app.Get("/api/cache/stats", cacheUIHandler.HandleGetCacheStats)
@@ -1535,53 +1530,55 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Post("/api/cache/refresh/:cacheKey", cacheUIHandler.HandleRefreshCacheKey)
 	app.Delete("/api/cache/content/:cacheKey", cacheUIHandler.HandleDeleteCachedContent)
 	app.Delete("/api/cache/clear", cacheUIHandler.HandleClearCache)
-	app.Post("/api/cache/cleanup-duplicates", cacheUIHandler.HandleCleanupDuplicates)
-	app.Post("/api/cache/cleanup-ambiguous-series", cacheUIHandler.HandleCleanupAmbiguousSeriesEntries)
-	app.Post("/api/cache/fix-corrupted-imdb-ids", cacheUIHandler.HandleFixCorruptedIMDBIDs)
-	app.Post("/api/cache/fix-malformed-imdb-ids", cacheUIHandler.HandleFixMalformedIMDBIDs)
-	app.Post("/api/cache/fix-all-issues", cacheUIHandler.HandleFixAllCacheIssues)
-	app.Post("/api/cache/force-precache-refresh", cacheUIHandler.HandleForcePrecacheRefresh)
-	app.Post("/api/cache/force-refresh-movies", cacheUIHandler.HandleForceRefreshMovies)
-	app.Post("/api/cache/force-refresh-shows", cacheUIHandler.HandleForceRefreshShows)
+	// Cache fix endpoints - commented out (not used by UI)
+	// app.Post("/api/cache/cleanup-duplicates", cacheUIHandler.HandleCleanupDuplicates)
+	// app.Post("/api/cache/cleanup-ambiguous-series", cacheUIHandler.HandleCleanupAmbiguousSeriesEntries)
+	// app.Post("/api/cache/fix-corrupted-imdb-ids", cacheUIHandler.HandleFixCorruptedIMDBIDs)
+	// app.Post("/api/cache/fix-malformed-imdb-ids", cacheUIHandler.HandleFixMalformedIMDBIDs)
+	// app.Post("/api/cache/fix-all-issues", cacheUIHandler.HandleFixAllCacheIssues)
+	// Force refresh endpoints - commented out (not used by UI)
+	// app.Post("/api/cache/force-precache-refresh", cacheUIHandler.HandleForcePrecacheRefresh)
+	// app.Post("/api/cache/force-refresh-movies", cacheUIHandler.HandleForceRefreshMovies)
+	// app.Post("/api/cache/force-refresh-shows", cacheUIHandler.HandleForceRefreshShows)
 
-	// Comprehensive precaching endpoints
-	app.Post("/api/cache/precache-popular-content", cacheUIHandler.HandlePreCachePopularContent)
-	app.Post("/api/cache/precache-popular-content-force", cacheUIHandler.HandlePreCachePopularContentForce)
-	app.Post("/api/cache/precache-genre-content", cacheUIHandler.HandlePreCacheGenreContent)
+	// Comprehensive precaching endpoints - commented out (not used by UI)
+	// app.Post("/api/cache/precache-popular-content", cacheUIHandler.HandlePreCachePopularContent)
+	// app.Post("/api/cache/precache-popular-content-force", cacheUIHandler.HandlePreCachePopularContentForce)
+	// app.Post("/api/cache/precache-genre-content", cacheUIHandler.HandlePreCacheGenreContent)
 
-	// Year-based precaching endpoints
-	app.Post("/api/cache/precache-year-content", cacheUIHandler.HandlePreCacheYearContent)
-	app.Post("/api/cache/precache-year-content-force", cacheUIHandler.HandlePreCacheYearContentForce)
-	app.Post("/api/cache/precache-recent-years", cacheUIHandler.HandlePreCacheRecentYears)
-	app.Post("/api/cache/precache-recent-years-force", cacheUIHandler.HandlePreCacheRecentYearsForce)
-	app.Post("/api/cache/precache-current-year", cacheUIHandler.HandlePreCacheCurrentYear)
-	app.Post("/api/cache/precache-current-year-force", cacheUIHandler.HandlePreCacheCurrentYearForce)
+	// Year-based precaching endpoints - commented out (not used by UI)
+	// app.Post("/api/cache/precache-year-content", cacheUIHandler.HandlePreCacheYearContent)
+	// app.Post("/api/cache/precache-year-content-force", cacheUIHandler.HandlePreCacheYearContentForce)
+	// app.Post("/api/cache/precache-recent-years", cacheUIHandler.HandlePreCacheRecentYears)
+	// app.Post("/api/cache/precache-recent-years-force", cacheUIHandler.HandlePreCacheRecentYearsForce)
+	// app.Post("/api/cache/precache-current-year", cacheUIHandler.HandlePreCacheCurrentYear)
+	// app.Post("/api/cache/precache-current-year-force", cacheUIHandler.HandlePreCacheCurrentYearForce)
 
-	// Additional precaching endpoints
-	app.Post("/api/cache/precache-played-movies", cacheUIHandler.HandlePreCachePlayedMovies)
-	app.Post("/api/cache/precache-language-movies", cacheUIHandler.HandlePreCacheLanguageMovies)
-	app.Post("/api/cache/precache-rating-movies", cacheUIHandler.HandlePreCacheRatingMovies)
-	app.Post("/api/cache/precache-decade-movies", cacheUIHandler.HandlePreCacheDecadeMovies)
-	app.Post("/api/cache/precache-similar-movies", cacheUIHandler.HandlePreCacheSimilarMovies)
-	app.Post("/api/cache/precache-advanced-filter-movies", cacheUIHandler.HandlePreCacheAdvancedFilterMovies)
-	app.Post("/api/cache/precache-tmdb-movies", cacheUIHandler.HandlePreCacheTMDBMovies)
-	app.Post("/api/cache/precache-genre-shows", cacheUIHandler.HandlePreCacheGenreShows)
-	app.Post("/api/cache/precache-top-rated-shows", cacheUIHandler.HandlePreCacheTopRatedShows)
+	// Additional precaching endpoints - commented out (not used by UI)
+	// app.Post("/api/cache/precache-played-movies", cacheUIHandler.HandlePreCachePlayedMovies)
+	// app.Post("/api/cache/precache-language-movies", cacheUIHandler.HandlePreCacheLanguageMovies)
+	// app.Post("/api/cache/precache-rating-movies", cacheUIHandler.HandlePreCacheRatingMovies)
+	// app.Post("/api/cache/precache-decade-movies", cacheUIHandler.HandlePreCacheDecadeMovies)
+	// app.Post("/api/cache/precache-similar-movies", cacheUIHandler.HandlePreCacheSimilarMovies)
+	// app.Post("/api/cache/precache-advanced-filter-movies", cacheUIHandler.HandlePreCacheAdvancedFilterMovies)
+	// app.Post("/api/cache/precache-tmdb-movies", cacheUIHandler.HandlePreCacheTMDBMovies)
+	// app.Post("/api/cache/precache-genre-shows", cacheUIHandler.HandlePreCacheGenreShows)
+	// app.Post("/api/cache/precache-top-rated-shows", cacheUIHandler.HandlePreCacheTopRatedShows)
 
-	// Debug keys for a series/movie by IMDB id
-	app.Get("/api/cache/debug/keys/:imdbId", cacheUIHandler.HandleDebugKeys)
+	// Debug keys for a series/movie by IMDB id - commented out (not used by UI)
+	// app.Get("/api/cache/debug/keys/:imdbId", cacheUIHandler.HandleDebugKeys)
 
-	// Cache migration endpoint
-	app.Get("/api/cache/migrate", cacheUIHandler.HandleMigrateCacheKeys)
+	// Cache migration endpoint - commented out (not used by UI)
+	// app.Get("/api/cache/migrate", cacheUIHandler.HandleMigrateCacheKeys)
 
-	// Requests/queue endpoints
-	app.Get("/api/requests", cacheUIHandler.HandleGetRequests)
-	app.Get("/api/requests/:id", cacheUIHandler.HandleGetRequest)
-	app.Get("/api/cache/emergency-recovery", cacheUIHandler.HandleEmergencyRecovery)
+	// Requests/queue endpoints - commented out (not used by UI)
+	// app.Get("/api/requests", cacheUIHandler.HandleGetRequests)
+	// app.Get("/api/requests/:id", cacheUIHandler.HandleGetRequest)
+	// app.Get("/api/cache/emergency-recovery", cacheUIHandler.HandleEmergencyRecovery)
 
-	// API Routes - System
-	app.Get("/api/v1/system/health", add.HandleGetHealth)
-	app.Get("/api/v1/system/info", add.HandleGetSystemInfo)
+	// API Routes - System - commented out (not used by UI)
+	// app.Get("/api/v1/system/health", add.HandleGetHealth)
+	// app.Get("/api/v1/system/info", add.HandleGetSystemInfo)
 
 	// API Routes - Precache Management
 	app.Post("/api/precache/all", precacheHandler.HandlePrecacheAll)
@@ -1596,12 +1593,12 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// app.Post("/api/v1/config", add.HandleUpdateConfig) - REMOVED: use /api/v1/config/yaml
 	// app.Post("/api/v1/config/validate", add.HandleValidateConfig) - REMOVED: validation now in YAML endpoint
 
-	// API Routes - Logging
-	app.Get("/api/logging/level", add.HandleGetLogLevel)
-	app.Post("/api/logging/level", add.HandleSetLogLevel)
-	app.Get("/api/v1/logs", add.HandleGetLogs)
-	app.Delete("/api/v1/logs", add.HandleClearLogs)
-	app.Get("/api/v1/config/validate", add.HandleValidateConfig)
+	// API Routes - Logging - commented out (not used by UI)
+	// app.Get("/api/logging/level", add.HandleGetLogLevel)
+	// app.Post("/api/logging/level", add.HandleSetLogLevel)
+	// app.Get("/api/v1/logs", add.HandleGetLogs)
+	// app.Delete("/api/v1/logs", add.HandleClearLogs)
+	// app.Get("/api/v1/config/validate", add.HandleValidateConfig)
 
 	// TMDB API endpoints
 	app.Get("/api/tmdb/images/:tmdbId", add.HandleGetTmdbImages)
@@ -1619,36 +1616,36 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/*", static.HandleNewWebUI)
 }
 
-// /debug/certs - reports certificate existence and expiration
-func certsDebugHandler(c *fiber.Ctx) error {
-	certFile := "/etc/streamx/ssl/server.pem"
-	keyFile := "/etc/streamx/ssl/server.key"
-	chainFile := "/etc/streamx/ssl/chain.pem"
+// /debug/certs - reports certificate existence and expiration - commented out (unused)
+// func certsDebugHandler(c *fiber.Ctx) error {
+// 	certFile := "/etc/streamx/ssl/server.pem"
+// 	keyFile := "/etc/streamx/ssl/server.key"
+// 	chainFile := "/etc/streamx/ssl/chain.pem"
 
-	info := fiber.Map{
-		"cert_exists":  false,
-		"key_exists":   false,
-		"chain_exists": false,
-	}
+// 	info := fiber.Map{
+// 		"cert_exists":  false,
+// 		"key_exists":   false,
+// 		"chain_exists": false,
+// 	}
 
-	if st, err := os.Stat(certFile); err == nil && st.Size() > 0 {
-		info["cert_exists"] = true
-	}
-	if st, err := os.Stat(keyFile); err == nil && st.Size() > 0 {
-		info["key_exists"] = true
-	}
-	if st, err := os.Stat(chainFile); err == nil && st.Size() > 0 {
-		info["chain_exists"] = true
-	}
+// 	if st, err := os.Stat(certFile); err == nil && st.Size() > 0 {
+// 		info["cert_exists"] = true
+// 	}
+// 	if st, err := os.Stat(keyFile); err == nil && st.Size() > 0 {
+// 		info["key_exists"] = true
+// 	}
+// 	if st, err := os.Stat(chainFile); err == nil && st.Size() > 0 {
+// 		info["chain_exists"] = true
+// 	}
 
-	if info["cert_exists"].(bool) {
-		out, err := runCommandOutput("openssl", "x509", "-noout", "-in", certFile, "-subject", "-dates")
-		if err == nil {
-			info["cert_details"] = strings.TrimSpace(string(out))
-		} else {
-			info["cert_details_error"] = err.Error()
-		}
-	}
+// 	if info["cert_exists"].(bool) {
+// 		out, err := runCommandOutput("openssl", "x509", "-noout", "-in", certFile, "-subject", "-dates")
+// 		if err == nil {
+// 			info["cert_details"] = strings.TrimSpace(string(out))
+// 		} else {
+// 			info["cert_details_error"] = err.Error()
+// 		}
+// 	}
 
-	return c.JSON(fiber.Map{"status": "success", "data": info})
-}
+// 	return c.JSON(fiber.Map{"status": "success", "data": info})
+// }
