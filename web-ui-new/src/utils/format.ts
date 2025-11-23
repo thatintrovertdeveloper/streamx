@@ -43,6 +43,7 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
   let episode: number | null = null
   let earliestMetadataIndex = fullTitle.length
 
+
   // Find the earliest position where metadata starts (like backend does)
   // This gives us the clean title as everything before that position
 
@@ -78,6 +79,35 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
     // Set earliestMetadataIndex to the year position to cut title there
     if (bestYear.index < earliestMetadataIndex) {
       earliestMetadataIndex = bestYear.index
+    }
+  }
+
+  // Extract quality from FULL title (before cutting) - do this early so it affects earliestMetadataIndex
+  const qualityPatterns = [
+    { pattern: /\b(Blu-?ray\s*Remux|BRRemux|BDRemux)\b/i, value: 'BluRay REMUX' },
+    { pattern: /\b(Blu-?ray|BRRip|BDRip)\b/i, value: 'BluRay' },
+    { pattern: /\b(WEB(?:-?DL|-?Rip|\s+DL)?|DLMux)\b/i, value: 'WEB-DL' },
+    { pattern: /\b(HD-?Rip|HDRip)\b/i, value: 'HDRip' },
+    { pattern: /\b(DVDRip|DVD-?Rip)\b/i, value: 'DVDRip' },
+    { pattern: /\b(HD-?CAM|CAM)\b/i, value: 'CAM' },
+    { pattern: /\b(HD-?T(?:ELE)?S(?:YNC)?|TS-?Rip)\b/i, value: 'Telesync' },
+    { pattern: /\b(HDTV)\b/i, value: 'HDTV' },
+    { pattern: /\b(REMUX|Remux)\b/i, value: 'REMUX' },
+    { pattern: /\b(DVD)\b/i, value: 'DVD' }
+  ]
+
+  for (const { pattern, value } of qualityPatterns) {
+    const regex = new RegExp(pattern.source, 'gi')
+    const matches = fullTitle.match(regex)
+    if (matches) {
+      if (quality === 'Unknown') {
+        quality = value
+      }
+      // Find the earliest match position
+      const matchIndex = fullTitle.indexOf(matches[0])
+      if (matchIndex < earliestMetadataIndex) {
+        earliestMetadataIndex = matchIndex
+      }
     }
   }
 
@@ -129,33 +159,6 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
     }
   }
 
-  // Extract quality and track earliest position
-  const qualityPatterns = [
-    { pattern: /\b(Blu-?ray\s*Remux|BRRemux|BDRemux)\b/i, value: 'BluRay REMUX' },
-    { pattern: /\b(Blu-?ray|BRRip|BDRip)\b/i, value: 'BluRay' },
-    { pattern: /\b(WEB-?DL|WEB-?Rip)\b/i, value: 'WEB-DL' },
-    { pattern: /\b(HD-?Rip|HDRip)\b/i, value: 'HDRip' },
-    { pattern: /\b(DVDRip|DVD-?Rip)\b/i, value: 'DVDRip' },
-    { pattern: /\b(HD-?CAM|CAM)\b/i, value: 'CAM' },
-    { pattern: /\b(HD-?T(?:ELE)?S(?:YNC)?|TS-?Rip)\b/i, value: 'Telesync' },
-    { pattern: /\b(HDTV)\b/i, value: 'HDTV' },
-    { pattern: /\b(REMUX|Remux)\b/i, value: 'REMUX' },
-    { pattern: /\b(DVD)\b/i, value: 'DVD' }
-  ]
-
-  for (const { pattern, value } of qualityPatterns) {
-    const regex = new RegExp(pattern.source, 'g')
-    let match
-    while ((match = regex.exec(fullTitle)) !== null) {
-      if (quality === 'Unknown') {
-        quality = value
-      }
-      const matchIndex = match.index || 0
-      if (matchIndex < earliestMetadataIndex) {
-        earliestMetadataIndex = matchIndex
-      }
-    }
-  }
 
   // Also check for common metadata patterns that indicate end of title
   const metadataPatterns = [
@@ -178,7 +181,7 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
 
   // Extract clean title as everything before the earliest metadata
   let parsedTitle = fullTitle.substring(0, earliestMetadataIndex).trim()
-  
+
   // Clean up trailing separators
   parsedTitle = parsedTitle.replace(/[.\-_\[\]()+\s]+$/, '').trim()
 

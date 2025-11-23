@@ -697,7 +697,10 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
         const titleInfo = t.TitleInfo || {}
         const quality = titleInfo.Quality || t.quality || 'Unknown'
         const resolution = titleInfo.Resolution || t.resolution || null
-        
+
+        // Parse year from torrent title
+        const parsedTitle = parseTorrentTitle(t.title || '')
+
         return {
           id: `${row.cache_key}-${index}`,
           title: torrentTitle,
@@ -711,7 +714,8 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
           infoHash: t.Torrent?.infoHash || t.infoHash,
           downloadUrl: t.Torrent?.downloadUrl || t.downloadUrl,
           publishedAt: t.publishedAt || new Date().toISOString(),
-          cacheKey: row.cache_key
+          cacheKey: row.cache_key,
+          year: parsedTitle.year || undefined
         }
       })
       
@@ -923,6 +927,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                             <th style={{ padding: '10px', textAlign: 'left', borderBottom: '1px solid #374151' }}>Title</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Size</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Seeds</th>
+                            {!row.isSeriesGroup && <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>}
                             {row.isSeriesGroup && <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>S/E</th>}
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Quality</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
@@ -993,9 +998,15 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                               .replace(/\./g, ' ')  // Replace dots with spaces
                               .replace(/\s+/g, ' ') // Replace multiple spaces with single space
                               .trim()               // Trim whitespace
-                            
-                            // Use full title for display
+
+                            // Parse quality from torrent title as fallback
+                            const parsed = parseTorrentTitle(torrent.title)
+
+                            // Use full title for display, add year for movies if available
                             let displayTitle = fullTitle
+                            if (parsed.year && parsed.year > 1900) {
+                              displayTitle = `${fullTitle} (${parsed.year})`
+                            }
                             let displayResolution = null
                             let displayQuality = 'Unknown'
 
@@ -1021,7 +1032,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                             // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
                             displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
                               ? backendQuality
-                              : 'Unknown'
+                              : parsed.quality
                             
                             const handleTorrentDownload = async () => {
                               try {
@@ -1091,35 +1102,37 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                               <React.Fragment key={torrent.id}>
                                 {isNewSeason && (
                                   <tr style={{
-                                    backgroundColor: '#7c2d12',
-                                    borderTop: '3px solid #ea580c',
-                                    borderBottom: '2px solid #9a3412',
-                                    borderLeft: '6px solid #ea580c'
+                                    backgroundColor: '#1f2937',
+                                    borderLeft: '4px solid #f59e0b',
+                                    borderBottom: '1px solid #374151'
                                   }}>
                                     <td colSpan={8} style={{
-                                      padding: '10px 16px',
-                                      fontSize: '16px',
-                                      fontWeight: '700',
-                                      color: '#fed7aa'
+                                      padding: '8px 16px',
+                                      fontSize: '14px',
+                                      fontWeight: '600',
+                                      color: '#f59e0b',
+                                      letterSpacing: '0.5px'
                                     }}>
-                                      🎬 Season {torrent.season}
+                                      <span style={{ marginRight: '8px' }}>📺</span>
+                                      Season {torrent.season}
                                     </td>
                                   </tr>
                                 )}
                                 {isNewEpisode && (
                                   <tr style={{
-                                    backgroundColor: '#1e3a8a',
-                                    borderTop: '2px solid #3b82f6',
-                                    borderBottom: '1px solid #1e40af',
-                                    borderLeft: '4px solid #3b82f6'
+                                    backgroundColor: '#0f172a',
+                                    borderLeft: '3px solid #3b82f6',
+                                    borderBottom: '1px solid #1e293b'
                                   }}>
                                     <td colSpan={8} style={{
                                       padding: '6px 16px',
-                                      fontSize: '13px',
-                                      fontWeight: '600',
-                                      color: '#dbeafe'
+                                      fontSize: '12px',
+                                      fontWeight: '500',
+                                      color: '#93c5fd',
+                                      letterSpacing: '0.3px'
                                     }}>
-                                      📺 Episode {torrent.episode}
+                                      <span style={{ marginRight: '6px' }}>🎞️</span>
+                                      Episode {torrent.episode}
                                     </td>
                                   </tr>
                                 )}
@@ -1142,6 +1155,9 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 <td style={{ padding: '10px', textAlign: 'center', color: '#10b981' }}>
                                   {torrent.seeders || 0}
                                 </td>
+                                {!row.isSeriesGroup && <td style={{ padding: '10px', textAlign: 'center', color: '#fbbf24' }}>
+                                  {parseTorrentTitle(torrent.title).year || '-'}
+                                </td>}
                                 {row.isSeriesGroup && <td style={{ padding: '10px', textAlign: 'center' }}>
                                   {torrent.season && torrent.episode ? `S${torrent.season}E${torrent.episode}` : '-'}
                                 </td>}

@@ -113,6 +113,7 @@ export type TorrentDetail = {
   season?: number
   episode?: number
   cacheKey?: string
+  year?: number
 }
 
 export type DatabaseStats = {
