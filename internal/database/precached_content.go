@@ -12,52 +12,52 @@ import (
 
 // PrecachedContentItem represents a single item in the precached content table
 type PrecachedContentItem struct {
-	ID                    int            `json:"id" db:"id"`
-	ContentType           string         `json:"content_type" db:"content_type"`
-	Category              string         `json:"category" db:"category"`
-	IMDBID                *string        `json:"imdb_id,omitempty" db:"imdb_id"`
-	TMDBID                *int           `json:"tmdb_id,omitempty" db:"tmdb_id"`
-	TraktID               *int           `json:"trakt_id,omitempty" db:"trakt_id"`
-	TVDBID                *int           `json:"tvdb_id,omitempty" db:"tvdb_id"`
-	Title                 string         `json:"title" db:"title"`
-	Year                  *int           `json:"year,omitempty" db:"year"`
-	Genres                pq.StringArray `json:"genres,omitempty" db:"genres"`
-	Languages             pq.StringArray `json:"languages,omitempty" db:"languages"`
-	Rating                *float64       `json:"rating,omitempty" db:"rating"`
-	Runtime               *int           `json:"runtime,omitempty" db:"runtime"`
-	Overview              *string        `json:"overview,omitempty" db:"overview"`
-	PosterURL             *string        `json:"poster_url,omitempty" db:"poster_url"`
-	FanartURL             *string        `json:"fanart_url,omitempty" db:"fanart_url"`
-	Certification         *string        `json:"certification,omitempty" db:"certification"`
-	Network               *string        `json:"network,omitempty" db:"network"`
-	Status                *string        `json:"status,omitempty" db:"status"`
-	FirstAired            *time.Time     `json:"first_aired,omitempty" db:"first_aired"`
-	Released              *time.Time     `json:"released,omitempty" db:"released"`
-	Source                string         `json:"source" db:"source"`
-	HasCache              bool           `json:"has_cache" db:"has_cache"`
-	CacheStatus           *string        `json:"cache_status,omitempty" db:"cache_status"`
-	TMDBDetails           json.RawMessage `json:"tmdb_details,omitempty" db:"tmdb_details"`
-	TMDBDetailsUpdatedAt  *time.Time     `json:"tmdb_details_updated_at,omitempty" db:"tmdb_details_updated_at"`
-	CreatedAt             time.Time      `json:"created_at" db:"created_at"`
-	UpdatedAt             time.Time      `json:"updated_at" db:"updated_at"`
+	ID                   int             `json:"id" db:"id"`
+	ContentType          string          `json:"content_type" db:"content_type"`
+	Category             string          `json:"category" db:"category"`
+	IMDBID               *string         `json:"imdb_id,omitempty" db:"imdb_id"`
+	TMDBID               *int            `json:"tmdb_id,omitempty" db:"tmdb_id"`
+	TraktID              *int            `json:"trakt_id,omitempty" db:"trakt_id"`
+	TVDBID               *int            `json:"tvdb_id,omitempty" db:"tvdb_id"`
+	Title                string          `json:"title" db:"title"`
+	Year                 *int            `json:"year,omitempty" db:"year"`
+	Genres               pq.StringArray  `json:"genres,omitempty" db:"genres"`
+	Languages            pq.StringArray  `json:"languages,omitempty" db:"languages"`
+	Rating               *float64        `json:"rating,omitempty" db:"rating"`
+	Runtime              *int            `json:"runtime,omitempty" db:"runtime"`
+	Overview             *string         `json:"overview,omitempty" db:"overview"`
+	PosterURL            *string         `json:"poster_url,omitempty" db:"poster_url"`
+	FanartURL            *string         `json:"fanart_url,omitempty" db:"fanart_url"`
+	Certification        *string         `json:"certification,omitempty" db:"certification"`
+	Network              *string         `json:"network,omitempty" db:"network"`
+	Status               *string         `json:"status,omitempty" db:"status"`
+	FirstAired           *time.Time      `json:"first_aired,omitempty" db:"first_aired"`
+	Released             *time.Time      `json:"released,omitempty" db:"released"`
+	Source               string          `json:"source" db:"source"`
+	HasCache             bool            `json:"has_cache" db:"has_cache"`
+	CacheStatus          *string         `json:"cache_status,omitempty" db:"cache_status"`
+	TMDBDetails          json.RawMessage `json:"tmdb_details,omitempty" db:"tmdb_details"`
+	TMDBDetailsUpdatedAt *time.Time      `json:"tmdb_details_updated_at,omitempty" db:"tmdb_details_updated_at"`
+	CreatedAt            time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at" db:"updated_at"`
 }
 
 // PrecachedContentFilter represents filters for querying precached content
 type PrecachedContentFilter struct {
-	ContentType *string   `json:"content_type,omitempty"`
-	Category    *string   `json:"category,omitempty"`
-	Query       *string   `json:"query,omitempty"`       // Text search in title
-	Years       *string   `json:"years,omitempty"`       // Year range like "2020-2023" or "2020"
-	Genres      []string  `json:"genres,omitempty"`      // Array of genres to match (OR)
-	Languages   []string  `json:"languages,omitempty"`   // Array of languages to match (OR)
-	MinRating   *float64  `json:"min_rating,omitempty"`  // Minimum rating 0.0-10.0
-	MaxRating   *float64  `json:"max_rating,omitempty"`  // Maximum rating 0.0-10.0
-	HasCache    *bool     `json:"has_cache,omitempty"`   // Filter by cache status
-	Sources     []string  `json:"sources,omitempty"`     // Array of sources to include
-	Limit       int       `json:"limit,omitempty"`       // Max results (default 100)
-	Offset      int       `json:"offset,omitempty"`      // Pagination offset
-	SortBy      *string   `json:"sort_by,omitempty"`     // Sort field: "rating", "year", "title", "created_at"
-	SortOrder   *string   `json:"sort_order,omitempty"`  // Sort order: "asc", "desc" (default "desc")
+	ContentType *string  `json:"content_type,omitempty"`
+	Category    *string  `json:"category,omitempty"`
+	Query       *string  `json:"query,omitempty"`      // Text search in title
+	Years       *string  `json:"years,omitempty"`      // Year range like "2020-2023" or "2020"
+	Genres      []string `json:"genres,omitempty"`     // Array of genres to match (AND - all must match)
+	Languages   []string `json:"languages,omitempty"`  // Array of languages to match (OR)
+	MinRating   *float64 `json:"min_rating,omitempty"` // Minimum rating 0.0-10.0
+	MaxRating   *float64 `json:"max_rating,omitempty"` // Maximum rating 0.0-10.0
+	HasCache    *bool    `json:"has_cache,omitempty"`  // Filter by cache status
+	Sources     []string `json:"sources,omitempty"`    // Array of sources to include
+	Limit       int      `json:"limit,omitempty"`      // Max results (default 100)
+	Offset      int      `json:"offset,omitempty"`     // Pagination offset
+	SortBy      *string  `json:"sort_by,omitempty"`    // Sort field: "rating", "year", "title", "created_at"
+	SortOrder   *string  `json:"sort_order,omitempty"` // Sort order: "asc", "desc" (default "desc")
 }
 
 // PrecachedContentManager handles database operations for precached content
@@ -77,7 +77,7 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 	if len(items) == 0 {
 		return nil, nil
 	}
-	
+
 	successfulTMDBIDs := make([]int, 0, len(items))
 
 	// Group items by content_type and category for batch operations
@@ -111,7 +111,7 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 				}
 			}
 		}
-		
+
 		upsertedIDs := make(map[string]bool)
 
 		// Upsert items (update if exists with IMDB ID, insert if new)
@@ -154,7 +154,7 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 					updated_at = CURRENT_TIMESTAMP
 					WHERE imdb_id = $22 AND content_type = $23
 					RETURNING id`
-				
+
 				err = pcm.db.QueryRow(updateStmt,
 					item.Category, item.TMDBID, item.TraktID, item.TVDBID, item.Title, item.Year,
 					genresJSON, languagesJSON, item.Rating, item.Runtime, item.Overview,
@@ -162,14 +162,14 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 					item.FirstAired, item.Released, item.Source, item.HasCache, item.CacheStatus,
 					item.IMDBID, item.ContentType,
 				).Scan(&affectedID)
-				
+
 				if err == nil {
 					// Successfully updated
 					upsertedIDs[*item.IMDBID] = true
 					continue
 				}
 			}
-			
+
 			// Item doesn't exist or has no IMDB ID - insert new
 			insertStmt := `INSERT INTO precached_content (
 				content_type, category, imdb_id, tmdb_id, trakt_id, tvdb_id, title, year,
@@ -187,14 +187,14 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 				item.Network, item.Status, item.FirstAired, item.Released, item.Source,
 				item.HasCache, item.CacheStatus,
 			).Scan(&affectedID)
-			
+
 			if err != nil {
-				log.Errorf("Failed to upsert item %s (genres=%s, languages=%s): %v", 
+				log.Errorf("Failed to upsert item %s (genres=%s, languages=%s): %v",
 					item.Title, string(genresJSON), string(languagesJSON), err)
 				// Continue with other items instead of failing the entire batch
 				continue
 			}
-			
+
 			// Track successfully inserted items by IMDB ID and TMDB ID
 			if item.IMDBID != nil && *item.IMDBID != "" {
 				upsertedIDs[*item.IMDBID] = true
@@ -203,7 +203,7 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 				successfulTMDBIDs = append(successfulTMDBIDs, *item.TMDBID)
 			}
 		}
-		
+
 		// Delete items that are no longer in this category (stale items)
 		// Only delete if we have IMDB IDs to track (otherwise we risk deleting everything)
 		if len(upsertedIDs) > 0 {
@@ -218,9 +218,9 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 			}
 		}
 
-		log.Infof("Upserted %d items for %s %s (updated: %d, new: %d, failed: %d)", 
-			len(groupItems), contentType, category, 
-			len(upsertedIDs), len(groupItems)-len(upsertedIDs), 
+		log.Infof("Upserted %d items for %s %s (updated: %d, new: %d, failed: %d)",
+			len(groupItems), contentType, category,
+			len(upsertedIDs), len(groupItems)-len(upsertedIDs),
 			len(groupItems)-len(upsertedIDs))
 	}
 
@@ -260,7 +260,7 @@ func (pcm *PrecachedContentManager) UpsertSearchResults(items []PrecachedContent
 		var existingID int
 		checkQuery := `SELECT id FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`
 		err = pcm.db.QueryRow(checkQuery, item.IMDBID, item.ContentType).Scan(&existingID)
-		
+
 		if err == nil && existingID > 0 {
 			// Update existing item
 			updateStmt := `UPDATE precached_content SET
@@ -286,7 +286,7 @@ func (pcm *PrecachedContentManager) UpsertSearchResults(items []PrecachedContent
 				cache_status = $20,
 				updated_at = CURRENT_TIMESTAMP
 			WHERE imdb_id = $21 AND content_type = $22`
-			
+
 			_, err = pcm.db.Exec(updateStmt,
 				item.TMDBID, item.TraktID, item.TVDBID, item.Title, item.Year,
 				genresJSON, languagesJSON, item.Rating, item.Runtime, item.Overview,
@@ -306,7 +306,7 @@ func (pcm *PrecachedContentManager) UpsertSearchResults(items []PrecachedContent
 				has_cache, cache_status, created_at, updated_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
 			          $16, $17, $18, $19, $20, $21, $22, $23, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-			
+
 			_, err = pcm.db.Exec(insertStmt,
 				item.ContentType, item.Category, item.IMDBID, item.TMDBID, item.TraktID, item.TVDBID,
 				item.Title, item.Year, genresJSON, languagesJSON, item.Rating,
@@ -318,7 +318,7 @@ func (pcm *PrecachedContentManager) UpsertSearchResults(items []PrecachedContent
 				inserted++
 			}
 		}
-		
+
 		if err != nil {
 			log.Debugf("Failed to upsert search result %s: %v", item.Title, err)
 		}
@@ -388,21 +388,38 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 	}
 
 	if len(filter.Genres) > 0 {
-		argCount++
-		// Use JSONB containment operator @> for JSONB arrays
-		query += fmt.Sprintf(" AND genres @> $%d", argCount)
-		// Convert string array to JSON array for JSONB comparison
-		genresJSON, _ := json.Marshal(filter.Genres)
-		args = append(args, genresJSON)
+		log.Infof("DEBUG: Applying genre filter for genres: %v", filter.Genres)
+		// Use case-insensitive AND logic - check if ALL of the filter genres match item genres
+		// Normalize genre names for comparison (handle hyphens, spaces, variations)
+		// If user selects "action,drama", show items that have BOTH action AND drama
+		for _, genre := range filter.Genres {
+			argCount++
+			genreNormalized := normalizeGenreNameForDB(genre)
+			log.Infof("DEBUG: Normalizing genre '%s' -> '%s'", genre, genreNormalized)
+			// Use jsonb_array_elements_text to extract genres and compare case-insensitively
+			// Also normalize the stored genre by replacing hyphens with spaces for comparison
+			// Each genre condition is ANDed together (all must match)
+			// Normalize stored genre: lowercase, replace hyphens with spaces, trim, normalize multiple spaces
+			// Use regexp_replace to normalize multiple spaces to single space, then compare
+			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(genres) AS g WHERE LOWER(TRIM(REGEXP_REPLACE(REPLACE(g, '-', ' '), '\\s+', ' ', 'g'))) = LOWER($%d))", argCount)
+			args = append(args, genreNormalized)
+			log.Infof("DEBUG: Added genre filter condition for '%s' (normalized: '%s')", genre, genreNormalized)
+		}
+		log.Infof("DEBUG: Added genre conditions with AND logic for %d genres", len(filter.Genres))
 	}
 
 	if len(filter.Languages) > 0 {
-		argCount++
-		// Use JSONB containment operator @> for JSONB arrays
-		query += fmt.Sprintf(" AND languages @> $%d", argCount)
-		// Convert string array to JSON array for JSONB comparison
-		languagesJSON, _ := json.Marshal(filter.Languages)
-		args = append(args, languagesJSON)
+		// Use case-insensitive OR logic - check if any of the filter languages match any item languages
+		languageConditions := []string{}
+		for _, lang := range filter.Languages {
+			argCount++
+			// Use jsonb_array_elements_text to extract languages and compare case-insensitively
+			languageConditions = append(languageConditions, fmt.Sprintf("EXISTS (SELECT 1 FROM jsonb_array_elements_text(languages) AS l WHERE LOWER(l) = LOWER($%d))", argCount))
+			args = append(args, strings.TrimSpace(lang))
+		}
+		if len(languageConditions) > 0 {
+			query += " AND (" + strings.Join(languageConditions, " OR ") + ")"
+		}
 	}
 
 	if filter.MinRating != nil {
@@ -462,6 +479,8 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 	args = append(args, filter.Limit)
 
 	// Execute query
+	log.Infof("DEBUG: Final query: %s", query)
+	log.Infof("DEBUG: Query args: %v", args)
 	rows, err := pcm.db.Query(query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query precached content: %w", err)
@@ -475,7 +494,7 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 		var item PrecachedContentItem
 		var genresJSON, languagesJSON []byte
 		var tmdbDetailsBytes []byte // Scan as []byte to handle NULL
-		
+
 		err := rows.Scan(
 			&item.ID, &item.ContentType, &item.Category, &item.IMDBID, &item.TMDBID,
 			&item.TraktID, &item.TVDBID, &item.Title, &item.Year, &genresJSON,
@@ -488,12 +507,12 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to scan row: %w", err)
 		}
-		
+
 		// Convert tmdb_details bytes to json.RawMessage (handles NULL)
 		if len(tmdbDetailsBytes) > 0 {
 			item.TMDBDetails = json.RawMessage(tmdbDetailsBytes)
 		}
-		
+
 		// Unmarshal JSONB arrays to string slices
 		if len(genresJSON) > 0 {
 			if err := json.Unmarshal(genresJSON, &item.Genres); err != nil {
@@ -507,12 +526,32 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 				item.Languages = pq.StringArray{}
 			}
 		}
-		
+
 		items = append(items, item)
 	}
 
 	if err = rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("error iterating rows: %w", err)
+	}
+
+	log.Infof("DEBUG: Query returned %d items, total count: %d", len(items), totalCount)
+	if len(items) > 0 {
+		log.Infof("DEBUG: First item genres: %v", items[0].Genres)
+		// Also check raw genres data from first few items
+		rows, err := pcm.db.Query("SELECT genres FROM precached_content WHERE genres IS NOT NULL AND jsonb_array_length(genres) > 0 LIMIT 5")
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var rawGenres []byte
+				if err := rows.Scan(&rawGenres); err == nil {
+					log.Infof("DEBUG: Sample stored genres in DB: %s", string(rawGenres))
+				}
+			}
+		}
+		// If genre filter was applied, log what we're looking for
+		if len(filter.Genres) > 0 {
+			log.Infof("DEBUG: Filter was looking for genres: %v", filter.Genres)
+		}
 	}
 
 	return items, totalCount, nil
@@ -572,9 +611,9 @@ func (pcm *PrecachedContentManager) GetStats() (map[string]interface{}, error) {
 
 		key := fmt.Sprintf("%s_%s", contentType, category)
 		stats[key] = map[string]interface{}{
-			"count":       count,
-			"avg_rating":  avgRating,
-			"year_range":  fmt.Sprintf("%v-%v", minYear, maxYear),
+			"count":      count,
+			"avg_rating": avgRating,
+			"year_range": fmt.Sprintf("%v-%v", minYear, maxYear),
 		}
 	}
 
@@ -664,7 +703,7 @@ func stringArrayToJSON(arr pq.StringArray) ([]byte, error) {
 	if len(arr) == 0 {
 		return []byte("[]"), nil
 	}
-	
+
 	// Sanitize array items to remove any problematic characters
 	sanitized := make([]string, len(arr))
 	for i, s := range arr {
@@ -676,8 +715,30 @@ func stringArrayToJSON(arr pq.StringArray) ([]byte, error) {
 			return r
 		}, s)
 	}
-	
+
 	return json.Marshal(sanitized)
+}
+
+// normalizeGenreNameForDB normalizes genre names for database comparison
+// Handles variations like "science-fiction" vs "science fiction" vs "sci-fi"
+func normalizeGenreNameForDB(genre string) string {
+	genre = strings.ToLower(strings.TrimSpace(genre))
+	// Replace hyphens with spaces for consistent comparison
+	genre = strings.ReplaceAll(genre, "-", " ")
+	// Normalize multiple spaces to single space
+	genre = strings.Join(strings.Fields(genre), " ")
+
+	// Handle common genre variations
+	genreMap := map[string]string{
+		"sci fi":     "science fiction",
+		"scifi":      "science fiction",
+		"sci-fi":     "science fiction",
+		"science fi": "science fiction",
+	}
+	if normalized, ok := genreMap[genre]; ok {
+		return normalized
+	}
+	return genre
 }
 
 // yearRange represents a year range for filtering

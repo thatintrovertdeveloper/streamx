@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"gitlab.com/dx616b/streamx/internal/addon"
@@ -100,6 +101,10 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 	// Parse query parameters
 	filter := database.PrecachedContentFilter{}
 
+	// Debug logging
+	log.Infof("DEBUG: Received precache query params: type=%s, category=%s, q=%s, years=%s, genres=%s, languages=%s, min_rating=%s, has_cache=%s",
+		c.Query("type"), c.Query("category"), c.Query("q"), c.Query("years"), c.Query("genres"), c.Query("languages"), c.Query("min_rating"), c.Query("has_cache"))
+
 	if contentType := c.Query("type"); contentType != "" {
 		filter.ContentType = &contentType
 	}
@@ -118,27 +123,48 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 
 	if genres := c.Query("genres"); genres != "" {
 		// Parse comma-separated genres
-		// Simple parsing - could be enhanced
-		filter.Genres = []string{genres} // For now, treat as single genre
+		genreList := []string{}
+		for _, genre := range strings.Split(genres, ",") {
+			if trimmed := strings.TrimSpace(genre); trimmed != "" {
+				genreList = append(genreList, trimmed)
+			}
+		}
+		filter.Genres = genreList
 	} else {
 		filter.Genres = []string{}
 	}
 
 	if languages := c.Query("languages"); languages != "" {
 		// Parse comma-separated languages
-		filter.Languages = []string{languages} // For now, treat as single language
+		languageList := []string{}
+		for _, lang := range strings.Split(languages, ",") {
+			if trimmed := strings.TrimSpace(lang); trimmed != "" {
+				languageList = append(languageList, trimmed)
+			}
+		}
+		filter.Languages = languageList
 	} else {
 		filter.Languages = []string{}
 	}
 
 	if minRatingStr := c.Query("min_rating"); minRatingStr != "" {
 		if minRating, err := strconv.ParseFloat(minRatingStr, 64); err == nil {
+			// Convert from percentage (0-100) to 0-10 scale if needed
+			// If value is > 10, assume it's a percentage and convert
+			if minRating > 10 {
+				minRating = minRating / 10.0
+			}
 			filter.MinRating = &minRating
 		}
 	}
 
 	if maxRatingStr := c.Query("max_rating"); maxRatingStr != "" {
 		if maxRating, err := strconv.ParseFloat(maxRatingStr, 64); err == nil {
+			// Convert from percentage (0-100) to 0-10 scale if needed
+			// If value is > 10, assume it's a percentage and convert
+			if maxRating > 10 {
+				maxRating = maxRating / 10.0
+			}
 			filter.MaxRating = &maxRating
 		}
 	}
@@ -146,12 +172,23 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 	if hasCacheStr := c.Query("has_cache"); hasCacheStr != "" {
 		if hasCache, err := strconv.ParseBool(hasCacheStr); err == nil {
 			filter.HasCache = &hasCache
+			log.Infof("DEBUG: Filtering by has_cache=%v", hasCache)
+		} else {
+			log.Warnf("DEBUG: Failed to parse has_cache parameter '%s': %v", hasCacheStr, err)
 		}
+	} else {
+		log.Infof("DEBUG: No has_cache filter specified - will return all entries (cached and non-cached)")
 	}
 
 	if sources := c.Query("sources"); sources != "" {
 		// Parse comma-separated sources
-		filter.Sources = []string{sources} // For now, treat as single source
+		sourceList := []string{}
+		for _, source := range strings.Split(sources, ",") {
+			if trimmed := strings.TrimSpace(source); trimmed != "" {
+				sourceList = append(sourceList, trimmed)
+			}
+		}
+		filter.Sources = sourceList
 	} else {
 		filter.Sources = []string{}
 	}

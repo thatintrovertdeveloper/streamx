@@ -23,11 +23,11 @@ const (
 
 // UnifiedDiscoveryService aggregates results from multiple discovery sources
 type UnifiedDiscoveryService struct {
-	sources map[string]DiscoverySource
-	mu      sync.RWMutex
-	database *database.Database // For batch cache checking
-	cache   *freecache.Cache // Cache for popular/trending/anticipated results
-	precacheService *PrecacheService // Optional precache service for caching search results
+	sources         map[string]DiscoverySource
+	mu              sync.RWMutex
+	database        *database.Database // For batch cache checking
+	cache           *freecache.Cache   // Cache for popular/trending/anticipated results
+	precacheService *PrecacheService   // Optional precache service for caching search results
 }
 
 // NewUnifiedDiscoveryService creates a new unified discovery service
@@ -71,7 +71,7 @@ func (uds *UnifiedDiscoveryService) GetSource(name string) DiscoverySource {
 func (uds *UnifiedDiscoveryService) GetAvailableSources() []string {
 	uds.mu.RLock()
 	defer uds.mu.RUnlock()
-	
+
 	sources := make([]string, 0, len(uds.sources))
 	for name, source := range uds.sources {
 		if source.IsConfigured() {
@@ -94,8 +94,8 @@ func (uds *UnifiedDiscoveryService) Search(ctx context.Context, filters SearchFi
 
 	// Query all sources in parallel
 	type result struct {
-		items []DiscoveryItem
-		err   error
+		items  []DiscoveryItem
+		err    error
 		source string
 	}
 	resultsChan := make(chan result, len(sourcesToQuery))
@@ -138,35 +138,46 @@ func (uds *UnifiedDiscoveryService) Search(ctx context.Context, filters SearchFi
 	// This must happen after enrichment so TMDB items have IMDB IDs
 	uds.batchCheckCacheStatus(deduplicated)
 
-
 	// Balance sources - interleave items from different sources to ensure fair representation
 	balanced := uds.balanceSources(deduplicated, sourcesToQuery)
 
+	// Apply filters BEFORE sorting and pagination (if filters are provided)
+	// This ensures filters are applied after enrichment, so we have complete metadata
+	filtered := balanced
+	hasFilters := filters.Years != "" || filters.Genres != "" || filters.Languages != "" || filters.Ratings != ""
+	if hasFilters {
+		log.Debugf("Search: Applying filters - Years='%s', Genres='%s', Languages='%s', Ratings='%s'",
+			filters.Years, filters.Genres, filters.Languages, filters.Ratings)
+		filtered = uds.applyFilters(balanced, filters)
+	} else {
+		log.Debugf("Search: No filters to apply, returning all %d items", len(balanced))
+	}
+
 	// Sort by relevance (items with cache first, then by rating)
-	sort.Slice(balanced, func(i, j int) bool {
+	sort.Slice(filtered, func(i, j int) bool {
 		// Items with cache come first
-		if balanced[i].HasCache != balanced[j].HasCache {
-			return balanced[i].HasCache
+		if filtered[i].HasCache != filtered[j].HasCache {
+			return filtered[i].HasCache
 		}
 		// Then by rating (higher is better)
-		if balanced[i].Rating != balanced[j].Rating {
-			return balanced[i].Rating > balanced[j].Rating
+		if filtered[i].Rating != filtered[j].Rating {
+			return filtered[i].Rating > filtered[j].Rating
 		}
 		// Finally by title
-		return balanced[i].Title < balanced[j].Title
+		return filtered[i].Title < filtered[j].Title
 	})
 
-	// Apply pagination
+	// Apply pagination AFTER filtering
 	start := (filters.Page - 1) * filters.Limit
 	end := start + filters.Limit
-	if start > len(balanced) {
+	if start > len(filtered) {
 		return []DiscoveryItem{}, nil
 	}
-	if end > len(balanced) {
-		end = len(balanced)
+	if end > len(filtered) {
+		end = len(filtered)
 	}
 
-	return balanced[start:end], nil
+	return filtered[start:end], nil
 }
 
 // GetPopular returns popular items from multiple sources
@@ -179,25 +190,25 @@ func (uds *UnifiedDiscoveryService) GetPopularWithPage(ctx context.Context, cont
 	// Only cache if no filters or query are applied (filters/query indicate search, not discovery)
 	if filters == nil || (filters.Query == "" && filters.Genres == "" && filters.Years == "" && filters.Languages == "" && filters.Ratings == "") {
 		cacheKey := fmt.Sprintf("popular_%s_%d_%d_%s", contentType, limit, page, strings.Join(sourceNames, ","))
-		
+
 		// Try cache first
 		if cached := uds.getCachedItems(cacheKey); cached != nil {
 			log.Debugf("UnifiedDiscovery: Using cached popular %s (page %d)", contentType, page)
 			return cached, nil
 		}
-		
+
 		// Fetch fresh data
 		items, err := uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 			return s.GetPopular(ctx, contentType, limit)
 		})
-		
+
 		if err == nil {
 			uds.cacheItems(cacheKey, items)
 		}
-		
+
 		return items, err
 	}
-	
+
 	// For filtered results, don't cache (treat as search)
 	return uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 		return s.GetPopular(ctx, contentType, limit)
@@ -214,25 +225,25 @@ func (uds *UnifiedDiscoveryService) GetTrendingWithPage(ctx context.Context, con
 	// Only cache if no filters or query are applied (filters/query indicate search, not discovery)
 	if filters == nil || (filters.Query == "" && filters.Genres == "" && filters.Years == "" && filters.Languages == "" && filters.Ratings == "") {
 		cacheKey := fmt.Sprintf("trending_%s_%d_%d_%s", contentType, limit, page, strings.Join(sourceNames, ","))
-		
+
 		// Try cache first
 		if cached := uds.getCachedItems(cacheKey); cached != nil {
 			log.Debugf("UnifiedDiscovery: Using cached trending %s (page %d)", contentType, page)
 			return cached, nil
 		}
-		
+
 		// Fetch fresh data
 		items, err := uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 			return s.GetTrending(ctx, contentType, limit)
 		})
-		
+
 		if err == nil {
 			uds.cacheItems(cacheKey, items)
 		}
-		
+
 		return items, err
 	}
-	
+
 	// For filtered results, don't cache (treat as search)
 	return uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 		return s.GetTrending(ctx, contentType, limit)
@@ -249,25 +260,25 @@ func (uds *UnifiedDiscoveryService) GetAnticipatedWithPage(ctx context.Context, 
 	// Only cache if no filters or query are applied (filters/query indicate search, not discovery)
 	if filters == nil || (filters.Query == "" && filters.Genres == "" && filters.Years == "" && filters.Languages == "" && filters.Ratings == "") {
 		cacheKey := fmt.Sprintf("anticipated_%s_%d_%d_%s", contentType, limit, page, strings.Join(sourceNames, ","))
-		
+
 		// Try cache first
 		if cached := uds.getCachedItems(cacheKey); cached != nil {
 			log.Debugf("UnifiedDiscovery: Using cached anticipated %s (page %d)", contentType, page)
 			return cached, nil
 		}
-		
+
 		// Fetch fresh data
 		items, err := uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 			return s.GetAnticipated(ctx, contentType, limit)
 		})
-		
+
 		if err == nil {
 			uds.cacheItems(cacheKey, items)
 		}
-		
+
 		return items, err
 	}
-	
+
 	// For filtered results, don't cache (treat as search)
 	return uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 		return s.GetAnticipated(ctx, contentType, limit)
@@ -352,7 +363,7 @@ func (uds *UnifiedDiscoveryService) aggregateListWithPageAndFilters(ctx context.
 		log.Debugf("UnifiedDiscoveryService: Source returned %d items for %s", len(res.items), contentType)
 		allItems = append(allItems, res.items...)
 	}
-	
+
 	// Only log warning if ALL sources failed
 	if successfulSources == 0 && failedSources > 0 {
 		log.Warnf("UnifiedDiscoveryService: All sources failed for %s", contentType)
@@ -367,7 +378,6 @@ func (uds *UnifiedDiscoveryService) aggregateListWithPageAndFilters(ctx context.
 
 	// Batch check cache status for all items (more efficient than per-item checks)
 	uds.batchCheckCacheStatus(deduplicated)
-
 
 	// Balance sources - interleave items from different sources to ensure fair representation
 	balanced := uds.balanceSources(deduplicated, sourcesToQuery)
@@ -491,8 +501,10 @@ func (uds *UnifiedDiscoveryService) itemCompleteness(item *DiscoveryItem) int {
 
 // applyFilters applies client-side filtering to items based on filter criteria
 func (uds *UnifiedDiscoveryService) applyFilters(items []DiscoveryItem, filters SearchFilters) []DiscoveryItem {
+	log.Debugf("applyFilters: Starting with %d items, filters: Genres='%s', Years='%s', Languages='%s', Ratings='%s'",
+		len(items), filters.Genres, filters.Years, filters.Languages, filters.Ratings)
 	filtered := make([]DiscoveryItem, 0, len(items))
-	
+
 	for _, item := range items {
 		// Filter by query/title (case-insensitive substring match)
 		if filters.Query != "" {
@@ -502,35 +514,38 @@ func (uds *UnifiedDiscoveryService) applyFilters(items []DiscoveryItem, filters 
 				continue
 			}
 		}
-		
+
 		// Filter by years
 		if filters.Years != "" {
 			if !uds.matchesYearFilter(item.Year, filters.Years) {
 				continue
 			}
 		}
-		
+
 		// Filter by genres
 		if filters.Genres != "" {
 			// Only apply genre filter if item has genres
 			// Items without genres should be filtered out when a genre filter is specified
 			if len(item.Genres) == 0 {
 				// Item has no genres but filter is specified - filter it out
+				log.Debugf("Filtering: Excluding item '%s' - no genres but filter '%s' is specified", item.Title, filters.Genres)
 				continue
 			}
 			// Item has genres - check if it matches the filter
 			if !uds.matchesGenreFilter(item.Genres, filters.Genres) {
+				log.Debugf("Filtering: Excluding item '%s' - genres %v don't match filter '%s'", item.Title, item.Genres, filters.Genres)
 				continue
 			}
+			log.Debugf("Filtering: Including item '%s' - genres %v match filter '%s'", item.Title, item.Genres, filters.Genres)
 		}
-		
+
 		// Filter by languages
 		if filters.Languages != "" {
 			if !uds.matchesLanguageFilter(item.Language, item.Languages, filters.Languages) {
 				continue
 			}
 		}
-		
+
 		// Filter by ratings
 		if filters.Ratings != "" {
 			// Only apply rating filter if item has a valid rating (> 0)
@@ -544,10 +559,11 @@ func (uds *UnifiedDiscoveryService) applyFilters(items []DiscoveryItem, filters 
 				continue
 			}
 		}
-		
+
 		filtered = append(filtered, item)
 	}
-	
+
+	log.Debugf("applyFilters: Filtered from %d to %d items", len(items), len(filtered))
 	return filtered
 }
 
@@ -557,7 +573,7 @@ func (uds *UnifiedDiscoveryService) matchesYearFilter(year int, yearFilter strin
 		// If item has no year, don't filter it out (be lenient)
 		return true
 	}
-	
+
 	// Support formats: "2020", "2020-2023", "2020-"
 	parts := strings.Split(yearFilter, "-")
 	if len(parts) == 1 {
@@ -569,7 +585,7 @@ func (uds *UnifiedDiscoveryService) matchesYearFilter(year int, yearFilter strin
 		// Year range
 		startYear, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
 		endYearStr := strings.TrimSpace(parts[1])
-		
+
 		if err1 == nil {
 			if endYearStr == "" {
 				// Open-ended range: "2020-"
@@ -580,31 +596,85 @@ func (uds *UnifiedDiscoveryService) matchesYearFilter(year int, yearFilter strin
 			}
 		}
 	}
-	
+
 	return true // If filter is invalid, don't filter out
 }
 
+// normalizeGenreName normalizes genre names for comparison
+// Handles variations like "science-fiction" vs "science fiction" vs "sci-fi"
+func normalizeGenreName(genre string) string {
+	genre = strings.ToLower(strings.TrimSpace(genre))
+	// Replace hyphens with spaces for consistent comparison
+	genre = strings.ReplaceAll(genre, "-", " ")
+	// Normalize multiple spaces to single space
+	genre = strings.Join(strings.Fields(genre), " ")
+
+	// Handle common genre variations
+	genreMap := map[string]string{
+		"sci fi":     "science fiction",
+		"scifi":      "science fiction",
+		"sci-fi":     "science fiction",
+		"science fi": "science fiction",
+	}
+	if normalized, ok := genreMap[genre]; ok {
+		return normalized
+	}
+	return genre
+}
+
 // matchesGenreFilter checks if item genres match the genre filter
+// Returns true only if at least one of the filter genres matches at least one of the item genres
 func (uds *UnifiedDiscoveryService) matchesGenreFilter(itemGenres []string, genreFilter string) bool {
 	if len(itemGenres) == 0 {
 		return false
 	}
-	
+
 	// Split filter genres (comma-separated)
 	filterGenres := strings.Split(genreFilter, ",")
-	itemGenresLower := make(map[string]bool)
+	itemGenresNormalized := make(map[string]bool)
 	for _, g := range itemGenres {
-		itemGenresLower[strings.ToLower(strings.TrimSpace(g))] = true
+		normalized := normalizeGenreName(g)
+		itemGenresNormalized[normalized] = true
 	}
-	
-	// Check if any filter genre matches any item genre
+
+	// Check if ALL filter genres match item genres (using normalized names)
+	// This is AND logic: if user selects "action,drama", show items with BOTH action AND drama
+	validFilterGenres := 0
+	matchedGenres := 0
 	for _, fg := range filterGenres {
-		fgLower := strings.ToLower(strings.TrimSpace(fg))
-		if itemGenresLower[fgLower] {
-			return true
+		normalizedFilter := normalizeGenreName(fg)
+		if normalizedFilter == "" {
+			continue
+		}
+		validFilterGenres++
+		if itemGenresNormalized[normalizedFilter] {
+			matchedGenres++
+			log.Debugf("Genre match: filter '%s' (normalized: '%s') matches item genres %v", fg, normalizedFilter, itemGenres)
 		}
 	}
-	
+
+	// All valid filter genres must match (AND logic)
+	if validFilterGenres > 0 && matchedGenres == validFilterGenres {
+		return true
+	}
+
+	log.Debugf("No genre match: filter '%s' (normalized: %v) doesn't match item genres %v (normalized: %v)",
+		genreFilter,
+		func() []string {
+			result := make([]string, 0, len(filterGenres))
+			for _, fg := range filterGenres {
+				result = append(result, normalizeGenreName(fg))
+			}
+			return result
+		}(),
+		itemGenres,
+		func() []string {
+			result := make([]string, 0, len(itemGenres))
+			for _, g := range itemGenres {
+				result = append(result, normalizeGenreName(g))
+			}
+			return result
+		}())
 	return false
 }
 
@@ -614,25 +684,25 @@ func (uds *UnifiedDiscoveryService) matchesLanguageFilter(itemLang string, itemL
 		// If item has no language info, don't filter it out (be lenient)
 		return true
 	}
-	
+
 	filterLangs := strings.Split(langFilter, ",")
 	filterLangsMap := make(map[string]bool)
 	for _, fl := range filterLangs {
 		filterLangsMap[strings.ToLower(strings.TrimSpace(fl))] = true
 	}
-	
+
 	// Check primary language
 	if itemLang != "" && filterLangsMap[strings.ToLower(itemLang)] {
 		return true
 	}
-	
+
 	// Check additional languages
 	for _, lang := range itemLangs {
 		if filterLangsMap[strings.ToLower(lang)] {
 			return true
 		}
 	}
-	
+
 	return false
 }
 
@@ -642,7 +712,7 @@ func (uds *UnifiedDiscoveryService) matchesRatingFilter(rating float64, ratingFi
 		// If item has no rating, don't filter it out (be lenient)
 		return true
 	}
-	
+
 	// Support formats: "7.0", "7.0-10.0", "70" (percentage), "70-100"
 	parts := strings.Split(ratingFilter, "-")
 	if len(parts) == 1 {
@@ -658,7 +728,7 @@ func (uds *UnifiedDiscoveryService) matchesRatingFilter(rating float64, ratingFi
 		// Rating range
 		startRating, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
 		endRating, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-		
+
 		if err1 == nil && err2 == nil {
 			// If values are > 10, assume percentage scale, convert to 0-10
 			if startRating > 10 {
@@ -670,7 +740,7 @@ func (uds *UnifiedDiscoveryService) matchesRatingFilter(rating float64, ratingFi
 			return rating >= startRating && rating <= endRating
 		}
 	}
-	
+
 	return true // If filter is invalid, don't filter out
 }
 
@@ -751,7 +821,8 @@ func (uds *UnifiedDiscoveryService) enrichItemsWithCrossSourceMetadata(items []D
 		if items[i].Source == "tmdb" && items[i].IMDBID != "" {
 			if traktItem, found := traktItemsByIMDB[items[i].IMDBID]; found {
 				// Enrich missing fields from Trakt item
-				if len(items[i].Genres) == 0 && len(traktItem.Genres) > 0 {
+				// Prefer Trakt genres when available (they're already in correct format and more reliable)
+				if len(traktItem.Genres) > 0 {
 					items[i].Genres = traktItem.Genres
 				}
 				if items[i].Language == "" && traktItem.Language != "" {
@@ -837,7 +908,7 @@ func (uds *UnifiedDiscoveryService) batchCheckCacheStatus(items []DiscoveryItem)
 	// Collect all cache keys that need checking
 	cacheKeys := make([]string, 0, len(items))
 	keyToIndex := make(map[string][]int) // Map cache key to item indices
-	
+
 	for i := range items {
 		if items[i].CacheKey != "" {
 			cacheKeys = append(cacheKeys, items[i].CacheKey)
@@ -922,7 +993,7 @@ func (uds *UnifiedDiscoveryService) batchCheckCacheStatus(items []DiscoveryItem)
 	// Update items with cache status
 	for key, indices := range keyToIndex {
 		found := cachedKeys[key]
-		
+
 		if found {
 			for _, idx := range indices {
 				items[idx].HasCache = true
@@ -944,7 +1015,7 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 	contentType := strings.TrimSpace(c.Query("type"))
 	mode := strings.TrimSpace(c.Query("mode")) // "search", "trending", "anticipated", or empty (defaults to popular)
 	sourcesParam := strings.TrimSpace(c.Query("sources"))
-	
+
 	// Parse sources
 	var sourceNames []string
 	if sourcesParam != "" {
@@ -994,7 +1065,7 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 		// Query is applied as a filter if provided
 		// Pass filters to the aggregation function so filtering happens before pagination
 		page := filters.Page
-		
+
 		switch mode {
 		case "trending":
 			items, err = uds.GetTrendingWithPage(c.Context(), contentType, filters.Limit, page, sourceNames, &filters)
@@ -1007,7 +1078,7 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 			items, err = uds.GetPopularWithPage(c.Context(), contentType, filters.Limit, page, sourceNames, &filters)
 			responseMode = "popular"
 		}
-		
+
 		if err != nil {
 			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
 				"error": fmt.Sprintf("Failed to get %s content: %v", responseMode, err),
@@ -1020,7 +1091,7 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 	// This ensures user-discovered content is stored in the database
 	shouldCache := false
 	cacheCategory := ""
-	
+
 	if responseMode == "search" && query != "" {
 		shouldCache = true
 		cacheCategory = "search"
@@ -1034,12 +1105,12 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 		shouldCache = true
 		cacheCategory = "anticipated"
 	}
-	
+
 	if shouldCache && len(items) > 0 {
 		uds.mu.RLock()
 		precacheService := uds.precacheService
 		uds.mu.RUnlock()
-		
+
 		if precacheService != nil {
 			go uds.cacheDiscoveryResults(items, contentType, cacheCategory)
 		}
@@ -1062,18 +1133,18 @@ func (uds *UnifiedDiscoveryService) getCachedItems(cacheKey string) []DiscoveryI
 	if uds.cache == nil {
 		return nil
 	}
-	
+
 	data, err := uds.cache.Get([]byte(cacheKey))
 	if err != nil {
 		return nil
 	}
-	
+
 	var items []DiscoveryItem
 	if err := json.Unmarshal(data, &items); err != nil {
 		log.Debugf("UnifiedDiscovery: Failed to unmarshal cached items: %v", err)
 		return nil
 	}
-	
+
 	return items
 }
 
@@ -1082,13 +1153,13 @@ func (uds *UnifiedDiscoveryService) cacheItems(cacheKey string, items []Discover
 	if uds.cache == nil {
 		return
 	}
-	
+
 	data, err := json.Marshal(items)
 	if err != nil {
 		log.Debugf("UnifiedDiscovery: Failed to marshal items for caching: %v", err)
 		return
 	}
-	
+
 	if err := uds.cache.Set([]byte(cacheKey), data, discoveryCacheExpiry); err != nil {
 		log.Debugf("UnifiedDiscovery: Failed to cache items: %v", err)
 	}
@@ -1100,27 +1171,27 @@ func (uds *UnifiedDiscoveryService) cacheDiscoveryResults(items []DiscoveryItem,
 	uds.mu.RLock()
 	precacheService := uds.precacheService
 	uds.mu.RUnlock()
-	
+
 	if precacheService == nil {
 		return
 	}
-	
+
 	// Convert DiscoveryItems to PrecachedContentItems
 	// Use "search" as the category to distinguish from regular precached content
 	precachedItems := make([]database.PrecachedContentItem, 0, len(items))
-	
+
 	for _, item := range items {
 		// Skip items without IMDB ID (can't cache them properly)
 		if item.IMDBID == "" {
 			continue
 		}
-		
+
 		// Determine source
 		source := "trakt" // Default
 		if item.Source != "" {
 			source = item.Source
 		}
-		
+
 		precachedItem := database.PrecachedContentItem{
 			ContentType:   contentType,
 			Category:      category, // Mark with the discovery category (search/trending/anticipated)
@@ -1144,7 +1215,7 @@ func (uds *UnifiedDiscoveryService) cacheDiscoveryResults(items []DiscoveryItem,
 			HasCache:      item.HasCache,
 			CacheStatus:   stringPtr(item.CacheStatus),
 		}
-		
+
 		// Handle date fields
 		if item.FirstAired != "" {
 			if t, err := time.Parse("2006-01-02", item.FirstAired); err == nil {
@@ -1156,14 +1227,14 @@ func (uds *UnifiedDiscoveryService) cacheDiscoveryResults(items []DiscoveryItem,
 				precachedItem.Released = &t
 			}
 		}
-		
+
 		precachedItems = append(precachedItems, precachedItem)
 	}
-	
+
 	if len(precachedItems) == 0 {
 		return
 	}
-	
+
 	// Store in database using upsert (will update if exists, insert if new)
 	precachedManager := precacheService.GetPrecachedManager()
 	if precachedManager != nil {
@@ -1171,14 +1242,14 @@ func (uds *UnifiedDiscoveryService) cacheDiscoveryResults(items []DiscoveryItem,
 			log.Debugf("UnifiedDiscovery: Failed to cache %s results: %v", category, err)
 		} else {
 			log.Debugf("UnifiedDiscovery: Cached %d %s results in precached_content table (%s)", len(precachedItems), category, contentType)
-			
+
 			// Also fetch TMDB details for items with TMDB IDs (in background)
 			if precacheService.GetPrecachedManager() != nil {
 				// Check if TMDB API key is available
 				uds.mu.RLock()
 				hasTMDBKey := precacheService.tmdbAPIKey != ""
 				uds.mu.RUnlock()
-				
+
 				if hasTMDBKey {
 					go precacheService.fetchAndCacheTMDBDetails(precachedItems, contentType)
 				}
@@ -1186,4 +1257,3 @@ func (uds *UnifiedDiscoveryService) cacheDiscoveryResults(items []DiscoveryItem,
 		}
 	}
 }
-

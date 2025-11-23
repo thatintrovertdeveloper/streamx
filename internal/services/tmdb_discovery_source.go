@@ -412,12 +412,15 @@ func (t *TMDBDiscoverySource) GetTopRated(ctx context.Context, contentType strin
 // Helper methods to convert TMDB types to DiscoveryItem
 
 func (t *TMDBDiscoverySource) convertMovieToDiscoveryItem(movie tmdb.TMDBMovie) *DiscoveryItem {
+	// Map TMDB genre IDs to genre names
+	genres := t.mapGenreIDsToNames(movie.GenreIDs)
+	
 	item := &DiscoveryItem{
 		Type:        "movie",
 		Title:       movie.Title,
 		Overview:    movie.Overview,
 		Language:    movie.OriginalLanguage,
-		Genres:      []string{}, // Will need genre ID to name mapping
+		Genres:      genres,
 		Rating:      movie.VoteAverage,
 		TMDBID:      movie.ID,
 		Source:      "tmdb",
@@ -473,12 +476,15 @@ func (t *TMDBDiscoverySource) convertMovieToDiscoveryItem(movie tmdb.TMDBMovie) 
 }
 
 func (t *TMDBDiscoverySource) convertShowToDiscoveryItem(show tmdb.TMDBTVShow) *DiscoveryItem {
+	// Map TMDB genre IDs to genre names
+	genres := t.mapGenreIDsToNames(show.GenreIDs)
+	
 	item := &DiscoveryItem{
 		Type:        "series",
 		Title:       show.Name,
 		Overview:    show.Overview,
 		Language:    show.OriginalLanguage,
-		Genres:      []string{}, // Will need genre ID to name mapping
+		Genres:      genres,
 		Rating:      show.VoteAverage,
 		TMDBID:      show.ID,
 		Source:      "tmdb",
@@ -535,6 +541,78 @@ func (t *TMDBDiscoverySource) convertShowToDiscoveryItem(show tmdb.TMDBTVShow) *
 	}
 
 	return item
+}
+
+// mapGenreIDsToNames maps TMDB genre IDs to genre names
+// TMDB uses numeric IDs for genres, we need to convert them to names
+func (t *TMDBDiscoverySource) mapGenreIDsToNames(genreIDs []int) []string {
+	if len(genreIDs) == 0 {
+		return []string{}
+	}
+
+	// TMDB TV genre ID to name mapping
+	// Source: https://developers.themoviedb.org/3/genres/get-tv-list
+	tvGenreMap := map[int]string{
+		10759: "action",
+		16:    "animation",
+		35:    "comedy",
+		80:    "crime",
+		99:    "documentary",
+		18:    "drama",
+		10751: "family",
+		10762: "kids",
+		9648:  "mystery",
+		10763: "news",
+		10764: "reality",
+		10765: "science-fiction",
+		10766: "soap",
+		10767: "talk",
+		10768: "war",
+		37:    "western",
+		10770: "tv-movie",
+	}
+
+	// TMDB Movie genre ID to name mapping (also used for some TV genres)
+	// Source: https://developers.themoviedb.org/3/genres/get-movie-list
+	movieGenreMap := map[int]string{
+		28:    "action",
+		12:    "adventure",
+		16:    "animation",
+		35:    "comedy",
+		80:    "crime",
+		99:    "documentary",
+		18:    "drama",
+		10751: "family",
+		14:    "fantasy",
+		36:    "history",
+		27:    "horror",
+		10402: "music",
+		9648:  "mystery",
+		10749: "romance",
+		878:   "science-fiction",
+		10770: "tv-movie",
+		53:    "thriller",
+		10752: "war",
+		37:    "western",
+	}
+
+	// Combine both maps (TV genres take precedence for overlapping IDs)
+	genreMap := make(map[int]string)
+	for k, v := range movieGenreMap {
+		genreMap[k] = v
+	}
+	for k, v := range tvGenreMap {
+		genreMap[k] = v
+	}
+
+	genres := make([]string, 0, len(genreIDs))
+	for _, id := range genreIDs {
+		if name, ok := genreMap[id]; ok {
+			genres = append(genres, name)
+		}
+	}
+
+	return genres
 }
 
 // min returns the minimum of two integers

@@ -11,7 +11,7 @@ export default function TraktSearchTab() {
   const { showNotification } = useNotifications()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const [mode, setMode] = useState<'search' | 'trending' | 'anticipated'>('search')
+  const [mode, setMode] = useState<'search' | 'trending'>('search')
   const [query, setQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [contentType, setContentType] = useState<'movie' | 'series'>('movie')
@@ -21,8 +21,8 @@ export default function TraktSearchTab() {
   // Restore mode from URL parameters when returning from details page
   useEffect(() => {
     const urlMode = searchParams.get('mode')
-    if (urlMode && ['search', 'trending', 'anticipated'].includes(urlMode)) {
-      setMode(urlMode as 'search' | 'trending' | 'anticipated')
+    if (urlMode && ['search', 'trending'].includes(urlMode)) {
+      setMode(urlMode as 'search' | 'trending')
       // Clean up the URL by removing the mode parameter
       if (urlMode !== 'search') {
         const newSearchParams = new URLSearchParams(searchParams)
@@ -47,6 +47,11 @@ export default function TraktSearchTab() {
     () => !!(years.trim() || genres.trim() || languages.trim() || ratings.trim()),
     [years, genres, languages, ratings]
   )
+
+  // Debug logging for filter states
+  useEffect(() => {
+    console.log('DEBUG: Filter states - years:', years, 'genres:', genres, 'languages:', languages, 'ratings:', ratings, 'hasActiveFilters:', hasActiveFilters)
+  }, [years, genres, languages, ratings, hasActiveFilters])
   
   // Reset page when search parameters change (but not when page itself changes)
   useEffect(() => {
@@ -63,6 +68,17 @@ export default function TraktSearchTab() {
     setSubmittedQuery('')
     setPage(1)
   }, [mode])
+
+  // Clear submittedQuery when filters are added without a query (to ensure we use database)
+  useEffect(() => {
+    if (hasActiveFilters && !query.trim()) {
+      // If filters are active but no query in input, clear submittedQuery to use database
+      if (submittedQuery) {
+        console.log('DEBUG: Clearing submittedQuery because filters are active without query')
+        setSubmittedQuery('')
+      }
+    }
+  }, [hasActiveFilters, query, submittedQuery])
   
   // Auto-search when filters change (for filtered discovery) - works for all modes
   useEffect(() => {
@@ -113,67 +129,94 @@ export default function TraktSearchTab() {
     enabled: true, // Always enabled to show popular content by default
     staleTime: 2 * 60 * 1000, // Cache Trakt results for 2 minutes in memory
     gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
-    queryFn: async (): Promise<TraktSearchResponse> => {
+    queryFn: async ({ queryKey }): Promise<TraktSearchResponse> => {
       try {
+        // Extract values from queryKey to ensure we use the latest values (avoid closure issues)
+        console.log('DEBUG: queryFn queryKey:', queryKey)
+        const [, currentMode, currentSubmittedQuery, currentContentType, currentPage, currentYears, currentGenres, currentLanguages, currentRatings] = queryKey as [string, string, string, string, number, string, string, string, string]
+        
+        // Log all state values at the start of queryFn
+        console.log('DEBUG: queryFn extracted values - years:', currentYears, 'genres:', currentGenres, 'languages:', currentLanguages, 'ratings:', currentRatings, 'contentType:', currentContentType, 'mode:', currentMode, 'submittedQuery:', currentSubmittedQuery)
+        console.log('DEBUG: queryFn value types - years:', typeof currentYears, 'genres:', typeof currentGenres, 'genres value:', JSON.stringify(currentGenres))
+        
+        // Compute hasActiveFilters from queryKey values
+        const currentHasActiveFilters = !!(currentYears?.trim() || currentGenres?.trim() || currentLanguages?.trim() || currentRatings?.trim())
+        
         const searchParams: any = {
-          query: submittedQuery,
-          type: contentType,
-          mode: mode, // Pass mode to backend: 'search', 'trending', 'anticipated', or empty for popular
-          page,
+          query: currentSubmittedQuery,
+          type: currentContentType,
+          mode: currentMode, // Pass mode to backend: 'search', 'trending', or empty for popular
+          page: currentPage,
           limit: 52, // Fetch only current page items
           sources: selectedSources,
         }
         
-        // Add filter parameters for all modes (filters are applied client-side to popular/trending/anticipated)
-        if (years.trim()) searchParams.years = years.trim()
-        if (genres.trim()) searchParams.genres = genres.trim()
-        if (languages.trim()) searchParams.languages = languages.trim()
-        if (ratings.trim()) searchParams.ratings = ratings.trim()
+        // Add filter parameters for all modes (filters are applied client-side to popular/trending)
+        if (currentYears?.trim()) searchParams.years = currentYears.trim()
+        if (currentGenres?.trim()) searchParams.genres = currentGenres.trim()
+        if (currentLanguages?.trim()) searchParams.languages = currentLanguages.trim()
+        if (currentRatings?.trim()) searchParams.ratings = currentRatings.trim()
         
         let res
-        // For precached filtering, use the precached query endpoint instead of live discovery
-        // This allows filtering through 1000+ items instantly without API pagination limits
-        if (hasActiveFilters && !submittedQuery) {
-          // Use precached data for filtering
-          const precacheParams = {
-            type: contentType,
-            category: mode === 'search' ? 'popular' : mode, // trending, anticipated, etc.
-            q: submittedQuery || undefined,
-            years: years || undefined,
-            genres: genres || undefined,
-            languages: languages || undefined,
-            min_rating: ratings || undefined,
+        // Architecture: When filtering without query, use cached database for fast results
+        // When searching with query, use live APIs for fresh results
+        const shouldUseDatabase = currentHasActiveFilters && !currentSubmittedQuery
+        console.log('DEBUG: Filter decision - hasActiveFilters:', currentHasActiveFilters, 'submittedQuery:', currentSubmittedQuery, 'shouldUseDatabase:', shouldUseDatabase, 'years:', currentYears, 'genres:', currentGenres)
+        
+        if (shouldUseDatabase) {
+          // Use precached database for filtering (fast, lots of entries, same format)
+          // Only show cached entries when filtering from database
+          console.log('DEBUG: Using precached database for filtering')
+          console.log('DEBUG: Filter values - years:', currentYears, 'genres:', currentGenres, 'languages:', currentLanguages, 'ratings:', currentRatings, 'contentType:', currentContentType)
+          const precacheParams: any = {
+            has_cache: 'true', // Only show cached entries when filtering from database
             limit: 100, // UI pagination
-            offset: (page - 1) * 100,
+            offset: (currentPage - 1) * 100,
             sort_by: 'rating',
             sort_order: 'desc'
           }
-          res = await api.get('/api/precache/query', { params: precacheParams })
+          // Only add parameters if they have values (don't use || undefined as it strips empty strings)
+          if (currentContentType) precacheParams.type = currentContentType
+          if (currentMode !== 'search') precacheParams.category = currentMode
+          if (currentYears && currentYears.trim()) precacheParams.years = currentYears.trim()
+          // Always check if genres exists and is not empty
+          const genresValue = currentGenres ? String(currentGenres).trim() : ''
+          if (genresValue) {
+            precacheParams.genres = genresValue
+            console.log('DEBUG: Adding genres param:', genresValue, 'original value:', currentGenres, 'type:', typeof currentGenres)
+          } else {
+            console.log('DEBUG: NOT adding genres param - value is empty or falsy. currentGenres:', currentGenres, 'type:', typeof currentGenres)
+          }
+          if (currentLanguages && currentLanguages.trim()) precacheParams.languages = currentLanguages.trim()
+          if (currentRatings && currentRatings.trim()) precacheParams.min_rating = currentRatings.trim()
+          console.log('DEBUG: Precache params object:', precacheParams)
+          console.log('DEBUG: Precache params JSON:', JSON.stringify(precacheParams, null, 2))
+          console.log('DEBUG: About to call api.get with params:', precacheParams)
+          // Pass params directly as second argument, not wrapped in { params: ... }
+          res = await api.get('/api/precache/query', precacheParams)
+          console.log('DEBUG: API call completed, response received')
+          console.log('DEBUG: Precache response - items count:', res.data?.items?.length, 'total:', res.data?.total)
         } else {
-          // Use live discovery for search queries or when no filters
+          // Use live discovery for search queries (fresh results from APIs)
+          console.log('DEBUG: Using live APIs (unifiedSearch)')
           res = await api.unifiedSearch(searchParams)
+          console.log('DEBUG: UnifiedSearch response - items count:', res.data?.items?.length)
         }
         
-        // Handle different response formats from different endpoints
+        // Handle different response formats (precache vs unifiedSearch)
         if (res.data) {
           let items = []
           let skipTransformation = false
 
-          // Handle precached data format (already in TraktResult format)
-          if (res.data.items && Array.isArray(res.data.items) && hasActiveFilters) {
+          // Precache endpoint returns items in TraktResult format (already compatible)
+          // unifiedSearch returns items in DiscoveryItem format (also compatible)
+          if (res.data.items && Array.isArray(res.data.items)) {
             items = res.data.items
-            skipTransformation = true // Precached data is already in correct format
-          } else {
-            // Handle live API data formats
-            // For trending/popular/anticipated endpoints, data is in movies/shows property
-            if (res.data.movies) {
-              items = res.data.movies
-            } else if (res.data.shows) {
-              items = res.data.shows
-            } else if (res.data.items) {
-              // For search endpoint, data is in items property
-              items = res.data.items
-            }
+            skipTransformation = true // Both formats are already compatible
+          } else if (res.data.movies) {
+            items = res.data.movies
+          } else if (res.data.shows) {
+            items = res.data.shows
           }
 
           // Transform the data to match expected format (skip if already in correct format)
@@ -221,6 +264,7 @@ export default function TraktSearchTab() {
             })
           }
 
+        console.log('DEBUG: Returning transformed items, count:', transformedItems.length)
         return { items: transformedItems }
         } else {
           // Handle case when res.data is falsy
@@ -310,7 +354,7 @@ export default function TraktSearchTab() {
       }
     }
     
-    // For trending/anticipated/popular modes, query is used as a filter
+    // For trending/popular modes, query is used as a filter
     // Empty query is allowed (just shows all results for that mode)
     setSubmittedQuery(trimmed)
     setPage(1)
@@ -468,7 +512,7 @@ export default function TraktSearchTab() {
           title: encodeURIComponent(item.title),
           imdbId: item.imdb_id,
           type: item.type,
-          mode: mode, // Include current mode (trending/popular/anticipated/search)
+          mode: mode, // Include current mode (trending/popular/search)
           ...(item.tmdb_id && { tmdbId: item.tmdb_id.toString() }),
           ...(item.poster && { poster: item.poster })
         })
@@ -571,12 +615,6 @@ export default function TraktSearchTab() {
             onClick={() => setMode('trending')}
           >
             🔥 Trending
-          </button>
-          <button
-            className={`mode-btn ${mode === 'anticipated' ? 'active' : ''}`}
-            onClick={() => setMode('anticipated')}
-          >
-            🎯 Anticipated
           </button>
         </div>
 
@@ -699,7 +737,7 @@ export default function TraktSearchTab() {
                 className="filter-input"
               />
               <div className="genre-suggestions">
-                {['action', 'comedy', 'drama', 'horror', 'thriller', 'romance'].map(genre => (
+                {['action', 'comedy', 'drama', 'horror', 'thriller', 'romance', 'science-fiction', 'fantasy', 'adventure', 'animation'].map(genre => (
                   <button
                     key={genre}
                     type="button"

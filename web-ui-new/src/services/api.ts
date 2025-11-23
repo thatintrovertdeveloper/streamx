@@ -9,6 +9,23 @@ class ApiClient {
     headers: { 'Content-Type': 'application/json' },
   })
 
+  constructor() {
+    // Add request interceptor to log requests
+    this.instance.interceptors.request.use(
+      (config) => {
+        if (config.url?.includes('/api/precache/query')) {
+          console.log('DEBUG: Axios request interceptor - URL:', config.url)
+          console.log('DEBUG: Axios request interceptor - params:', config.params)
+          console.log('DEBUG: Axios request interceptor - full config:', JSON.stringify(config, null, 2))
+        }
+        return config
+      },
+      (error) => {
+        return Promise.reject(error)
+      }
+    )
+  }
+
   async get<T = any>(url: string, params?: Record<string, any>, config?: any): Promise<{ data: T }> {
     const res: AxiosResponse<T> = await this.instance.get(url, { params, ...(config || {}) })
     return { data: res.data }
