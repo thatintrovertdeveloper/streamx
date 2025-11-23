@@ -15,9 +15,27 @@
   border-radius: 4px;
   background-color: #1f2937;
   color: #f9fafb;
+  font-size: 14px;
+  transition: border-color 0.2s ease;
 }
-.dbtab-input { flex: 1; min-width: 200px; }
-.dbtab-select { min-width: 120px; }
+.dbtab-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+.dbtab-input:focus {
+  outline: none;
+  border-color: #3b82f6;
+}
+.dbtab-select {
+  min-width: 120px;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.dbtab-select:focus {
+  outline: none;
+  border-color: #3b82f6;
+}
 .dbtab-primary-btn {
   padding: 8px 16px;
   background-color: #3b82f6;
@@ -26,6 +44,12 @@
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
+  font-size: 14px;
+  transition: background-color 0.2s ease;
+  flex: 0 0 auto;
+}
+.dbtab-primary-btn:hover {
+  background-color: #2563eb;
 }
 
 .dbtab-toolbar {
@@ -106,4 +130,66 @@
   to { transform: rotate(360deg); }
 }
 
+.dbtab-clear-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: #9ca3af;
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  transition: all 0.2s ease;
+}
+
+.dbtab-clear-btn:hover {
+  background-color: #374151;
+  color: #f9fafb;
+}
+
+.dbtab-empty-state {
+  padding: 60px 20px;
+  text-align: center;
+  color: #9ca3af;
+  background-color: #1f2937;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  margin: 20px 0;
+}
+
+.dbtab-empty-state p {
+  font-size: 16px;
+  margin: 0;
+}
+
+.dbtab-search-indicator {
+  color: #6b7280;
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+.dbtab-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dbtab-working::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #fbbf24;
+  border-top-color: transparent;
+  animation: dbtab-spin 0.9s linear infinite;
+}
 

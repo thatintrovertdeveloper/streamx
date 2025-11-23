@@ -110,6 +110,9 @@ export type TorrentDetail = {
   infoHash?: string
   downloadUrl?: string
   publishedAt: string
+  season?: number
+  episode?: number
+  cacheKey?: string
 }
 
 export type DatabaseStats = {

@@ -440,15 +440,15 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 			continue
 		}
 
-		// Calculate total torrents and latest cache date
+		// Calculate total torrents and earliest cache date (when series was first cached)
 		totalTorrents := 0
-		latestCache := groupedItem.CreatedAt
+		earliestCache := groupedItem.CreatedAt
 		episodeCount := 0
 
 		for _, item := range items {
 			totalTorrents += item.TorrentCount
-			if item.CreatedAt.After(latestCache) {
-				latestCache = item.CreatedAt
+			if item.CreatedAt.Before(earliestCache) {
+				earliestCache = item.CreatedAt
 			}
 			if item.IsEpisode {
 				episodeCount++
@@ -457,24 +457,15 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 
 		// Update the grouped item
 		groupedItem.TorrentCount = totalTorrents
-		groupedItem.CreatedAt = latestCache
+		groupedItem.CreatedAt = earliestCache
 		groupedItem.CacheKey = groupKey // Use group key as identifier
 
-		// For series, show episode count with total episodes if available
-		if groupedItem.ContentType == "series" {
-			groupedItem.Title = h.extractSeriesTitle(groupedItem.Title)
-			if episodeCount > 0 {
-				// Try to get total episode count from episode coverage data
-				totalEpisodes := h.getTotalEpisodesForSeries(groupedItem.IMDBID)
-				if totalEpisodes > 0 {
-					groupedItem.Title += fmt.Sprintf(" (%d/%d episodes)", episodeCount, totalEpisodes)
-				} else {
-					groupedItem.Title += fmt.Sprintf(" (%d episodes)", episodeCount)
-				}
-			} else {
-				// If no episodes detected, it might be a season pack or series pack
-				groupedItem.Title += " (Series)"
-			}
+		// Clean up titles to show original names
+		switch groupedItem.ContentType {
+		case "series":
+			groupedItem.Title = h.cleanSeriesTitle(groupedItem.Title)
+		case "movie":
+			groupedItem.Title = h.cleanMovieTitle(groupedItem.Title)
 		}
 
 		groupedContent = append(groupedContent, groupedItem)
@@ -1147,6 +1138,17 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 	// Normalize imdb id
 	normalizedID := h.normalizeIMDBID(req.IMDBID)
 
+	// For series, try to get the original title from Cinemeta to improve search results
+	if req.ContentType == "series" && h.cinemetaClient != nil {
+		if meta, err := h.cinemetaClient.GetSeriesById(normalizedID); err == nil && meta != nil && meta.Name != "" {
+			log.Debugf("Cache UI: Using Cinemeta title '%s' instead of provided title '%s' for series %s", meta.Name, req.Title, normalizedID)
+			req.Title = meta.Name
+			if req.Year == 0 && meta.FromYear > 1900 {
+				req.Year = meta.FromYear
+			}
+		}
+	}
+
 	// Fetch year from metadata if not provided
 	if req.Year == 0 {
 		// First, try to get year from existing cache entries
@@ -1311,35 +1313,60 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 	var err error
 
 	// Handle series group keys differently - they don't exist as direct cache entries
-	if strings.HasPrefix(dbCacheKey, "series_") && !strings.Contains(dbCacheKey, "_") {
+	if strings.HasPrefix(dbCacheKey, "series_") && strings.Count(dbCacheKey, "_") == 1 {
 		// This is a series group key like "series_tt1234567"
-		// Find an existing episode cache entry for this series
+		// Redirect to IMDB-based refresh instead of trying to refresh non-existent series cache
 		seriesIMDB := strings.TrimPrefix(dbCacheKey, "series_")
-		debugRows, err := h.database.Query(convertSQLToPostgres(`SELECT cache_key FROM torrent_cache WHERE imdb_id = ? AND scope = 'global' AND cache_key LIKE 'series_%' LIMIT 1`), seriesIMDB)
-		if err != nil {
-			log.Errorf("Cache UI: Failed to query series episodes for %s: %v", seriesIMDB, err)
-			return c.Status(404).JSON(fiber.Map{
-				"error": "No cached episodes found for this series",
-			})
-		}
-		defer debugRows.Close()
 
-		var foundCacheKey string
-		if debugRows.Next() {
-			debugRows.Scan(&foundCacheKey)
-		}
-		debugRows.Close()
-
-		if foundCacheKey == "" {
-			log.Errorf("Cache UI: No episode cache entries found for series %s", seriesIMDB)
-			return c.Status(404).JSON(fiber.Map{
-				"error": "No cached episodes found for this series",
-			})
+		// Get series title from Cinemeta for better search
+		seriesTitle := ""
+		year := 0
+		if h.cinemetaClient != nil {
+			log.Debugf("Cache UI: Looking up series %s in Cinemeta", seriesIMDB)
+			if meta, err := h.cinemetaClient.GetSeriesById(seriesIMDB); err == nil && meta != nil {
+				log.Debugf("Cache UI: Found Cinemeta data: title='%s', year=%d", meta.Name, meta.FromYear)
+				seriesTitle = meta.Name
+				if meta.FromYear > 1900 {
+					year = meta.FromYear
+				}
+			} else {
+				log.Warnf("Cache UI: Cinemeta lookup failed for %s: %v", seriesIMDB, err)
+			}
 		}
 
-		// Use the found episode cache key
-		dbCacheKey = foundCacheKey
-		log.Debugf("Cache UI: Using episode cache key %s for series refresh", dbCacheKey)
+		if seriesTitle == "" {
+			// Fallback: try to get title from existing episodes
+			if err := h.database.QueryRow(convertSQLToPostgres(`SELECT title FROM torrent_cache WHERE imdb_id = ? AND content_type = 'series' AND scope = 'global' LIMIT 1`), seriesIMDB).Scan(&seriesTitle); err != nil {
+				log.Errorf("Cache UI: Failed to get series title for %s: %v", seriesIMDB, err)
+				return c.Status(404).JSON(fiber.Map{
+					"error": "Could not determine series title",
+				})
+			}
+		}
+
+		log.Infof("Cache UI: Redirecting series refresh to IMDB-based search for %s (%s)", seriesTitle, seriesIMDB)
+
+
+		// Run the refresh in background since this is a force refresh
+		go func() {
+			if _, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
+				IMDBID:      seriesIMDB,
+				Title:       seriesTitle,
+				ContentType: "series",
+				Year:        year,
+			}); err != nil {
+				log.Errorf("Cache UI: Background series refresh failed for %s: %v", seriesIMDB, err)
+			} else {
+				log.Infof("Cache UI: Background series refresh completed for %s", seriesIMDB)
+			}
+		}()
+
+		return c.JSON(fiber.Map{
+			"status":  "success",
+			"message": "Series refresh started in background",
+			"imdb_id": seriesIMDB,
+			"title":   seriesTitle,
+		})
 	}
 
 	existingData, err = h.database.GetTorrentResults(dbCacheKey)
@@ -1391,12 +1418,19 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 				}
 			}
 		case "series":
-			if meta, err := h.cinemetaClient.GetSeriesById(imdbID); err == nil && meta != nil && meta.FromYear > 1900 {
-				year = meta.FromYear
-				log.Debugf("Cache UI: Fetched year %d from Cinemeta for series %s", year, imdbID)
-				// Update cache entries with this year
-				if err := h.database.UpdateTorrentCacheYear(imdbID, contentType, year); err == nil {
-					log.Debugf("Cache UI: Updated cache entries with year %d", year)
+			if meta, err := h.cinemetaClient.GetSeriesById(imdbID); err == nil && meta != nil {
+				if meta.FromYear > 1900 {
+					year = meta.FromYear
+					log.Debugf("Cache UI: Fetched year %d from Cinemeta for series %s", year, imdbID)
+					// Update cache entries with this year
+					if err := h.database.UpdateTorrentCacheYear(imdbID, contentType, year); err == nil {
+						log.Debugf("Cache UI: Updated cache entries with year %d", year)
+					}
+				}
+				// Use original title from Cinemeta for better search results
+				if meta.Name != "" && meta.Name != title {
+					title = meta.Name
+					log.Debugf("Cache UI: Using original title '%s' from Cinemeta instead of cleaned title '%s'", title, firstRecord.MetaInfo.Name)
 				}
 			}
 		}
@@ -1684,7 +1718,7 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Infof("Cache UI: Getting torrent details for %s", cacheKey)
+	log.Debugf("Cache UI: Getting torrent details for %s", cacheKey)
 
 	query := convertSQLToPostgres(`SELECT cache_key, imdb_id, title, content_type, torrents, created_at FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`)
 
@@ -3326,23 +3360,6 @@ func (h *CacheUIHandler) HandleDebugKeys(c *fiber.Ctx) error {
 
 // Helper methods for data parsing and normalization
 
-// getTotalEpisodesForSeries gets the total episode count for a series from episode coverage data
-func (h *CacheUIHandler) getTotalEpisodesForSeries(imdbID string) int {
-	if imdbID == "" {
-		return 0
-	}
-
-	// Query episode coverage table to get total episodes across all seasons
-	query := convertSQLToPostgres(`SELECT SUM(total_episodes) FROM episode_coverage WHERE series_id = ?`)
-	var totalEpisodes int
-	err := h.database.QueryRow(query, imdbID).Scan(&totalEpisodes)
-	if err != nil {
-		// If no coverage data exists, return 0
-		return 0
-	}
-
-	return totalEpisodes
-}
 
 // normalizeIMDBID ensures consistent IMDB ID format with "tt" prefix
 func (h *CacheUIHandler) normalizeIMDBID(imdbID string) string {
@@ -3588,6 +3605,55 @@ func (h *CacheUIHandler) parseSeasonEpisode(title string) (season, episode int) 
 	}
 
 	return 0, 0
+}
+
+// cleanSeriesTitle cleans up series titles by removing episode patterns and quality tags
+func (h *CacheUIHandler) cleanSeriesTitle(title string) string {
+	// Remove episode patterns to get series name
+	patterns := []string{
+		`(?i)\s*S\d+E\d+.*`,      // S01E01 and everything after
+		`(?i)\s*Season\s+\d+.*`,  // Season 1 and everything after
+		`(?i)\s*S\d+.*`,          // S01 and everything after
+		`(?i)\s*E\d+.*`,          // E01 and everything after
+		`(?i)\s*Episode\s+\d+.*`, // Episode 1 and everything after
+	}
+
+	seriesTitle := title
+	for _, pattern := range patterns {
+		re := regexp.MustCompile(pattern)
+		seriesTitle = re.ReplaceAllString(seriesTitle, "")
+	}
+
+	// Remove quality tags in brackets like [1080p], [BluRay], etc.
+	seriesTitle = regexp.MustCompile(`(?i)\s*\[.*?\]\s*`).ReplaceAllString(seriesTitle, "")
+
+	// Clean up extra whitespace
+	seriesTitle = strings.TrimSpace(seriesTitle)
+
+	// If we couldn't clean the title properly, return original
+	if seriesTitle == "" || len(seriesTitle) < 3 {
+		return title
+	}
+
+	return seriesTitle
+}
+
+// cleanMovieTitle cleans up movie titles by removing quality tags but keeping year
+func (h *CacheUIHandler) cleanMovieTitle(title string) string {
+	cleanedTitle := title
+
+	// Remove quality tags in brackets like [1080p], [BluRay], etc.
+	cleanedTitle = regexp.MustCompile(`(?i)\s*\[.*?\]\s*`).ReplaceAllString(cleanedTitle, "")
+
+	// Clean up extra whitespace
+	cleanedTitle = strings.TrimSpace(cleanedTitle)
+
+	// If we couldn't clean the title properly, return original
+	if cleanedTitle == "" || len(cleanedTitle) < 3 {
+		return title
+	}
+
+	return cleanedTitle
 }
 
 // extractSeriesTitle extracts the series name from an episode title

@@ -19,6 +19,8 @@ export interface ParsedTorrentTitle {
   year: number | null
   quality: string
   resolution: number | null
+  season: number | null
+  episode: number | null
 }
 
 export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
@@ -28,13 +30,17 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
       parsedTitle: '',
       year: null,
       quality: 'Unknown',
-      resolution: null
+      resolution: null,
+      season: null,
+      episode: null
     }
   }
 
   let year: number | null = null
   let quality = 'Unknown'
   let resolution: number | null = null
+  let season: number | null = null
+  let episode: number | null = null
   let earliestMetadataIndex = fullTitle.length
 
   // Find the earliest position where metadata starts (like backend does)
@@ -72,6 +78,23 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
     // Set earliestMetadataIndex to the year position to cut title there
     if (bestYear.index < earliestMetadataIndex) {
       earliestMetadataIndex = bestYear.index
+    }
+  }
+
+  // Extract season and episode
+  const seasonEpisodePatterns = [
+    /S(\d{1,2})E(\d{1,2})/gi,  // S01E01
+    /S(\d{1,2})\s*E(\d{1,2})/gi, // S01 E01
+    /(\d{1,2})x(\d{1,2})/gi,    // 1x01
+    /Season\s+(\d{1,2})\s+Episode\s+(\d{1,2})/gi, // Season 1 Episode 01
+  ]
+
+  for (const pattern of seasonEpisodePatterns) {
+    const match = pattern.exec(fullTitle)
+    if (match) {
+      season = parseInt(match[1], 10)
+      episode = parseInt(match[2], 10)
+      break // Use first match found
     }
   }
 
@@ -169,7 +192,9 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
     parsedTitle,
     year,
     quality: quality || 'Unknown',
-    resolution
+    resolution,
+    season,
+    episode
   }
 }
 

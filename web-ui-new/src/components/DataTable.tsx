@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CombinedRow, SelectedItem, TorrentDetail } from '../types'
 import api from '../services/api'
@@ -12,8 +12,10 @@ interface DataTableProps {
   selected: Record<string, SelectedItem>
   onSelectAll: (checked: boolean) => void
   onToggleSelection: (row: CombinedRow, checked: boolean) => void
-  onSort: (column: 'title' | 'type') => void
+  onSort: (column: 'title' | 'type' | 'torrents' | 'date') => void
   disableInteractions?: boolean
+  sortKey?: 'title' | 'type' | 'torrents' | 'date'
+  sortDir?: 'asc' | 'desc'
 }
 
 interface TorrentRowProps {
@@ -33,7 +35,6 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
   const { showNotification } = useNotifications()
   const [torrents, setTorrents] = useState<TorrentDetail[]>([])
   const [loadingTorrents, setLoadingTorrents] = useState(false)
-  const [actualTorrentCount, setActualTorrentCount] = useState<number | null>(null)
 
   const handleEpisodeClick = async () => {
     onToggle(episode)
@@ -61,8 +62,6 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
       const data = response.data?.data || response.data
       const rawTorrents = data.torrents || []
       
-      // Store the actual torrent count from the API response
-      setActualTorrentCount(data.torrent_count || rawTorrents.length)
       
       // Transform raw torrents to match TraktSearchTab format
       // Handle both formats: direct format and Torrent/TitleInfo format
@@ -141,16 +140,6 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
             }}>
               {loadingTorrents ? 'Loading...' : episode.title}
             </div>
-            <span style={{
-              backgroundColor: '#8b5cf6',
-              color: 'white',
-              padding: '2px 8px',
-              borderRadius: '12px',
-              fontSize: '12px',
-              fontWeight: '500'
-            }}>
-              {actualTorrentCount !== null ? actualTorrentCount : episode.torrent_count} torrents
-            </span>
             {episode.season && episode.episode && (
               <span style={{
                 backgroundColor: '#6b7280',
@@ -201,10 +190,11 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
               }}>
                 <thead>
                   <tr style={{ backgroundColor: '#111827' }}>
-                    <th style={{ padding: '10px', textAlign: 'left', borderBottom: '1px solid #374151' }}>Title</th>
+                    <th style={{ padding: '10px', textAlign: 'left', borderBottom: '1px solid #374151' }}>
+                      Title {episode.season && episode.episode ? `(S${episode.season}E${episode.episode})` : ''}
+                    </th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Size</th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Seeds</th>
-                    <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
                     <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Actions</th>
@@ -243,19 +233,28 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                         // If decoding fails, use original title
                       }
                     }
-                    
-                    const parsed = parseTorrentTitle(fullTitle)
-                    
-                    // Use backend-provided quality/resolution if available, otherwise use parsed values
+
+                    // Clean up common torrent naming patterns for display
+                    fullTitle = fullTitle
+                      .replace(/\+/g, ' ')  // Replace + with spaces
+                      .replace(/\./g, ' ')  // Replace dots with spaces
+                      .replace(/\s+/g, ' ') // Replace multiple spaces with single space
+                      .trim()               // Trim whitespace
+
+                    // Use full title for display
+                    let displayTitle = fullTitle
+                    let displayResolution = null
+
+                    // Use backend-provided info if available
                     const titleInfo = torrent.TitleInfo || {}
                     const backendQuality = titleInfo.Quality
                     const backendResolution = titleInfo.Resolution
-                    
+
                     // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
                     const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
-                    
+
                     // Use backend resolution if available, otherwise check if quality is actually resolution
-                    let displayResolution = backendResolution || parsed.resolution
+                    displayResolution = backendResolution
                     if (!displayResolution && isBackendQualityResolution) {
                       // Extract resolution from backend quality (e.g., "1080p" -> 1080)
                       const resMatch = backendQuality.match(/(\d+)p/i)
@@ -265,11 +264,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                         displayResolution = 2160
                       }
                     }
-                    
-                    // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
-                    const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
-                      ? backendQuality
-                      : parsed.quality
+
                     
                     const handleDownload = async () => {
                       try {
@@ -294,22 +289,55 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                           infoHash: infoHash || undefined,
                           name: name || undefined
                         })
-                        showNotification('success', `Download started: ${parsed.parsedTitle}`)
+                        showNotification('success', `Download started: ${displayTitle}`)
                       } catch (error: any) {
                         showNotification('error', `Failed to start download: ${error.response?.data?.error || error.message}`)
+                      }
+                    }
+
+                    const handleDelete = async () => {
+                      if (!confirm(`Are you sure you want to delete this torrent?\n\n${displayTitle}`)) {
+                        return
+                      }
+
+                      try {
+                        const cacheKey = episode.cache_key || ''
+                        if (!cacheKey) {
+                          showNotification('error', 'Cache key not available')
+                          return
+                        }
+
+                        const infoHash = torrent.Torrent?.infoHash || ''
+                        const magnet = torrent.Torrent?.magnetUrl || ''
+
+                        if (!infoHash && !magnet) {
+                          showNotification('error', 'No InfoHash or magnet URL available for deletion')
+                          return
+                        }
+
+                        // Delete the torrent
+                        const params = new URLSearchParams()
+                        if (infoHash) params.append('infoHash', infoHash)
+                        if (magnet) params.append('magnetUrl', magnet)
+
+                        await api.delete(`/api/cache/item/${encodeURIComponent(cacheKey)}/torrent?${params.toString()}`)
+
+                        showNotification('success', `Torrent deleted: ${displayTitle}`)
+                      } catch (error: any) {
+                        showNotification('error', `Failed to delete torrent: ${error.response?.data?.error || error.message}`)
                       }
                     }
                     
                     return (
                       <tr key={index} style={{ borderBottom: '1px solid #374151' }}>
-                        <td style={{ 
-                          padding: '10px', 
+                        <td style={{
+                          padding: '10px',
                           maxWidth: '400px',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap'
                         }}>
-                          {parsed.parsedTitle}
+                          {displayTitle}
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
                           {formatBytes(torrent.Torrent?.size || 0)}
@@ -318,34 +346,50 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                           {torrent.Torrent?.seeders || 0}
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
-                          {parsed.year || '-'}
-                        </td>
-                        <td style={{ padding: '10px', textAlign: 'center' }}>
                           {displayResolution ? `${displayResolution}p` : 'Unknown'}
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
                           {torrent.Torrent?.indexer}
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
-                          <button
-                            onClick={handleDownload}
-                            disabled={!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash}
-                            style={{
-                              padding: '6px 12px',
-                              backgroundColor: '#3b82f6',
-                              color: 'white',
-                              border: 'none',
-                              borderRadius: '4px',
-                              cursor: (!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash) ? 'not-allowed' : 'pointer',
-                              opacity: (!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash) ? 0.5 : 1,
-                              fontSize: '12px',
-                              fontWeight: '500'
-                            }}
-                            title="Download to Transmission"
-                          >
-                            <i className="fas fa-download" style={{ marginRight: '4px' }}></i>
-                            Download
-                          </button>
+                          <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
+                            <button
+                              onClick={handleDownload}
+                              disabled={!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash}
+                              style={{
+                                padding: '6px 12px',
+                                backgroundColor: '#3b82f6',
+                                color: 'white',
+                                border: 'none',
+                                borderRadius: '4px',
+                                cursor: (!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash) ? 'not-allowed' : 'pointer',
+                                opacity: (!torrent.Torrent?.magnetUrl && !torrent.Torrent?.infoHash) ? 0.5 : 1,
+                                fontSize: '12px',
+                                fontWeight: '500'
+                              }}
+                              title="Download to Transmission"
+                            >
+                              <i className="fas fa-download" style={{ marginRight: '4px' }}></i>
+                              Download
+                            </button>
+                            <button
+                              onClick={handleDelete}
+                              style={{
+                                padding: '6px 12px',
+                                backgroundColor: '#dc2626',
+                                color: 'white',
+                                border: 'none',
+                                borderRadius: '4px',
+                                cursor: 'pointer',
+                                fontSize: '12px',
+                                fontWeight: '500'
+                              }}
+                              title="Delete torrent from cache"
+                            >
+                              <i className="fas fa-trash" style={{ marginRight: '4px' }}></i>
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     )
@@ -368,8 +412,8 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
   const [torrents, setTorrents] = useState<TorrentDetail[]>([])
   const [episodes, setEpisodes] = useState<any[]>([])
   const [loadingTorrents, setLoadingTorrents] = useState(false)
-  const [loadingEpisodes, setLoadingEpisodes] = useState(false)
   const [expandedEpisode, setExpandedEpisode] = useState<any>(null)
+  const [seasonFilter, setSeasonFilter] = useState<string>('all')
 
   const handleEpisodeToggle = (episode: any) => {
     if (expandedEpisode && expandedEpisode.cache_key === episode.cache_key) {
@@ -378,6 +422,26 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
       setExpandedEpisode(episode)
     }
   }
+
+  // Filter torrents by season
+  const filteredTorrents = React.useMemo(() => {
+    if (seasonFilter === 'all') {
+      return torrents
+    }
+    const seasonNum = parseInt(seasonFilter, 10)
+    return torrents.filter(torrent => torrent.season === seasonNum)
+  }, [torrents, seasonFilter])
+
+  // Get available seasons for filter dropdown
+  const availableSeasons = React.useMemo(() => {
+    const seasons = new Set<number>()
+    torrents.forEach(torrent => {
+      if (torrent.season) {
+        seasons.add(torrent.season)
+      }
+    })
+    return Array.from(seasons).sort((a, b) => a - b)
+  }, [torrents])
 
   const handleExpand = async () => {
     if (expanded) {
@@ -388,42 +452,172 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
       return
     }
 
-    // For series groups, fetch individual episodes first
+    // For series groups, fetch all torrents directly
     if (row.isSeriesGroup && row.imdb_id) {
-      setLoadingEpisodes(true)
+      setLoadingTorrents(true)
       try {
         // Fetch individual episodes for this series
         const response = await api.get(`/api/cache/debug/series?imdb_id=${row.imdb_id}`)
         const data = response.data?.data || response.data
         const episodeEntries = data.entries || []
-        
-        // Transform to the format expected by EpisodeRow
-        const formattedEpisodes = episodeEntries.map((ep: any) => {
-          // Parse season and episode from cache key (format: series_imdbid_season_episode)
-          const parts = ep.cache_key.split('_')
-          const season = parts.length >= 4 ? parseInt(parts[2] || '0') : 0
-          const episode = parts.length >= 4 ? parseInt(parts[3] || '0') : 0
 
-          return {
-            cache_key: ep.cache_key,
-            title: ep.title,
-            torrent_count: Math.floor(ep.torrents_size / 1000000000), // Approximate count (assuming ~1GB per torrent)
-            season: season,
-            episode: episode,
-            created_at: ep.created_at,
-            imdb_id: ep.imdb_id,
-            content_type: ep.content_type,
-            torrents_size: ep.torrents_size // Keep original size for reference
+        if (episodeEntries.length === 0) {
+          setTorrents([])
+          setExpanded(true)
+          return
+        }
+
+        // Fetch torrents for all episodes concurrently
+        const torrentPromises = episodeEntries.map(async (ep: any) => {
+          try {
+            // Try episode-specific endpoint first
+            let torrentResponse
+            try {
+              torrentResponse = await api.get(`/api/cache/episode/${encodeURIComponent(ep.cache_key || '')}/torrents`)
+            } catch (error: any) {
+              // If episode-specific endpoint fails, try the general item endpoint
+              if (error.response?.status === 404) {
+                torrentResponse = await api.get(`/api/cache/item/${encodeURIComponent(ep.cache_key || '')}/torrents`)
+              } else {
+                throw error
+              }
+            }
+
+            const torrentData = torrentResponse.data?.data || torrentResponse.data
+            const rawTorrents = torrentData.torrents || []
+
+            // Transform raw torrents to TorrentDetail format with episode info
+            const formattedTorrents: TorrentDetail[] = rawTorrents.map((t: any, index: number) => {
+              // Extract episode info from cache key (format: series_imdbid_season_episode)
+              const parts = ep.cache_key.split('_')
+              const season = parts.length >= 4 ? parseInt(parts[2] || '0') : 0
+              const episode = parts.length >= 4 ? parseInt(parts[3] || '0') : 0
+
+              // Extract title from either direct format or Torrent.TitleInfo format
+              let torrentTitle = t.Torrent?.title || t.title || 'Unknown'
+
+              // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
+              if (t.magnetUrl) {
+                try {
+                  const dnMatch = t.magnetUrl.match(/dn=([^&]+)/)
+                  if (dnMatch) {
+                    const decodedTitle = decodeURIComponent(dnMatch[1])
+                    if (decodedTitle && decodedTitle.length > torrentTitle.length) {
+                      torrentTitle = decodedTitle
+                    }
+                  }
+                } catch (e) {
+                  // If decoding fails, use original title
+                }
+              }
+
+              // Fallback to downloadUrl file parameter
+              if (t.downloadUrl && torrentTitle === (t.Torrent?.title || t.title || 'Unknown')) {
+                try {
+                  const fileMatch = t.downloadUrl.match(/file=([^&]+)/)
+                  if (fileMatch) {
+                    const decodedFile = decodeURIComponent(fileMatch[1])
+                    if (decodedFile && decodedFile.length > torrentTitle.length) {
+                      torrentTitle = decodedFile.replace(/\+/g, ' ')
+                    }
+                  }
+                } catch (e) {
+                  // If decoding fails, use original title
+                }
+              }
+
+              // Clean up common torrent naming patterns for display
+              torrentTitle = torrentTitle
+                .replace(/\+/g, ' ')
+                .replace(/\./g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+
+              const torrentSeeders = t.Torrent?.seeders || t.seeders || 0
+              const torrentSize = t.Torrent?.size || t.size || 0
+              const torrentIndexer = t.Torrent?.indexer || t.indexer || 'Unknown'
+
+              return {
+                id: `${ep.cache_key}-${index}`,
+                title: torrentTitle,
+                size: torrentSize,
+                seeders: torrentSeeders,
+                leechers: t.Torrent?.Peers || t.leechers || 0,
+                quality: 'Unknown', // Will be parsed below
+                resolution: null, // Will be parsed below
+                indexer: torrentIndexer,
+                magnetUrl: t.Torrent?.magnetUrl || t.magnetUrl,
+                infoHash: t.Torrent?.infoHash || t.infoHash,
+                downloadUrl: t.Torrent?.downloadUrl || t.downloadUrl,
+                publishedAt: t.publishedAt || new Date().toISOString(),
+                season: season,
+                episode: episode,
+                cacheKey: ep.cache_key // Store the episode cache key directly
+              }
+            })
+
+            return formattedTorrents
+          } catch (error) {
+            console.warn(`Failed to load torrents for episode ${ep.cache_key}:`, error)
+            return []
           }
         })
-        
-        setEpisodes(formattedEpisodes)
-        setShowEpisodes(true)
+
+        // Wait for all torrent fetches to complete
+        const allTorrentsArrays = await Promise.all(torrentPromises)
+        const allTorrents = allTorrentsArrays.flat()
+
+        // Parse quality/resolution for each torrent
+        const processedTorrents = allTorrents.map((torrent) => {
+          const parsed = parseTorrentTitle(torrent.title)
+
+          // Use backend-provided quality/resolution if available, otherwise use parsed values
+          const titleInfo = torrent.TitleInfo || {}
+          const backendQuality = titleInfo.Quality || torrent.quality
+          const backendResolution = titleInfo.Resolution || torrent.resolution
+
+          // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
+          const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
+
+          // Use backend resolution if available, otherwise check if quality is actually resolution
+          let displayResolution = backendResolution || parsed.resolution
+          if (!displayResolution && isBackendQualityResolution) {
+            // Extract resolution from backend quality (e.g., "1080p" -> 1080)
+            const resMatch = backendQuality.match(/(\d+)p/i)
+            if (resMatch) {
+              displayResolution = parseInt(resMatch[1], 10)
+            } else if (/4k/i.test(backendQuality)) {
+              displayResolution = 2160
+            }
+          }
+
+          // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
+          const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+            ? backendQuality
+            : parsed.quality
+
+          return {
+            ...torrent,
+            quality: displayQuality,
+            resolution: displayResolution
+          }
+        })
+
+        // Sort torrents by season, then episode for better organization
+        processedTorrents.sort((a, b) => {
+          if (a.season !== b.season) {
+            return (a.season || 0) - (b.season || 0)
+          }
+          return (a.episode || 0) - (b.episode || 0)
+        })
+
+        setTorrents(processedTorrents)
+        setSeasonFilter('all') // Reset filter when loading new torrents
         setExpanded(true)
       } catch (error) {
-        showNotification('error', 'Failed to load episodes')
+        showNotification('error', 'Failed to load series torrents')
       } finally {
-        setLoadingEpisodes(false)
+        setLoadingTorrents(false)
       }
       return
     }
@@ -601,13 +795,12 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
               onClick={(e) => {
                 e.stopPropagation()
                 // Navigate to details page with item information (same pattern as search page)
-                const params = new URLSearchParams({
-                  title: encodeURIComponent(row.title),
-                  imdbId: row.imdb_id,
-                  type: row.content_type,
-                  ...(row.tmdb_id && { tmdbId: row.tmdb_id.toString() }),
-                  ...(row.poster_url && { poster: row.poster_url })
-                })
+                const params = new URLSearchParams()
+                params.set('title', encodeURIComponent(row.title))
+                if (row.imdb_id) params.set('imdbId', row.imdb_id)
+                params.set('type', row.content_type)
+                if (row.tmdb_id) params.set('tmdbId', row.tmdb_id.toString())
+                if (row.poster_url) params.set('poster', row.poster_url)
                 // Use search params instead of navigation to show modal
                 const currentParams = new URLSearchParams(window.location.search)
                 params.forEach((value, key) => {
@@ -631,39 +824,65 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
       {expanded && (
         <tr>
           <td colSpan={5} style={{ padding: 0 }}>
-            <div style={{ 
-              padding: '20px', 
-              backgroundColor: '#111827', 
-              border: '1px solid #374151', 
+            <div style={{
+              padding: '20px',
+              backgroundColor: '#111827',
+              border: '1px solid #374151',
               borderRadius: '8px',
               margin: '10px'
             }}>
+              {/* Season Filter for Series */}
+              {row.content_type === 'series' && availableSeasons.length > 1 && (
+                <div style={{ marginBottom: '15px', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <label style={{ color: '#f9fafb', fontSize: '14px', fontWeight: '500' }}>
+                    Filter by Season:
+                  </label>
+                  <select
+                    value={seasonFilter}
+                    onChange={(e) => setSeasonFilter(e.target.value)}
+                    style={{
+                      padding: '6px 12px',
+                      backgroundColor: '#1f2937',
+                      color: '#f9fafb',
+                      border: '1px solid #374151',
+                      borderRadius: '4px',
+                      fontSize: '14px',
+                      minWidth: '120px'
+                    }}
+                  >
+                    <option value="all">All Seasons ({torrents.length})</option>
+                    {availableSeasons.map(season => {
+                      const seasonTorrents = torrents.filter(t => t.season === season)
+                      return (
+                        <option key={season} value={season.toString()}>
+                          Season {season} ({seasonTorrents.length})
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+              )}
+
               {showEpisodes ? (
                 <>
-                  <h4 style={{ 
-                    color: '#f9fafb', 
-                    marginBottom: '15px', 
+                  <h4 style={{
+                    color: '#f9fafb',
+                    marginBottom: '15px',
                     fontSize: '16px',
                     fontWeight: '600'
                   }}>
-                    Episodes ({loadingEpisodes ? 'Loading...' : episodes.length})
+                    Episodes ({episodes.length})
                   </h4>
-                  {loadingEpisodes ? (
-                    <div style={{ color: '#9ca3af', textAlign: 'center', padding: '20px' }}>
-                      Loading episodes...
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {episodes.map((episode) => (
-                        <EpisodeRow 
-                          key={episode.cache_key} 
-                          episode={episode}
-                          isExpanded={expandedEpisode && expandedEpisode.cache_key === episode.cache_key}
-                          onToggle={handleEpisodeToggle}
-                        />
-                      ))}
-                    </div>
-                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {episodes.map((episode) => (
+                      <EpisodeRow
+                        key={episode.cache_key}
+                        episode={episode}
+                        isExpanded={expandedEpisode && expandedEpisode.cache_key === episode.cache_key}
+                        onToggle={handleEpisodeToggle}
+                      />
+                    ))}
+                  </div>
                 </>
               ) : (
                 <>
@@ -675,9 +894,9 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                   }}>
                     Torrent Details
                   </h4>
-                  {torrents.length === 0 ? (
+                  {filteredTorrents.length === 0 ? (
                     <p style={{ color: '#9ca3af', textAlign: 'center', padding: '20px' }}>
-                      No torrents available
+                      {seasonFilter === 'all' ? 'No torrents available' : `No torrents available for Season ${seasonFilter}`}
                     </p>
                   ) : (
                     <div style={{ 
@@ -686,8 +905,8 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                       border: '1px solid #374151',
                       borderRadius: '6px'
                     }}>
-                      <table style={{ 
-                        width: '100%', 
+                      <table style={{
+                        width: '100%',
                         borderCollapse: 'collapse',
                         color: '#f9fafb',
                         fontSize: '12px'
@@ -697,14 +916,37 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                             <th style={{ padding: '10px', textAlign: 'left', borderBottom: '1px solid #374151' }}>Title</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Size</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Seeds</th>
-                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Year</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>S/E</th>
+                            <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Quality</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Resolution</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Indexer</th>
                             <th style={{ padding: '10px', textAlign: 'center', borderBottom: '1px solid #374151' }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {torrents.map((torrent) => {
+                          {filteredTorrents.map((torrent, index) => {
+                            // Get previous torrent for season/episode change detection
+                            const prevTorrent = index > 0 ? filteredTorrents[index - 1] : null
+                            const isNewSeason = prevTorrent && prevTorrent.season !== torrent.season
+                            const isNewEpisode = prevTorrent && (prevTorrent.season !== torrent.season || prevTorrent.episode !== torrent.episode)
+
+                            // Subtle color coding based on resolution
+                            const getResolutionColor = (resolution?: number) => {
+                              if (!resolution) return '#9ca3af'
+                              if (resolution >= 2160) return '#d97706' // 4K - darker orange
+                              if (resolution >= 1080) return '#059669' // 1080p - darker green
+                              if (resolution >= 720) return '#2563eb' // 720p - darker blue
+                              return '#9ca3af' // SD - lighter gray
+                            }
+
+                            // Subtle color coding based on quality source
+                            const getQualityColor = (quality: string) => {
+                              if (quality.includes('BluRay') || quality.includes('BD')) return '#7c3aed' // Purple for BluRay
+                              if (quality.includes('WEB')) return '#0891b2' // Cyan for WEB
+                              if (quality.includes('HDRip') || quality.includes('HD')) return '#d97706' // Orange for HD
+                              return '#9ca3af' // Default lighter gray
+                            }
+
                             // Get full title from torrent
                             let fullTitle = torrent.title || 'Unknown'
                             
@@ -722,7 +964,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 // If decoding fails, use original title
                               }
                             }
-                            
+
                             // Fallback to downloadUrl file parameter
                             if (torrent.downloadUrl && fullTitle === (torrent.title || 'Unknown')) {
                               try {
@@ -737,19 +979,28 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 // If decoding fails, use original title
                               }
                             }
+
+                            // Clean up common torrent naming patterns for display
+                            fullTitle = fullTitle
+                              .replace(/\+/g, ' ')  // Replace + with spaces
+                              .replace(/\./g, ' ')  // Replace dots with spaces
+                              .replace(/\s+/g, ' ') // Replace multiple spaces with single space
+                              .trim()               // Trim whitespace
                             
-                            const parsed = parseTorrentTitle(fullTitle)
-                            
-                            // Use backend-provided quality/resolution if available, otherwise use parsed values
-                            const titleInfo = torrent.TitleInfo || {}
-                            const backendQuality = titleInfo.Quality || torrent.quality
-                            const backendResolution = titleInfo.Resolution || torrent.resolution
-                            
+                            // Use full title for display
+                            let displayTitle = fullTitle
+                            let displayResolution = null
+                            let displayQuality = 'Unknown'
+
+                            // Use torrent quality and resolution info
+                            const backendQuality = torrent.quality
+                            const backendResolution = torrent.resolution
+
                             // Check if backend quality is actually a resolution (e.g., "1080p", "2160p")
                             const isBackendQualityResolution = backendQuality && /^\d+p$|^4k$/i.test(backendQuality)
-                            
+
                             // Use backend resolution if available, otherwise check if quality is actually resolution
-                            let displayResolution = backendResolution || parsed.resolution
+                            displayResolution = backendResolution
                             if (!displayResolution && isBackendQualityResolution) {
                               // Extract resolution from backend quality (e.g., "1080p" -> 1080)
                               const resMatch = backendQuality.match(/(\d+)p/i)
@@ -759,11 +1010,11 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 displayResolution = 2160
                               }
                             }
-                            
+
                             // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
-                            const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+                            displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
                               ? backendQuality
-                              : parsed.quality
+                              : 'Unknown'
                             
                             const handleTorrentDownload = async () => {
                               try {
@@ -788,22 +1039,89 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                   infoHash: infoHash || undefined,
                                   name: name || undefined
                                 })
-                                showNotification('success', `Download started: ${parsed.parsedTitle}`)
+                                showNotification('success', `Download started: ${displayTitle}`)
                               } catch (error: any) {
                                 showNotification('error', `Failed to start download: ${error.response?.data?.error || error.message}`)
                               }
                             }
+
+                            const handleTorrentDelete = async () => {
+                              if (!confirm(`Are you sure you want to delete this torrent?\n\n${displayTitle}`)) {
+                                return
+                              }
+
+                              try {
+                                const episodeCacheKey = torrent.cacheKey
+                                if (!episodeCacheKey) {
+                                  showNotification('error', 'Episode cache key not available')
+                                  return
+                                }
+
+                                const infoHash = torrent.infoHash || ''
+                                const magnet = torrent.magnetUrl || ''
+
+                                if (!infoHash && !magnet) {
+                                  showNotification('error', 'No InfoHash or magnet URL available for deletion')
+                                  return
+                                }
+
+                                // Delete the torrent
+                                const params = new URLSearchParams()
+                                if (infoHash) params.append('infoHash', infoHash)
+                                if (magnet) params.append('magnetUrl', magnet)
+
+                                await api.delete(`/api/cache/item/${encodeURIComponent(episodeCacheKey)}/torrent?${params.toString()}`)
+
+                                // Remove from local state
+                                setTorrents(prev => prev.filter(t => t.id !== torrent.id))
+                                showNotification('success', `Torrent deleted: ${displayTitle}`)
+                              } catch (error: any) {
+                                showNotification('error', `Failed to delete torrent: ${error.response?.data?.error || error.message}`)
+                              }
+                            }
                             
                             return (
-                              <tr key={torrent.id} style={{ borderBottom: '1px solid #374151' }}>
-                                <td style={{ 
-                                  padding: '10px', 
+                              <React.Fragment key={torrent.id}>
+                                {isNewSeason && (
+                                  <tr style={{
+                                    backgroundColor: '#111827',
+                                    borderTop: '2px solid #374151',
+                                    borderBottom: '1px solid #4b5563'
+                                  }}>
+                                    <td colSpan={8} style={{
+                                      padding: '8px 16px',
+                                      fontSize: '14px',
+                                      fontWeight: '600',
+                                      color: '#f9fafb'
+                                    }}>
+                                      Season {torrent.season}
+                                    </td>
+                                  </tr>
+                                )}
+                                {isNewEpisode && (
+                                  <tr style={{
+                                    backgroundColor: '#1f2937',
+                                    borderBottom: '1px solid #374151'
+                                  }}>
+                                    <td colSpan={8} style={{
+                                      padding: '4px 16px',
+                                      fontSize: '12px',
+                                      fontWeight: '500',
+                                      color: '#d1d5db'
+                                    }}>
+                                      Episode {torrent.episode}
+                                    </td>
+                                  </tr>
+                                )}
+                                <tr style={{ borderBottom: '1px solid #374151' }}>
+                                <td style={{
+                                  padding: '10px',
                                   maxWidth: '400px',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
                                   whiteSpace: 'nowrap'
                                 }}>
-                                  {parsed.parsedTitle}
+                                  {displayTitle}
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center' }}>
                                   {formatBytes(torrent.size || 0)}
@@ -812,36 +1130,59 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                   {torrent.seeders || 0}
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center' }}>
-                                  {parsed.year || '-'}
+                                  {torrent.season && torrent.episode ? `S${torrent.season}E${torrent.episode}` : '-'}
                                 </td>
-                                <td style={{ padding: '10px', textAlign: 'center' }}>
+                                <td style={{ padding: '10px', textAlign: 'center', color: getQualityColor(displayQuality) }}>
+                                  {displayQuality}
+                                </td>
+                                <td style={{ padding: '10px', textAlign: 'center', color: getResolutionColor(displayResolution) }}>
                                   {displayResolution ? `${displayResolution}p` : 'Unknown'}
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center' }}>
                                   {torrent.indexer}
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center' }}>
-                                  <button
-                                    onClick={handleTorrentDownload}
-                                    disabled={!torrent.magnetUrl && !torrent.infoHash}
-                                    style={{
-                                      padding: '6px 12px',
-                                      backgroundColor: '#3b82f6',
-                                      color: 'white',
-                                      border: 'none',
-                                      borderRadius: '4px',
-                                      cursor: (!torrent.magnetUrl && !torrent.infoHash) ? 'not-allowed' : 'pointer',
-                                      opacity: (!torrent.magnetUrl && !torrent.infoHash) ? 0.5 : 1,
-                                      fontSize: '12px',
-                                      fontWeight: '500'
-                                    }}
-                                    title="Download to Transmission"
-                                  >
-                                    <i className="fas fa-download" style={{ marginRight: '4px' }}></i>
-                                    Download
-                                  </button>
+                                  <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
+                                    <button
+                                      onClick={handleTorrentDownload}
+                                      disabled={!torrent.magnetUrl && !torrent.infoHash}
+                                      style={{
+                                        padding: '6px 12px',
+                                        backgroundColor: '#3b82f6',
+                                        color: 'white',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        cursor: (!torrent.magnetUrl && !torrent.infoHash) ? 'not-allowed' : 'pointer',
+                                        opacity: (!torrent.magnetUrl && !torrent.infoHash) ? 0.5 : 1,
+                                        fontSize: '12px',
+                                        fontWeight: '500'
+                                      }}
+                                      title="Download to Transmission"
+                                    >
+                                      <i className="fas fa-download" style={{ marginRight: '4px' }}></i>
+                                      Download
+                                    </button>
+                                    <button
+                                      onClick={handleTorrentDelete}
+                                      style={{
+                                        padding: '6px 12px',
+                                        backgroundColor: '#dc2626',
+                                        color: 'white',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        cursor: 'pointer',
+                                        fontSize: '12px',
+                                        fontWeight: '500'
+                                      }}
+                                      title="Delete torrent from cache"
+                                    >
+                                      <i className="fas fa-trash" style={{ marginRight: '4px' }}></i>
+                                      Delete
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
+                              </React.Fragment>
                             )
                           })}
                         </tbody>
@@ -865,7 +1206,9 @@ export default function DataTable({
   onSelectAll,
   onToggleSelection,
   onSort,
-  disableInteractions
+  disableInteractions,
+  sortKey,
+  sortDir
 }: DataTableProps) {
   const selectedCount = Object.keys(selected).length
   const allSelected = rows.length > 0 && selectedCount === rows.length
@@ -931,10 +1274,18 @@ export default function DataTable({
                   color: '#f9fafb',
                   cursor: 'pointer',
                   fontSize: '14px',
-                  fontWeight: '600'
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
                 }}
               >
                 Title & IMDB
+                {sortKey === 'title' && (
+                  <span style={{ fontSize: '10px', color: '#3b82f6' }}>
+                    {sortDir === 'asc' ? '▲' : '▼'}
+                  </span>
+                )}
               </button>
             </th>
             <th style={{ 
@@ -945,7 +1296,29 @@ export default function DataTable({
               color: '#f9fafb',
               width: '100px'
             }}>
-              Torrents
+              <button 
+                onClick={() => onSort('torrents')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#f9fafb',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  justifyContent: 'center',
+                  width: '100%'
+                }}
+              >
+                Torrents
+                {sortKey === 'torrents' && (
+                  <span style={{ fontSize: '10px', color: '#3b82f6' }}>
+                    {sortDir === 'asc' ? '▲' : '▼'}
+                  </span>
+                )}
+              </button>
             </th>
             <th style={{ 
               padding: '16px 12px', 
@@ -963,10 +1336,20 @@ export default function DataTable({
                   color: '#f9fafb',
                   cursor: 'pointer',
                   fontSize: '14px',
-                  fontWeight: '600'
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  justifyContent: 'center',
+                  width: '100%'
                 }}
               >
                 Type
+                {sortKey === 'type' && (
+                  <span style={{ fontSize: '10px', color: '#3b82f6' }}>
+                    {sortDir === 'asc' ? '▲' : '▼'}
+                  </span>
+                )}
               </button>
             </th>
             <th style={{ 

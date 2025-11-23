@@ -24,7 +24,8 @@ export default function DatabaseTab() {
   const [contentType, setContentType] = useState<string>('')
   const [selected, setSelected] = useState<Record<string, SelectedItem>>({})
   const [working, setWorking] = useState(false)
-  const [sortKey, setSortKey] = useState<'title' | 'type'>('title')
+  const [workingProgress, setWorkingProgress] = useState<{ current: number; total: number } | null>(null)
+  const [sortKey, setSortKey] = useState<'title' | 'type' | 'torrents' | 'date'>('title')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const location = useLocation()
   const navigationState = location.state as { prefillSearch?: string; prefillType?: string } | null
@@ -243,6 +244,14 @@ export default function DatabaseTab() {
         case 'type':
           primaryResult = a.content_type.localeCompare(b.content_type)
           break
+        case 'torrents':
+          primaryResult = (a.torrents || 0) - (b.torrents || 0)
+          break
+        case 'date':
+          const dateA = a.created_at ? new Date(a.created_at).getTime() : 0
+          const dateB = b.created_at ? new Date(b.created_at).getTime() : 0
+          primaryResult = dateA - dateB
+          break
         case 'title':
         default:
           primaryResult = a.title.localeCompare(b.title)
@@ -261,13 +270,47 @@ export default function DatabaseTab() {
     })
   }, [filteredRows, sortKey, sortDir])
 
-  const handleHeaderSort = (column: 'title' | 'type') => {
+  const handleHeaderSort = (column: 'title' | 'type' | 'torrents' | 'date') => {
     if (sortKey === column) {
       setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))
     } else {
       setSortKey(column)
       setSortDir('asc')
     }
+  }
+
+  const handleClearSearch = () => {
+    setSearchQuery('')
+    setSubmittedQuery('')
+    setPage(1)
+    queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+  }
+
+  const handleExportSelected = () => {
+    const items = Object.values(selected)
+    if (items.length === 0) {
+      showNotification('error', 'Please select items to export.')
+      return
+    }
+
+    const exportData = items.map(item => ({
+      title: item.title,
+      imdb_id: item.imdb_id || '',
+      content_type: item.content_type,
+      cache_key: item.cache_key || '',
+    }))
+
+    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `database-export-${new Date().toISOString().split('T')[0]}.json`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    
+    showNotification('success', `Exported ${items.length} items.`)
   }
 
   const toggleSelection = (row: CombinedRow, checked: boolean) => {
@@ -320,6 +363,9 @@ export default function DatabaseTab() {
     try {
       setWorking(true)
       const items = Object.values(selected).filter(i => i.source === 'cache')
+      setWorkingProgress({ current: 0, total: items.length })
+      
+      let processed = 0
       await runWithConcurrency(items, async (item) => {
         const candidateKey = item.key || item.cache_key
         if (!candidateKey) return
@@ -329,12 +375,19 @@ export default function DatabaseTab() {
           if (!keyToDelete) continue
           await api.delete(`/api/cache/content/${encodeURIComponent(keyToDelete)}`)
         }
+        processed++
+        setWorkingProgress({ current: processed, total: items.length })
       })
       setSelected({})
+      setWorkingProgress(null)
       // Give backend a moment to finalize before refetch to reduce flicker
       await new Promise(r => setTimeout(r, 200))
       await listQuery.refetch()
       await statsQuery.refetch()
+      showNotification('success', `Deleted ${items.length} item(s).`)
+    } catch (error) {
+      setWorkingProgress(null)
+      showNotification('error', 'Failed to delete items. Please try again.')
     } finally {
       setWorking(false)
     }
@@ -349,10 +402,13 @@ export default function DatabaseTab() {
     
     try {
       setWorking(true)
+      const items = Object.values(selected)
+      setWorkingProgress({ current: 0, total: items.length })
       
+      let processed = 0
       // Refresh each selected item individually
       // This queries indexers for each specific IMDB ID and adds new torrents
-      await runWithConcurrency(Object.values(selected), async (item) => {
+      await runWithConcurrency(items, async (item) => {
         if (!item.imdb_id) return
         const row = combinedRows.find(r => r.key === item.key)
         await api.post('/api/cache/refresh', {
@@ -361,12 +417,16 @@ export default function DatabaseTab() {
           content_type: item.content_type,
           year: row?.year
         })
+        processed++
+        setWorkingProgress({ current: processed, total: items.length })
       })
       
-      showNotification('success', `Refreshed torrents for ${Object.keys(selected).length} items from indexers.`)
+      setWorkingProgress(null)
+      showNotification('success', `Refreshed torrents for ${items.length} items from indexers.`)
       setSelected({})
       await listQuery.refetch()
     } catch (error) {
+      setWorkingProgress(null)
       showNotification('error', 'Failed to refresh torrents. Please try again.')
     } finally {
       setWorking(false)
@@ -381,12 +441,15 @@ export default function DatabaseTab() {
     
     try {
       setWorking(true)
+      const items = Object.values(selected)
+      setWorkingProgress({ current: 0, total: items.length })
       
       // Force refresh each selected item using targeted cache key refresh
       let successCount = 0
       let errorCount = 0
+      let processed = 0
       
-      await runWithConcurrency(Object.values(selected), async (item) => {
+      await runWithConcurrency(items, async (item) => {
         if (item.cache_key) {
           try {
             const response = await api.post(`/api/cache/refresh/${encodeURIComponent(item.cache_key)}`)
@@ -394,9 +457,7 @@ export default function DatabaseTab() {
           } catch (itemError) {
             errorCount++
           }
-          return
-        }
-        if (item.imdb_id) {
+        } else if (item.imdb_id) {
           try {
             const row = combinedRows.find(r => r.key === item.key)
             const response = await api.post('/api/cache/refresh', {
@@ -410,8 +471,11 @@ export default function DatabaseTab() {
             errorCount++
           }
         }
+        processed++
+        setWorkingProgress({ current: processed, total: items.length })
       })
       
+      setWorkingProgress(null)
       if (successCount > 0) {
         showNotification('success', `Force refreshed ${successCount} items. ${errorCount > 0 ? `${errorCount} failed.` : ''}`)
         setSelected({})
@@ -420,6 +484,7 @@ export default function DatabaseTab() {
         showNotification('error', `Failed to refresh all ${errorCount} items.`)
       }
     } catch (error) {
+      setWorkingProgress(null)
       showNotification('error', 'Failed to force refresh items. Please try again.')
     } finally {
       setWorking(false)
@@ -439,13 +504,27 @@ export default function DatabaseTab() {
 
       {/* Simple Search Form */}
       <form onSubmit={handleSubmit} className="dbtab-search-form">
-        <input
-          type="search"
-          placeholder="Search cached content..."
-          value={searchQuery}
-          onChange={e => { setSearchQuery(e.target.value); setIsDebouncing(true) }}
-          className="dbtab-input"
-        />
+        <div style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, width: '100%' }}>
+          <input
+            type="search"
+            placeholder="Search cached content..."
+            value={searchQuery}
+            onChange={e => { setSearchQuery(e.target.value); setIsDebouncing(true) }}
+            className="dbtab-input"
+            style={{ width: '100%' }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={handleClearSearch}
+              className="dbtab-clear-btn"
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              ×
+            </button>
+          )}
+        </div>
         {(isDebouncing || listQuery.isFetching) && (
           <span className="dbtab-loading" aria-live="polite">Loading…</span>
         )}
@@ -498,26 +577,59 @@ export default function DatabaseTab() {
               >
                 Force Refresh
               </button>
+              <button
+                disabled={Object.keys(selected).length === 0 || working}
+                onClick={handleExportSelected}
+                title="Export selected items to JSON"
+                className={"dbtab-btn btn-purple" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
+              >
+                Export
+              </button>
             </div>
           </div>
 
           {working && (
-            <div className="dbtab-working">Working…</div>
+            <div className="dbtab-working">
+              {workingProgress ? (
+                <span>
+                  Working… {workingProgress.current} / {workingProgress.total}
+                </span>
+              ) : (
+                <span>Working…</span>
+              )}
+            </div>
           )}
         </div>
 
           </div>
 
           {/* Data Table */}
-              <DataTable
-                rows={visibleRows}
-                loading={listQuery.isLoading}
-                selected={selected}
-                onSelectAll={handleSelectAll}
-                onToggleSelection={toggleSelection}
-                onSort={handleHeaderSort}
-                disableInteractions={working}
-              />
+          {visibleRows.length === 0 && !listQuery.isLoading && submittedQuery && (
+            <div className="dbtab-empty-state">
+              <p>No results found for "{submittedQuery}"</p>
+              <button onClick={handleClearSearch} className="dbtab-btn btn-blue" style={{ marginTop: '10px' }}>
+                Clear search
+              </button>
+            </div>
+          )}
+          {visibleRows.length === 0 && !listQuery.isLoading && !submittedQuery && (
+            <div className="dbtab-empty-state">
+              <p>No cached content found. Start searching to populate the database.</p>
+            </div>
+          )}
+          {visibleRows.length > 0 && (
+            <DataTable
+              rows={visibleRows}
+              loading={listQuery.isLoading}
+              selected={selected}
+              onSelectAll={handleSelectAll}
+              onToggleSelection={toggleSelection}
+              onSort={handleHeaderSort}
+              disableInteractions={working}
+              sortKey={sortKey}
+              sortDir={sortDir}
+            />
+          )}
 
       {/* Simple Pagination */}
           {(() => {
@@ -528,10 +640,22 @@ export default function DatabaseTab() {
           // if backend didn't provide total, use hasMore flag to expose next page
               totalPages = page + (hasMoreCached ? 1 : 0)
             }
+            const startItem = totalCached != null ? (page - 1) * limit + 1 : null
+            const endItem = totalCached != null ? Math.min(page * limit, totalCached) : null
             return (
           <div className="dbtab-pagination">
             <div className="dbtab-pageinfo">
-              Showing {visibleRows.length} of {totalCached || 'unknown'} entries
+              {totalCached != null && startItem != null && endItem != null ? (
+                <>
+                  Showing {startItem.toLocaleString()} - {endItem.toLocaleString()} of {totalCached.toLocaleString()} entries
+                  {submittedQuery && <span className="dbtab-search-indicator"> (filtered)</span>}
+                </>
+              ) : (
+                <>
+                  Page {page} {hasMoreCached && '(more available)'}
+                  {submittedQuery && <span className="dbtab-search-indicator"> (filtered)</span>}
+                </>
+              )}
                 </div>
                 <Pagination
                   currentPage={page}
