@@ -50,7 +50,7 @@ func (cs *CinemetaService) CollectMovies(collection *PrecacheCollection) {
 	log.Info("Cinemeta Service: Collecting movies...")
 
 	// Collect popular movies
-	if movies, err := cs.cinemetaClient.GetCatalogMovies("popular", 200); err == nil {
+	if movies, err := cs.cinemetaClient.GetCatalogMovies("popular", 100); err == nil {
 		for _, movie := range movies {
 			if movie.IMDBID == 0 {
 				continue
@@ -72,29 +72,7 @@ func (cs *CinemetaService) CollectMovies(collection *PrecacheCollection) {
 	}
 
 	// Collect top movies
-	if movies, err := cs.cinemetaClient.GetCatalogMovies("top", 200); err == nil {
-		for _, movie := range movies {
-			if movie.IMDBID == 0 {
-				continue
-			}
-			traktMovie := &trakt.TraktMovie{
-				Title: movie.Name,
-				Year:  movie.FromYear,
-				IDs: struct {
-					Trakt int    `json:"trakt"`
-					Slug  string `json:"slug"`
-					IMDB  string `json:"imdb"`
-					TMDB  int    `json:"tmdb"`
-				}{
-					IMDB: fmt.Sprintf("tt%d", movie.IMDBID),
-				},
-			}
-			collection.AddMovie(traktMovie)
-		}
-	}
-
-	// Collect trending movies
-	if movies, err := cs.cinemetaClient.GetCatalogMovies("trending", 200); err == nil {
+	if movies, err := cs.cinemetaClient.GetCatalogMovies("top", 100); err == nil {
 		for _, movie := range movies {
 			if movie.IMDBID == 0 {
 				continue
@@ -116,7 +94,7 @@ func (cs *CinemetaService) CollectMovies(collection *PrecacheCollection) {
 	}
 
 	// Collect IMDb top movies
-	if movies, err := cs.cinemetaClient.GetCatalogMovies("imdb_top", 250); err == nil {
+	if movies, err := cs.cinemetaClient.GetCatalogMovies("imdb_top", 100); err == nil {
 		for _, movie := range movies {
 			if movie.IMDBID == 0 {
 				continue
@@ -148,7 +126,7 @@ func (cs *CinemetaService) CollectShows(collection *PrecacheCollection) {
 	log.Info("Cinemeta Service: Collecting shows...")
 
 	// Collect popular series
-	if series, err := cs.cinemetaClient.GetCatalogSeries("popular", 200); err == nil {
+	if series, err := cs.cinemetaClient.GetCatalogSeries("popular", 100); err == nil {
 		for _, show := range series {
 			if show.IMDBID == 0 {
 				continue
@@ -171,7 +149,7 @@ func (cs *CinemetaService) CollectShows(collection *PrecacheCollection) {
 	}
 
 	// Collect top series
-	if series, err := cs.cinemetaClient.GetCatalogSeries("top", 200); err == nil {
+	if series, err := cs.cinemetaClient.GetCatalogSeries("top", 100); err == nil {
 		for _, show := range series {
 			if show.IMDBID == 0 {
 				continue

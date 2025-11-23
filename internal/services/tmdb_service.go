@@ -144,27 +144,6 @@ func (ts *TMDBService) CollectMovies(collection *PrecacheCollection) {
 		}
 	}
 
-	// Collect top rated movies
-	for page := 1; page <= 5; page++ {
-		if movies, err := ts.tmdbCache.GetTopRatedMovies(page); err == nil {
-			allMovies = append(allMovies, movies...)
-		}
-	}
-
-	// Collect upcoming movies
-	for page := 1; page <= 3; page++ {
-		if movies, err := ts.tmdbCache.GetUpcomingMovies(page); err == nil {
-			allMovies = append(allMovies, movies...)
-		}
-	}
-
-	// Collect now playing movies
-	for page := 1; page <= 3; page++ {
-		if movies, err := ts.tmdbCache.GetNowPlayingMovies(page); err == nil {
-			allMovies = append(allMovies, movies...)
-		}
-	}
-
 	// Collect movies by genre
 	genres := map[string]int{
 		"Action": 28,
@@ -216,27 +195,6 @@ func (ts *TMDBService) CollectShows(collection *PrecacheCollection) {
 	// Collect popular TV shows
 	for page := 1; page <= 5; page++ {
 		if shows, err := ts.tmdbCache.GetPopularTVShows(page); err == nil {
-			allShows = append(allShows, shows...)
-		}
-	}
-
-	// Collect top rated TV shows
-	for page := 1; page <= 5; page++ {
-		if shows, err := ts.tmdbCache.GetTopRatedTVShows(page); err == nil {
-			allShows = append(allShows, shows...)
-		}
-	}
-
-	// Collect on the air TV shows
-	for page := 1; page <= 3; page++ {
-		if shows, err := ts.tmdbCache.GetOnTheAirTVShows(page); err == nil {
-			allShows = append(allShows, shows...)
-		}
-	}
-
-	// Collect airing today TV shows
-	for page := 1; page <= 3; page++ {
-		if shows, err := ts.tmdbCache.GetAiringTodayTVShows(page); err == nil {
 			allShows = append(allShows, shows...)
 		}
 	}

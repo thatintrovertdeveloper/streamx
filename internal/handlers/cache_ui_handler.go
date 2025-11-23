@@ -357,7 +357,7 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 
 	// Add a reasonable limit to prevent loading too much data
 	// We'll group and paginate in memory, but cap the initial query
-	maxQueryLimit := 1000 // Cap at 1000 items to prevent memory issues
+	maxQueryLimit := 50000 // Cap at 50000 items to handle large series collections
 	paramCount++
 	query.WriteString(fmt.Sprintf(" LIMIT $%d", paramCount))
 	args = append(args, maxQueryLimit)
@@ -2158,6 +2158,65 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 	})
 }
 
+// HandleRestoreCacheItemTorrents restores torrent data for a cache item (used for import)
+func (h *CacheUIHandler) HandleRestoreCacheItemTorrents(c *fiber.Ctx) error {
+	if h == nil || h.database == nil {
+		return c.Status(503).JSON(fiber.Map{"error": "database unavailable"})
+	}
+
+	cacheKey := c.Params("cacheKey")
+	if cacheKey == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "cache_key is required"})
+	}
+	if decoded, err := url.QueryUnescape(cacheKey); err == nil {
+		cacheKey = decoded
+	}
+
+	var req struct {
+		Torrents []interface{} `json:"torrents"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{
+			"error":   "Invalid request body",
+			"details": err.Error(),
+		})
+	}
+
+	if len(req.Torrents) == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "no torrents provided"})
+	}
+
+	// Get existing metadata for this cache key
+	var imdbID, title, contentType string
+	err := h.database.QueryRow(convertSQLToPostgres(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`), cacheKey).Scan(&imdbID, &title, &contentType)
+	if err != nil {
+		log.Errorf("Cache UI: Restore torrents - cache item not found: %v", err)
+		return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
+	}
+
+	// Serialize the restored torrents
+	newBytes, err := json.Marshal(req.Torrents)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "failed to serialize torrents"})
+	}
+
+	// Store the restored torrent data
+	if err := h.database.SetTorrentResults(cacheKey, imdbID, title, contentType, newBytes); err != nil {
+		log.Errorf("Cache UI: Restore torrents - failed to persist: %v", err)
+		return c.Status(500).JSON(fiber.Map{"error": "failed to persist restored torrents"})
+	}
+
+	log.Infof("Cache UI: Restored %d torrents for %s", len(req.Torrents), cacheKey)
+
+	return c.JSON(fiber.Map{
+		"status": "success",
+		"data": fiber.Map{
+			"cache_key": cacheKey,
+			"restored":  len(req.Torrents),
+		},
+	})
+}
+
 // HandleSendTorrentToDownloader sends a torrent (by magnet or infohash) to Transmission
 func (h *CacheUIHandler) HandleSendTorrentToDownloader(c *fiber.Ctx) error {
 	if h == nil || h.database == nil {
@@ -2535,17 +2594,39 @@ func (h *CacheUIHandler) HandleDeleteCachedContent(c *fiber.Ctx) error {
 
 	log.Infof("Cache UI: Deleting cached content: %s", cacheKey)
 
-	// Delete from database (use service method to also clear memory cache)
 	var affectedRows int64 = 0
-	if err := h.database.ClearTorrentCache(cacheKey); err != nil {
-		log.Errorf("Cache UI: Failed to delete cached content: %v", err)
-		return c.Status(500).JSON(fiber.Map{
-			"error":   "Failed to delete cached content",
-			"details": err.Error(),
-		})
+
+	// Handle series group keys - delete all episodes for the series
+	if strings.HasPrefix(cacheKey, "series_") && !strings.Contains(cacheKey[7:], "_") {
+		// This is a series group key like "series_tt1234567"
+		seriesIMDB := strings.TrimPrefix(cacheKey, "series_")
+
+		// Delete all cache entries for this series IMDB ID
+		query := convertSQLToPostgres(`DELETE FROM torrent_cache WHERE imdb_id = ? AND content_type = 'series' AND scope = 'global'`)
+		result, err := h.database.Exec(query, seriesIMDB)
+		if err != nil {
+			log.Errorf("Cache UI: Failed to delete series cache entries: %v", err)
+			return c.Status(500).JSON(fiber.Map{
+				"error":   "Failed to delete series cache entries",
+				"details": err.Error(),
+			})
+		}
+
+		rowsAffected, _ := result.RowsAffected()
+		affectedRows = rowsAffected
+		log.Infof("Cache UI: Deleted %d cache entries for series %s", affectedRows, seriesIMDB)
 	} else {
-		// We cannot get rows affected from helper; consider success as 1 for UI refresh purposes
-		affectedRows = 1
+		// Regular single cache entry deletion
+		if err := h.database.ClearTorrentCache(cacheKey); err != nil {
+			log.Errorf("Cache UI: Failed to delete cached content: %v", err)
+			return c.Status(500).JSON(fiber.Map{
+				"error":   "Failed to delete cached content",
+				"details": err.Error(),
+			})
+		} else {
+			// We cannot get rows affected from helper; consider success as 1 for UI refresh purposes
+			affectedRows = 1
+		}
 	}
 
 	// publish SSE event for frontend listeners
@@ -2553,7 +2634,7 @@ func (h *CacheUIHandler) HandleDeleteCachedContent(c *fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{
 		"status":  "success",
-		"message": fmt.Sprintf("Cached content %s deleted successfully", cacheKey),
+		"message": fmt.Sprintf("Deleted %d cached entries successfully", affectedRows),
 		"data": fiber.Map{
 			"cache_key":     cacheKey,
 			"deleted_at":    time.Now(),

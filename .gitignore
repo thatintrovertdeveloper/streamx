@@ -1,66 +1,66 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# Build artifacts
+server.exe
+streamx
 *.exe
-*.exe~
 *.dll
 *.so
 *.dylib
 
-# Test binary, built with `go test -c`
-*.test
-
-# Output of the go coverage tool, specifically when used with LiteIDE
-*.out
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
-go.work
-go.work.sum
-
-.env
-
-# Development and IDE files
-.specstory/
-.cursorindexingignore
-
-# Downloads and media files
+# Runtime data
+postgres-data/
 downloads/
-*.mkv
-*.mp4
-*.avi
-*.part
-*.torrent
-
-# Docker volumes and configs
-*-config/
-qbt-config/
+prowlarr-config/
 transmission-config/
-cookies.txt
 
-# Database files
-*.db
-*.db-wal
-*.db-shm
-streamx-cache/
-streamx-cache-new/
-
-# Temporary files
-internal/transmission/
-internal/static/downloads.html
-internal/model/movie.go
-
-*POST.md
-
-# Node modules and dependencies
-node_modules/
+# Web UI build artifacts
+web-ui-new/dist/
 web-ui-new/node_modules/
 
-# Build outputs and dist files
-web-ui-new/dist/
-web-ui-new/.vite/
+# Logs and temporary files
+*.log
+*.tmp
+*.db-wal
+*.db-shm
+*.pid
+*.lock
 
-postgres-data/
+# Development environment files
+.env
+.env.local
+.env.*.local
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Backup files
+*.bak
+*.backup
+*.old
+
+# SSL certificates (actual certs, not templates)
+config/ssl/*.pem
+config/ssl/*.key
+config/ssl/*.crt
+
+# Database files (keep schema, not data)
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary directories
+tmp/
+temp/
+.cache/

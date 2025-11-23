@@ -17,11 +17,12 @@ export default function DatabaseTab() {
   const queryClient = useQueryClient()
   
   const [page, setPage] = useState(1)
-  const [limit] = useState(50)
   const [searchQuery, setSearchQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [isDebouncing, setIsDebouncing] = useState(false)
   const [contentType, setContentType] = useState<string>('')
+
+  const limit = React.useMemo(() => contentType === 'series' ? 200 : 100, [contentType])
   const [selected, setSelected] = useState<Record<string, SelectedItem>>({})
   const [working, setWorking] = useState(false)
   const [workingProgress, setWorkingProgress] = useState<{ current: number; total: number } | null>(null)
@@ -75,70 +76,28 @@ export default function DatabaseTab() {
   }
 
   // Resolve a single canonical cache_key for the selected entry (no broad imdb search)
-  const resolveCanonicalKey = async (candidateKey: string | undefined): Promise<string | null> => {
-    const safeKey = candidateKey || ''
-    if (!safeKey) return null
-    try {
-      const resp = await api.get<any>(`/api/cache/item/${encodeURIComponent(safeKey)}/torrents`)
-      const data = (resp.data && resp.data.data) ? resp.data.data : resp.data
-      const canonicalFromPayload = data?.cache_key
-      if (canonicalFromPayload && canonicalFromPayload !== safeKey) {
-        return canonicalFromPayload
-      }
-      return safeKey
-    } catch {
-      // If lookup fails, fallback to the candidate key
-      return safeKey
-    }
-  }
 
-  // Expand a key for deletion: if group key, fetch underlying keys; else return the key itself
+  // Expand a key for deletion: if series episode key, convert to series group key; else return the key itself
   const expandKeysForDeletion = async (candidateKey: string): Promise<string[]> => {
     const safe = candidateKey || ''
+    console.log(`expandKeysForDeletion called with: ${safe}`)
     if (!safe) return []
-    if (safe.startsWith('series_') || safe.startsWith('movie_')) {
-      // Guard against malformed IMDB IDs (avoid accidental cross-deletes)
+
+    if (safe.startsWith('series_') && safe.split('_').length >= 3) {
+      // This is a series episode key like "series_tt18566094_1_1"
+      // Extract the IMDB ID and create the series group key
       const parts = safe.split('_')
       const imdbPart = parts[1] || ''
-      const validImdb = /^tt\d{7,}$/.test(imdbPart)
-      if (!validImdb) {
-        // Do not expand if IMDB looks invalid; let backend no-op on group key
-        return [safe]
+      console.log(`Parts: ${parts.join(', ')}, imdbPart: ${imdbPart}`)
+      if (imdbPart.startsWith('tt') && imdbPart.length >= 3) {
+        const seriesGroupKey = `series_${imdbPart}`
+        console.log(`Converting episode key ${safe} to series group key ${seriesGroupKey}`)
+        return [seriesGroupKey]
       }
-      try {
-        const endpoint = safe.startsWith('series_') ? `/api/cache/series/${encodeURIComponent(safe)}` : `/api/cache/movies/${encodeURIComponent(safe)}`
-        // Note: Title parameter can be added here if available for title-based filtering
-        const details = await api.get<any>(endpoint)
-        const data = details.data || {}
-        const fromEpisodes = Array.isArray(data.episodes) ? data.episodes : []
-        const fromItems = Array.isArray(data.items) ? data.items : []
-        const fromKeys = Array.isArray(data.keys) ? data.keys : []
-        const keys: string[] = []
-        for (const e of fromEpisodes) { if (e?.cache_key) keys.push(e.cache_key) }
-        for (const it of fromItems) { if (it?.cache_key) keys.push(it.cache_key) }
-        for (const k of fromKeys) { if (k?.cache_key) keys.push(k.cache_key) }
-        
-        // Also query debug endpoint to ensure we get ALL cache keys for this series IMDB
-        if (safe.startsWith('series_')) {
-          try {
-            const debugResp = await api.get<any>(`/api/cache/debug/series?imdbId=${encodeURIComponent(imdbPart)}`)
-            if (debugResp.data?.keys && Array.isArray(debugResp.data.keys)) {
-              for (const k32 of debugResp.data.keys) {
-                if (k32?.cache_key) keys.push(k32.cache_key)
-              }
-            }
-          } catch {}
-        }
-        
-        // Always include the root group key so the series/movie group row is removed too
-        keys.push(safe)
-        const unique = Array.from(new Set(keys))
-        if (unique.length > 0) return unique
-      } catch {}
-      // Fallback to attempt direct deletion of group key (backend may handle it in future)
-      return [safe]
     }
-    // Not a group key: keep as-is
+
+    // For movies or other keys, just return as-is
+    console.log(`Returning as-is: ${safe}`)
     return [safe]
   }
 
@@ -286,32 +245,7 @@ export default function DatabaseTab() {
     queryClient.invalidateQueries({ queryKey: ['cache-content'] })
   }
 
-  const handleExportSelected = () => {
-    const items = Object.values(selected)
-    if (items.length === 0) {
-      showNotification('error', 'Please select items to export.')
-      return
-    }
 
-    const exportData = items.map(item => ({
-      title: item.title,
-      imdb_id: item.imdb_id || '',
-      content_type: item.content_type,
-      cache_key: item.cache_key || '',
-    }))
-
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `database-export-${new Date().toISOString().split('T')[0]}.json`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-    
-    showNotification('success', `Exported ${items.length} items.`)
-  }
 
   const toggleSelection = (row: CombinedRow, checked: boolean) => {
     setSelected((prev) => {
@@ -371,9 +305,7 @@ export default function DatabaseTab() {
         if (!candidateKey) return
         const keys = await expandKeysForDeletion(candidateKey)
         for (const k of keys) {
-          const keyToDelete = await resolveCanonicalKey(k)
-          if (!keyToDelete) continue
-          await api.delete(`/api/cache/content/${encodeURIComponent(keyToDelete)}`)
+          await api.delete(`/api/cache/content/${encodeURIComponent(k)}`)
         }
         processed++
         setWorkingProgress({ current: processed, total: items.length })
@@ -577,14 +509,6 @@ export default function DatabaseTab() {
               >
                 Force Refresh
               </button>
-              <button
-                disabled={Object.keys(selected).length === 0 || working}
-                onClick={handleExportSelected}
-                title="Export selected items to JSON"
-                className={"dbtab-btn btn-purple" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
-              >
-                Export
-              </button>
             </div>
           </div>
 
@@ -642,6 +566,12 @@ export default function DatabaseTab() {
             }
             const startItem = totalCached != null ? (page - 1) * limit + 1 : null
             const endItem = totalCached != null ? Math.min(page * limit, totalCached) : null
+
+            // Always show pagination info if we have total count
+            const showPagination = totalCached != null || hasMoreCached
+
+            if (!showPagination) return null
+
             return (
           <div className="dbtab-pagination">
             <div className="dbtab-pageinfo">

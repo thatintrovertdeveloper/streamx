@@ -1340,7 +1340,7 @@ func (ts *TraktService) CollectMovies(collection *PrecacheCollection) {
 	}
 
 	// Collect popular movies
-	if movies, err := ts.traktCache.GetPopularMovies(2000); err == nil {
+	if movies, err := ts.traktCache.GetPopularMovies(1000); err == nil {
 		for _, movie := range movies {
 			collection.AddMovie(movie)
 		}
@@ -1353,13 +1353,6 @@ func (ts *TraktService) CollectMovies(collection *PrecacheCollection) {
 		}
 	}
 
-	// Collect anticipated movies
-	if anticipated, err := ts.traktCache.GetAnticipatedMovies(200); err == nil {
-		for _, movie := range anticipated {
-			collection.AddMovie(movie)
-		}
-	}
-
 	// Collect top rated movies
 	if topRated, err := ts.traktCache.GetTopRatedMovies(200); err == nil {
 		for _, movie := range topRated {
@@ -1368,7 +1361,7 @@ func (ts *TraktService) CollectMovies(collection *PrecacheCollection) {
 	}
 
 	// Collect trending movies
-	if movies, err := ts.traktCache.GetTrendingMovies(2000); err == nil {
+	if movies, err := ts.traktCache.GetTrendingMovies(1000); err == nil {
 		for _, movie := range movies {
 			collection.AddMovie(movie)
 		}
@@ -1399,7 +1392,7 @@ func (ts *TraktService) CollectMovies(collection *PrecacheCollection) {
 	// Collect genre movies
 	popularGenres := []string{"action", "comedy", "drama", "horror", "science-fiction", "romance", "thriller"}
 	for _, genre := range popularGenres {
-		if movies, err := ts.traktCache.GetMoviesByGenre(genre, 200); err == nil {
+		if movies, err := ts.traktCache.GetMoviesByGenre(genre, 100); err == nil {
 			for _, movie := range movies {
 				collection.AddMovie(movie)
 			}
@@ -1414,21 +1407,14 @@ func (ts *TraktService) CollectShows(collection *PrecacheCollection) {
 	}
 
 	// Collect popular shows
-	if shows, err := ts.traktCache.GetPopularShows(2000); err == nil {
+	if shows, err := ts.traktCache.GetPopularShows(1000); err == nil {
 		for _, show := range shows {
 			collection.AddShow(show)
 		}
 	}
 
-	// Collect anticipated shows
-	if anticipated, err := ts.traktCache.GetAnticipatedShows(200); err == nil {
-		for _, show := range anticipated {
-			collection.AddShow(show)
-		}
-	}
-
 	// Collect trending shows
-	if shows, err := ts.traktCache.GetTrendingShows(2000); err == nil {
+	if shows, err := ts.traktCache.GetTrendingShows(800); err == nil {
 		for _, show := range shows {
 			collection.AddShow(show)
 		}
@@ -1454,9 +1440,9 @@ func (ts *TraktService) CollectShows(collection *PrecacheCollection) {
 	}
 
 	// Collect genre shows
-	popularGenres := []string{"action", "comedy", "drama", "horror", "science-fiction", "romance", "thriller"}
+	popularGenres := []string{"action", "comedy", "drama", "horror", "science-fiction"}
 	for _, genre := range popularGenres {
-		if shows, err := ts.traktCache.GetShowsByGenre(genre, 200); err == nil {
+		if shows, err := ts.traktCache.GetShowsByGenre(genre, 100); err == nil {
 			for _, show := range shows {
 				collection.AddShow(show)
 			}
