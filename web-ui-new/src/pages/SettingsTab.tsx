@@ -251,7 +251,7 @@ export default function SettingsTab() {
       }
     },
     onError: (error: any) => {
-      // Configuration save failed
+      setToast(`Failed to save configuration: ${error.response?.data?.error || error.message || 'Unknown error'}`)
     },
   })
 
