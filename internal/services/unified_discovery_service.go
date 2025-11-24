@@ -688,22 +688,88 @@ func (uds *UnifiedDiscoveryService) matchesLanguageFilter(itemLang string, itemL
 	filterLangs := strings.Split(langFilter, ",")
 	filterLangsMap := make(map[string]bool)
 	for _, fl := range filterLangs {
-		filterLangsMap[strings.ToLower(strings.TrimSpace(fl))] = true
+		normalized := normalizeLanguageCode(fl)
+		if normalized != "" {
+			filterLangsMap[normalized] = true
+		}
+	}
+
+	if len(filterLangsMap) == 0 {
+		return true // No valid filter languages, don't filter out
 	}
 
 	// Check primary language
-	if itemLang != "" && filterLangsMap[strings.ToLower(itemLang)] {
-		return true
+	if itemLang != "" {
+		normalizedItemLang := normalizeLanguageCode(itemLang)
+		if filterLangsMap[normalizedItemLang] {
+			return true
+		}
 	}
 
 	// Check additional languages
 	for _, lang := range itemLangs {
-		if filterLangsMap[strings.ToLower(lang)] {
+		normalizedLang := normalizeLanguageCode(lang)
+		if filterLangsMap[normalizedLang] {
 			return true
 		}
 	}
 
 	return false
+}
+
+// normalizeLanguageCode normalizes language codes for comparison
+// Handles variations like "en-US" -> "en", "English" -> "en", etc.
+func normalizeLanguageCode(lang string) string {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if lang == "" {
+		return lang
+	}
+
+	// Map common language names to ISO 639-1 codes
+	languageNameMap := map[string]string{
+		"english":    "en",
+		"spanish":    "es",
+		"french":     "fr",
+		"german":     "de",
+		"italian":    "it",
+		"portuguese": "pt",
+		"russian":    "ru",
+		"japanese":   "ja",
+		"korean":     "ko",
+		"chinese":    "zh",
+		"hindi":      "hi",
+		"arabic":     "ar",
+		"dutch":      "nl",
+		"polish":     "pl",
+		"turkish":    "tr",
+		"swedish":    "sv",
+		"norwegian":  "no",
+		"danish":     "da",
+		"finnish":    "fi",
+		"greek":      "el",
+		"czech":      "cs",
+		"hungarian":  "hu",
+		"romanian":   "ro",
+		"thai":       "th",
+		"vietnamese": "vi",
+		"indonesian": "id",
+		"malay":      "ms",
+		"hebrew":     "he",
+		"ukrainian":  "uk",
+	}
+
+	// Check if it's a language name
+	if code, ok := languageNameMap[lang]; ok {
+		return code
+	}
+
+	// Extract base language code from locale codes (e.g., "en-US" -> "en", "en_GB" -> "en")
+	// Handle both hyphen and underscore separators
+	if idx := strings.IndexAny(lang, "-_"); idx > 0 {
+		return lang[:idx]
+	}
+
+	return lang
 }
 
 // matchesRatingFilter checks if item rating matches the rating filter

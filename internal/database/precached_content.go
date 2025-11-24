@@ -3,6 +3,7 @@ package database
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -388,14 +389,12 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 	}
 
 	if len(filter.Genres) > 0 {
-		log.Infof("DEBUG: Applying genre filter for genres: %v", filter.Genres)
 		// Use case-insensitive AND logic - check if ALL of the filter genres match item genres
 		// Normalize genre names for comparison (handle hyphens, spaces, variations)
 		// If user selects "action,drama", show items that have BOTH action AND drama
 		for _, genre := range filter.Genres {
 			argCount++
 			genreNormalized := normalizeGenreNameForDB(genre)
-			log.Infof("DEBUG: Normalizing genre '%s' -> '%s'", genre, genreNormalized)
 			// Use jsonb_array_elements_text to extract genres and compare case-insensitively
 			// Also normalize the stored genre by replacing hyphens with spaces for comparison
 			// Each genre condition is ANDed together (all must match)
@@ -403,19 +402,27 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 			// Use regexp_replace to normalize multiple spaces to single space, then compare
 			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(genres) AS g WHERE LOWER(TRIM(REGEXP_REPLACE(REPLACE(g, '-', ' '), '\\s+', ' ', 'g'))) = LOWER($%d))", argCount)
 			args = append(args, genreNormalized)
-			log.Infof("DEBUG: Added genre filter condition for '%s' (normalized: '%s')", genre, genreNormalized)
 		}
-		log.Infof("DEBUG: Added genre conditions with AND logic for %d genres", len(filter.Genres))
 	}
 
 	if len(filter.Languages) > 0 {
 		// Use case-insensitive OR logic - check if any of the filter languages match any item languages
+		// Normalize language codes for comparison (e.g., "en-US" -> "en", "English" -> "en")
+		// Languages is stored as JSONB array, so use jsonb_array_elements_text to expand it
+		// Handle NULL languages by checking if languages IS NOT NULL before expanding
 		languageConditions := []string{}
 		for _, lang := range filter.Languages {
 			argCount++
-			// Use jsonb_array_elements_text to extract languages and compare case-insensitively
-			languageConditions = append(languageConditions, fmt.Sprintf("EXISTS (SELECT 1 FROM jsonb_array_elements_text(languages) AS l WHERE LOWER(l) = LOWER($%d))", argCount))
-			args = append(args, strings.TrimSpace(lang))
+			langNormalized := normalizeLanguageCode(lang)
+			// Use jsonb_array_elements_text to expand the JSONB array, then normalize each language code
+			// Extract base code: SPLIT_PART(l, '-', 1) gets part before hyphen, SPLIT_PART(..., '_', 1) gets part before underscore
+			// Then use LEFT to get first 2 characters (base language code like "en", "es", etc.)
+			// Also check exact match for full language codes
+			// jsonb_array_elements_text returns text, so we can use it directly
+			// Only check if languages is not NULL and not empty
+			baseCodeExpr := "LOWER(LEFT(SPLIT_PART(SPLIT_PART(TRIM(l), '-', 1), '_', 1), 2))"
+			languageConditions = append(languageConditions, fmt.Sprintf("(languages IS NOT NULL AND jsonb_array_length(languages) > 0 AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(languages) AS l WHERE %s = LOWER($%d) OR LOWER(TRIM(l)) = LOWER($%d)))", baseCodeExpr, argCount, argCount))
+			args = append(args, langNormalized)
 		}
 		if len(languageConditions) > 0 {
 			query += " AND (" + strings.Join(languageConditions, " OR ") + ")"
@@ -479,8 +486,6 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 	args = append(args, filter.Limit)
 
 	// Execute query
-	log.Infof("DEBUG: Final query: %s", query)
-	log.Infof("DEBUG: Query args: %v", args)
 	rows, err := pcm.db.Query(query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query precached content: %w", err)
@@ -532,26 +537,6 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 
 	if err = rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("error iterating rows: %w", err)
-	}
-
-	log.Infof("DEBUG: Query returned %d items, total count: %d", len(items), totalCount)
-	if len(items) > 0 {
-		log.Infof("DEBUG: First item genres: %v", items[0].Genres)
-		// Also check raw genres data from first few items
-		rows, err := pcm.db.Query("SELECT genres FROM precached_content WHERE genres IS NOT NULL AND jsonb_array_length(genres) > 0 LIMIT 5")
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var rawGenres []byte
-				if err := rows.Scan(&rawGenres); err == nil {
-					log.Infof("DEBUG: Sample stored genres in DB: %s", string(rawGenres))
-				}
-			}
-		}
-		// If genre filter was applied, log what we're looking for
-		if len(filter.Genres) > 0 {
-			log.Infof("DEBUG: Filter was looking for genres: %v", filter.Genres)
-		}
 	}
 
 	return items, totalCount, nil
@@ -746,23 +731,92 @@ type yearRange struct {
 	min, max int
 }
 
-// parseYearRange parses year range strings like "2020-2023" or "2020"
+// parseYearRange parses year range strings like "2020-2023", "2020-", or "2020"
 func parseYearRange(years string) yearRange {
-	// Simple parsing - can be enhanced
 	if years == "" {
 		return yearRange{}
 	}
 
-	// Check if it's a range
-	if len(years) == 9 && years[4] == '-' {
-		// Format: "2020-2023"
-		var min, max int
-		fmt.Sscanf(years, "%d-%d", &min, &max)
-		return yearRange{min: min, max: max}
+	years = strings.TrimSpace(years)
+
+	// Check if it's a range (contains a dash)
+	if strings.Contains(years, "-") {
+		parts := strings.Split(years, "-")
+		if len(parts) == 2 {
+			startYearStr := strings.TrimSpace(parts[0])
+			endYearStr := strings.TrimSpace(parts[1])
+
+			if startYear, err := strconv.Atoi(startYearStr); err == nil && startYear > 0 {
+				if endYearStr == "" {
+					// Open-ended range: "2020-"
+					return yearRange{min: startYear, max: 0}
+				} else if endYear, err := strconv.Atoi(endYearStr); err == nil && endYear > 0 {
+					// Closed range: "2020-2023"
+					return yearRange{min: startYear, max: endYear}
+				}
+			}
+		}
 	}
 
 	// Single year
-	var year int
-	fmt.Sscanf(years, "%d", &year)
-	return yearRange{min: year, max: year}
+	if year, err := strconv.Atoi(years); err == nil && year > 0 {
+		return yearRange{min: year, max: year}
+	}
+
+	return yearRange{}
+}
+
+// normalizeLanguageCode normalizes language codes for database comparison
+// Handles variations like "en-US" -> "en", "English" -> "en", etc.
+func normalizeLanguageCode(lang string) string {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if lang == "" {
+		return lang
+	}
+
+	// Map common language names to ISO 639-1 codes
+	languageNameMap := map[string]string{
+		"english":    "en",
+		"spanish":    "es",
+		"french":     "fr",
+		"german":     "de",
+		"italian":    "it",
+		"portuguese": "pt",
+		"russian":    "ru",
+		"japanese":   "ja",
+		"korean":     "ko",
+		"chinese":    "zh",
+		"hindi":      "hi",
+		"arabic":     "ar",
+		"dutch":      "nl",
+		"polish":     "pl",
+		"turkish":    "tr",
+		"swedish":    "sv",
+		"norwegian":  "no",
+		"danish":     "da",
+		"finnish":    "fi",
+		"greek":      "el",
+		"czech":      "cs",
+		"hungarian":  "hu",
+		"romanian":   "ro",
+		"thai":       "th",
+		"vietnamese": "vi",
+		"indonesian": "id",
+		"malay":      "ms",
+		"hebrew":     "he",
+		"ukrainian":  "uk",
+	}
+
+	// Check if it's a language name
+	if code, ok := languageNameMap[lang]; ok {
+		return code
+	}
+
+	// Extract base language code from locale codes (e.g., "en-US" -> "en", "en_GB" -> "en")
+	// Handle both hyphen and underscore separators
+	if idx := strings.IndexAny(lang, "-_"); idx > 0 {
+		return lang[:idx]
+	}
+
+	return lang
 }

@@ -245,6 +245,79 @@ export default function DatabaseTab() {
     queryClient.invalidateQueries({ queryKey: ['cache-content'] })
   }
 
+  const handleDeleteEntry = async (cacheKey: string) => {
+    try {
+      // Use the same logic as bulk delete - expand keys for deletion
+      const keys = await expandKeysForDeletion(cacheKey)
+      for (const k of keys) {
+        await api.delete(`/api/cache/content/${encodeURIComponent(k)}`)
+      }
+      queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+      queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
+      showNotification('success', 'Entry deleted successfully')
+    } catch (error: any) {
+      showNotification('error', `Failed to delete entry: ${error.response?.data?.error || error.message}`)
+      throw error
+    }
+  }
+
+  const handleRefreshEntry = async (cacheKey: string) => {
+    try {
+      // Find the row to get IMDB ID and content type for series-wide refresh
+      const row = combinedRows.find(r => r.key === cacheKey)
+      if (!row) {
+        throw new Error('Entry not found')
+      }
+      
+      // For series, use IMDB-based refresh to refresh all episodes (like precache logic)
+      // For movies, use cache key refresh
+      if (row.content_type === 'series' && row.imdb_id) {
+        // Use IMDB-based refresh for series-wide operation
+        await api.post('/api/cache/refresh', {
+          imdb_id: row.imdb_id,
+          title: row.title,
+          content_type: row.content_type,
+          year: row.year
+        })
+      } else {
+        // For movies or if no IMDB ID, use cache key refresh
+        const encodedKey = encodeURIComponent(cacheKey)
+        await api.post(`/api/cache/refresh/${encodedKey}`)
+      }
+      
+      queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+      queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
+      showNotification('success', 'Entry refresh triggered (runs in background)')
+    } catch (error: any) {
+      showNotification('error', `Failed to refresh entry: ${error.response?.data?.error || error.message}`)
+      throw error
+    }
+  }
+
+  const handleRenewEntry = async (row: CombinedRow) => {
+    try {
+      if (!row.imdb_id) {
+        throw new Error('IMDB ID is required for renewing torrents')
+      }
+      
+      // Use the same logic as bulk renew (handleRenewTorrents) - refresh torrents from indexers
+      // This uses ProcessCacheRequestForce which handles series-wide caching (all episodes)
+      await api.post('/api/cache/refresh', {
+        imdb_id: row.imdb_id,
+        title: row.title,
+        content_type: row.content_type,
+        year: row.year
+      })
+      
+      queryClient.invalidateQueries({ queryKey: ['cache-content'] })
+      queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
+      showNotification('success', `Renewing torrents for ${row.title} (runs in background)`)
+    } catch (error: any) {
+      showNotification('error', `Failed to renew entry: ${error.response?.data?.error || error.message}`)
+      throw error
+    }
+  }
+
 
 
   const toggleSelection = (row: CombinedRow, checked: boolean) => {
@@ -552,6 +625,9 @@ export default function DatabaseTab() {
               disableInteractions={working}
               sortKey={sortKey}
               sortDir={sortDir}
+              onDelete={handleDeleteEntry}
+              onRefresh={handleRefreshEntry}
+              onRenew={handleRenewEntry}
             />
           )}
 

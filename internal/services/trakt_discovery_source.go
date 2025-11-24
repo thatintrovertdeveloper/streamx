@@ -273,6 +273,11 @@ func (t *TraktDiscoverySource) convertMovieToDiscoveryItem(movie *trakt.TraktMov
 		Source:        "trakt",
 		SourceID:      strconv.Itoa(movie.IDs.Trakt),
 	}
+	
+	// Populate Languages array from Language field
+	if movie.Language != "" {
+		item.Languages = []string{movie.Language}
+	}
 
 	// Extract poster and fanart from images
 	if movie.Images != nil {
@@ -329,6 +334,11 @@ func (t *TraktDiscoverySource) convertShowToDiscoveryItem(show *trakt.TraktShow)
 		Country:       show.Country,
 		Source:        "trakt",
 		SourceID:      strconv.Itoa(show.IDs.Trakt),
+	}
+	
+	// Populate Languages array from Language field
+	if show.Language != "" {
+		item.Languages = []string{show.Language}
 	}
 
 	// Extract poster and fanart from images

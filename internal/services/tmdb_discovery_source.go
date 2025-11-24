@@ -426,6 +426,11 @@ func (t *TMDBDiscoverySource) convertMovieToDiscoveryItem(movie tmdb.TMDBMovie) 
 		Source:      "tmdb",
 		SourceID:    strconv.Itoa(movie.ID),
 	}
+	
+	// Populate Languages array from Language field
+	if movie.OriginalLanguage != "" {
+		item.Languages = []string{movie.OriginalLanguage}
+	}
 
 	// Extract year from release date
 	if len(movie.ReleaseDate) >= 4 {
@@ -489,6 +494,11 @@ func (t *TMDBDiscoverySource) convertShowToDiscoveryItem(show tmdb.TMDBTVShow) *
 		TMDBID:      show.ID,
 		Source:      "tmdb",
 		SourceID:    strconv.Itoa(show.ID),
+	}
+	
+	// Populate Languages array from Language field
+	if show.OriginalLanguage != "" {
+		item.Languages = []string{show.OriginalLanguage}
 	}
 
 	// Extract year from first air date

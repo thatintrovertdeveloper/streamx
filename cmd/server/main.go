@@ -1587,6 +1587,7 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	app.Get("/api/precache/query", precacheHandler.HandleQueryPrecached)
 	app.Get("/api/precache/stats", precacheHandler.HandlePrecacheStats)
 	app.Post("/api/precache/refresh-cache-status", precacheHandler.HandleRefreshCacheStatus)
+	app.Post("/api/precache/refresh-entries", precacheHandler.HandleRefreshPrecachedEntries) // Refresh existing precached entries with updated metadata
 	app.Post("/api/precache/cleanup", precacheHandler.HandleCleanupOldContent)
 
 	// API Routes - Configuration (legacy endpoints removed - using YAML endpoints instead)

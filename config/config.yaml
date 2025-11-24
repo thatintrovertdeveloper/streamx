@@ -1,5 +1,5 @@
 downloads:
-    autoDeleteCompleted: false
+    autoDeleteCompleted: true
     cleanupIntervalMinutes: "60"
 logLevel: info
 prowlarr:

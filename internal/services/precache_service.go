@@ -315,6 +315,38 @@ func (ps *PrecacheService) GetPrecacheStats() (map[string]interface{}, error) {
 }
 
 // CleanupOldContent removes old precached content
+// RefreshPrecachedEntries refreshes existing precached entries by re-fetching from discovery sources
+// This updates metadata like languages for existing entries
+func (ps *PrecacheService) RefreshPrecachedEntries(ctx context.Context, contentType string, limit int) error {
+	log.Infof("Refreshing precached entries (type=%s, limit=%d)", contentType, limit)
+
+	// Define all categories to refresh
+	categories := []string{"popular", "trending", "anticipated", "top_rated"}
+	
+	// Determine content types to refresh
+	contentTypes := []string{}
+	if contentType != "" {
+		contentTypes = append(contentTypes, contentType)
+	} else {
+		contentTypes = []string{"movie", "series"}
+	}
+
+	// Refresh all categories for the specified content types
+	sources := []string{"trakt", "tmdb"}
+	for _, ct := range contentTypes {
+		for _, category := range categories {
+			log.Infof("Refreshing %s/%s category", ct, category)
+			if err := ps.precacheCategory(ctx, ct, category, sources); err != nil {
+				log.Errorf("Failed to refresh category %s/%s: %v", ct, category, err)
+				continue
+			}
+		}
+	}
+
+	log.Infof("Completed refreshing precached entries")
+	return nil
+}
+
 func (ps *PrecacheService) CleanupOldContent(olderThanDays int) error {
 	duration := time.Duration(olderThanDays) * 24 * time.Hour
 	return ps.precachedManager.DeleteOldContent(duration)

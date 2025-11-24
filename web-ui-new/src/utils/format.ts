@@ -83,14 +83,31 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
   }
 
   // Extract quality from FULL title (before cutting) - do this early so it affects earliestMetadataIndex
+  // Order matters - more specific patterns first
   const qualityPatterns = [
-    { pattern: /\b(Blu-?ray\s*Remux|BRRemux|BDRemux)\b/i, value: 'BluRay REMUX' },
-    { pattern: /\b(Blu-?ray|BRRip|BDRip)\b/i, value: 'BluRay' },
-    { pattern: /\b(WEB(?:-?DL|-?Rip|\s+DL)?|DLMux)\b/i, value: 'WEB-DL' },
+    { pattern: /\b(Blu-?ray\s*Remux|BRRemux|BDRemux|WEBRemux|DLRemux|BDRemux)\b/i, value: 'BluRay REMUX' },
+    { pattern: /\b(Blu-?ray|BluRay)\b/i, value: 'BluRay' },
+    { pattern: /\b(BRRip|BR-?Rip)\b/i, value: 'BRRip' },
+    { pattern: /\b(BDRip|BD-?Rip)\b/i, value: 'BDRip' },
+    { pattern: /\b(WEB-?Rip|WEBRip)\b/i, value: 'WEBRip' }, // Check WEBRip before WEB-DL
+    { pattern: /\b(WEB(?:-?DL|\s+DL)?|DLMux)\b/i, value: 'WEB-DL' },
+    { pattern: /\b(PreDVD|Pre-DVD|Pre\s*DVD)\b/i, value: 'PreDVD' },
+    { pattern: /\b(DVDscr|DVD-?Scr|DVD\s*Scr|DVDScr)\b/i, value: 'DVDScr' },
+    { pattern: /\b(SCR|Screener)\b/i, value: 'SCR' },
     { pattern: /\b(HD-?Rip|HDRip)\b/i, value: 'HDRip' },
     { pattern: /\b(DVDRip|DVD-?Rip)\b/i, value: 'DVDRip' },
+    { pattern: /\b(DVDR|DVD-?R)\b/i, value: 'DVDR' },
     { pattern: /\b(HD-?CAM|CAM)\b/i, value: 'CAM' },
-    { pattern: /\b(HD-?T(?:ELE)?S(?:YNC)?|TS-?Rip)\b/i, value: 'Telesync' },
+    { pattern: /\b(HD-?T(?:ELE)?S(?:YNC)?|TS-?Rip|Telesync)\b/i, value: 'Telesync' },
+    { pattern: /\b(TC|Telecine)\b/i, value: 'TC' },
+    { pattern: /\b(HD-?TVRip|TVRip|TV-?Rip)\b/i, value: 'TVRip' },
+    { pattern: /\b(PDTV|PD-?TV)\b/i, value: 'PDTV' },
+    { pattern: /\b(SDTV|SD-?TV)\b/i, value: 'SDTV' },
+    { pattern: /\b(PPVRip|PPV-?Rip)\b/i, value: 'PPVRip' },
+    { pattern: /\b(R5|R-?5)\b/i, value: 'R5' },
+    { pattern: /\b(VHSSCR|VHS-?SCR|VHS\s*SCR)\b/i, value: 'VHSSCR' },
+    { pattern: /\b(BD5|BD-?5)\b/i, value: 'BD5' },
+    { pattern: /\b(BD9|BD-?9)\b/i, value: 'BD9' },
     { pattern: /\b(HDTV)\b/i, value: 'HDTV' },
     { pattern: /\b(REMUX|Remux)\b/i, value: 'REMUX' },
     { pattern: /\b(DVD)\b/i, value: 'DVD' }

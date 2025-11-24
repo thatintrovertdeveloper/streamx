@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -101,9 +102,6 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 	// Parse query parameters
 	filter := database.PrecachedContentFilter{}
 
-	// Debug logging
-	log.Infof("DEBUG: Received precache query params: type=%s, category=%s, q=%s, years=%s, genres=%s, languages=%s, min_rating=%s, has_cache=%s",
-		c.Query("type"), c.Query("category"), c.Query("q"), c.Query("years"), c.Query("genres"), c.Query("languages"), c.Query("min_rating"), c.Query("has_cache"))
 
 	if contentType := c.Query("type"); contentType != "" {
 		filter.ContentType = &contentType
@@ -147,37 +145,45 @@ func (ph *PrecacheHandler) HandleQueryPrecached(c *fiber.Ctx) error {
 		filter.Languages = []string{}
 	}
 
-	if minRatingStr := c.Query("min_rating"); minRatingStr != "" {
-		if minRating, err := strconv.ParseFloat(minRatingStr, 64); err == nil {
-			// Convert from percentage (0-100) to 0-10 scale if needed
-			// If value is > 10, assume it's a percentage and convert
-			if minRating > 10 {
-				minRating = minRating / 10.0
-			}
-			filter.MinRating = &minRating
+	// Parse ratings filter - supports both "ratings" (range like "7.0-8.5" or "70") and separate min_rating/max_rating
+	if ratingsStr := c.Query("ratings"); ratingsStr != "" {
+		// Parse rating range (e.g., "7.0-8.5", "70", "70-85", "7.0-")
+		ratings := parseRatingRange(ratingsStr)
+		if ratings.min > 0 {
+			filter.MinRating = &ratings.min
 		}
-	}
-
-	if maxRatingStr := c.Query("max_rating"); maxRatingStr != "" {
-		if maxRating, err := strconv.ParseFloat(maxRatingStr, 64); err == nil {
-			// Convert from percentage (0-100) to 0-10 scale if needed
-			// If value is > 10, assume it's a percentage and convert
-			if maxRating > 10 {
-				maxRating = maxRating / 10.0
+		if ratings.max > 0 {
+			filter.MaxRating = &ratings.max
+		}
+	} else {
+		// Fallback to separate min_rating and max_rating parameters
+		if minRatingStr := c.Query("min_rating"); minRatingStr != "" {
+			if minRating, err := strconv.ParseFloat(minRatingStr, 64); err == nil {
+				// Convert from percentage (0-100) to 0-10 scale if needed
+				// If value is > 10, assume it's a percentage and convert
+				if minRating > 10 {
+					minRating = minRating / 10.0
+				}
+				filter.MinRating = &minRating
 			}
-			filter.MaxRating = &maxRating
+		}
+
+		if maxRatingStr := c.Query("max_rating"); maxRatingStr != "" {
+			if maxRating, err := strconv.ParseFloat(maxRatingStr, 64); err == nil {
+				// Convert from percentage (0-100) to 0-10 scale if needed
+				// If value is > 10, assume it's a percentage and convert
+				if maxRating > 10 {
+					maxRating = maxRating / 10.0
+				}
+				filter.MaxRating = &maxRating
+			}
 		}
 	}
 
 	if hasCacheStr := c.Query("has_cache"); hasCacheStr != "" {
 		if hasCache, err := strconv.ParseBool(hasCacheStr); err == nil {
 			filter.HasCache = &hasCache
-			log.Infof("DEBUG: Filtering by has_cache=%v", hasCache)
-		} else {
-			log.Warnf("DEBUG: Failed to parse has_cache parameter '%s': %v", hasCacheStr, err)
 		}
-	} else {
-		log.Infof("DEBUG: No has_cache filter specified - will return all entries (cached and non-cached)")
 	}
 
 	if sources := c.Query("sources"); sources != "" {
@@ -372,4 +378,93 @@ func (ph *PrecacheHandler) HandleCleanupOldContent(c *fiber.Ctx) error {
 		"message": "Old precached content cleaned up",
 		"days":    days,
 	})
+}
+
+// HandleRefreshPrecachedEntries refreshes existing precached entries with updated metadata
+// This is useful for updating language fields and other metadata for existing entries
+func (ph *PrecacheHandler) HandleRefreshPrecachedEntries(c *fiber.Ctx) error {
+	log.Infof("HandleRefreshPrecachedEntries called")
+	precacheService := ph.addon.GetPrecacheService()
+	if precacheService == nil {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			"error": "Precache service not available",
+		})
+	}
+
+	contentType := c.Query("type", "") // Optional: "movie" or "series", empty for both
+	limitStr := c.Query("limit", "1000")
+	limit, err := strconv.Atoi(limitStr)
+	if err != nil || limit <= 0 {
+		limit = 1000
+	}
+
+	log.Infof("Refreshing precached entries: type=%s, limit=%d", contentType, limit)
+
+	// Run refresh in background with a new context that won't be cancelled
+	go func() {
+		ctx := context.Background()
+		if err := precacheService.RefreshPrecachedEntries(ctx, contentType, limit); err != nil {
+			log.Errorf("Background precached entries refresh failed: %v", err)
+		}
+	}()
+
+	return c.JSON(fiber.Map{
+		"message":     "Precached entries refresh started in background",
+		"type":        contentType,
+		"limit":       limit,
+		"status":      "running",
+	})
+}
+
+// ratingRange represents a rating range for filtering
+type ratingRange struct {
+	min, max float64
+}
+
+// parseRatingRange parses rating range strings like "7.0-8.5", "70", "70-85", or "7.0-"
+func parseRatingRange(ratings string) ratingRange {
+	if ratings == "" {
+		return ratingRange{}
+	}
+
+	ratings = strings.TrimSpace(ratings)
+	
+	// Check if it's a range (contains a dash)
+	if strings.Contains(ratings, "-") {
+		parts := strings.Split(ratings, "-")
+		if len(parts) == 2 {
+			startRatingStr := strings.TrimSpace(parts[0])
+			endRatingStr := strings.TrimSpace(parts[1])
+			
+			if startRating, err := strconv.ParseFloat(startRatingStr, 64); err == nil && startRating >= 0 {
+				// Convert from percentage (0-100) to 0-10 scale if needed
+				if startRating > 10 {
+					startRating = startRating / 10.0
+				}
+				
+				if endRatingStr == "" {
+					// Open-ended range: "7.0-"
+					return ratingRange{min: startRating, max: 0}
+				} else if endRating, err := strconv.ParseFloat(endRatingStr, 64); err == nil && endRating >= 0 {
+					// Closed range: "7.0-8.5" or "70-85"
+					// Convert from percentage (0-100) to 0-10 scale if needed
+					if endRating > 10 {
+						endRating = endRating / 10.0
+					}
+					return ratingRange{min: startRating, max: endRating}
+				}
+			}
+		}
+	}
+
+	// Single rating
+	if rating, err := strconv.ParseFloat(ratings, 64); err == nil && rating >= 0 {
+		// Convert from percentage (0-100) to 0-10 scale if needed
+		if rating > 10 {
+			rating = rating / 10.0
+		}
+		return ratingRange{min: rating, max: rating}
+	}
+
+	return ratingRange{}
 }

@@ -188,7 +188,7 @@ export default function TraktSearchTab() {
             console.log('DEBUG: NOT adding genres param - value is empty or falsy. currentGenres:', currentGenres, 'type:', typeof currentGenres)
           }
           if (currentLanguages && currentLanguages.trim()) precacheParams.languages = currentLanguages.trim()
-          if (currentRatings && currentRatings.trim()) precacheParams.min_rating = currentRatings.trim()
+          if (currentRatings && currentRatings.trim()) precacheParams.ratings = currentRatings.trim()
           console.log('DEBUG: Precache params object:', precacheParams)
           console.log('DEBUG: Precache params JSON:', JSON.stringify(precacheParams, null, 2))
           console.log('DEBUG: About to call api.get with params:', precacheParams)

@@ -23,6 +23,8 @@ export default function SettingsTab() {
   const [pruneWorking, setPruneWorking] = React.useState(false)
   const [precacheDialogOpen, setPrecacheDialogOpen] = React.useState(false)
   const [precacheWorking, setPrecacheWorking] = React.useState(false)
+  const [refreshPrecacheDialogOpen, setRefreshPrecacheDialogOpen] = React.useState(false)
+  const [refreshPrecacheWorking, setRefreshPrecacheWorking] = React.useState(false)
   const [showTraktApiKey, setShowTraktApiKey] = React.useState(false)
   const [showTmdbApiKey, setShowTmdbApiKey] = React.useState(false)
 
@@ -348,6 +350,23 @@ export default function SettingsTab() {
     }
   }, [])
 
+  const triggerRefreshPrecache = () => {
+    setRefreshPrecacheDialogOpen(true)
+  }
+
+  const confirmRefreshPrecache = React.useCallback(async () => {
+    setRefreshPrecacheDialogOpen(false)
+    setRefreshPrecacheWorking(true)
+    try {
+      await api.post('/api/precache/refresh-entries?limit=5000')
+      setToast('Precached entries refresh triggered (runs in background).')
+    } catch (error) {
+      setToast('Failed to trigger refresh precached entries. Please try again.')
+    } finally {
+      setRefreshPrecacheWorking(false)
+    }
+  }, [])
+
   const buildUserData = () => {
     const ud: any = {}
     const keys = ['pUrl','pKey','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','tmdbApiKey']
@@ -550,17 +569,31 @@ export default function SettingsTab() {
                   </div>
                 </div>
               </SettingsRow>
-              <SettingsRow label="Force Precache">
+              <SettingsRow label="Force Torrent Precache">
                 <div>
                   <button
                     onClick={triggerForcePrecache}
                     disabled={precacheWorking}
                     className="btn btn-warning"
                   >
-                    {precacheWorking ? 'Pre-caching…' : 'Force Precache Now'}
+                    {precacheWorking ? 'Pre-caching…' : 'Force Torrent Precache'}
                   </button>
                   <div className="field-help">
-                    Immediately queues the manual precache job to refresh popular content.
+                    Immediately queues the manual precache job to refresh popular content and cache torrent search results.
+                  </div>
+                </div>
+              </SettingsRow>
+              <SettingsRow label="Refresh Discovery Metadata">
+                <div>
+                  <button
+                    onClick={triggerRefreshPrecache}
+                    disabled={refreshPrecacheWorking}
+                    className="btn btn-info"
+                  >
+                    {refreshPrecacheWorking ? 'Refreshing…' : 'Refresh Discovery Metadata'}
+                  </button>
+                  <div className="field-help">
+                    Refreshes UI discovery metadata (languages, genres, ratings) for existing entries. Does not cache torrents.
                   </div>
                 </div>
               </SettingsRow>
@@ -643,10 +676,17 @@ export default function SettingsTab() {
       />
       <ConfirmationDialog
         isOpen={precacheDialogOpen}
-        title="Force Manual Precache"
-        message="This triggers the manual precache routine immediately. It runs in the background and may take several minutes. Continue?"
+        title="Force Torrent Precache"
+        message="This triggers the manual torrent precache routine immediately. It will search for and cache torrents for popular content. It runs in the background and may take several minutes. Continue?"
         onConfirm={confirmForcePrecache}
         onCancel={() => setPrecacheDialogOpen(false)}
+      />
+      <ConfirmationDialog
+        isOpen={refreshPrecacheDialogOpen}
+        title="Refresh Discovery Metadata"
+        message="This will refresh all existing discovery metadata entries (languages, genres, ratings, etc.) from Trakt and TMDB. This updates UI filtering data but does not cache torrents. It runs in the background and may take several minutes. Continue?"
+        onConfirm={confirmRefreshPrecache}
+        onCancel={() => setRefreshPrecacheDialogOpen(false)}
       />
     </div>
   )

@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { CombinedRow, SelectedItem, TorrentDetail } from '../types'
 import api from '../services/api'
 import { useNotifications } from './NotificationProvider'
@@ -16,6 +17,9 @@ interface DataTableProps {
   disableInteractions?: boolean
   sortKey?: 'title' | 'type' | 'torrents' | 'date'
   sortDir?: 'asc' | 'desc'
+  onDelete?: (cacheKey: string) => Promise<void>
+  onRefresh?: (cacheKey: string) => Promise<void>
+  onRenew?: (row: CombinedRow) => Promise<void>
 }
 
 interface TorrentRowProps {
@@ -23,6 +27,9 @@ interface TorrentRowProps {
   isSelected: boolean
   onToggleSelection: (row: CombinedRow, checked: boolean) => void
   disableInteractions?: boolean
+  onDelete?: (cacheKey: string) => Promise<void>
+  onRefresh?: (cacheKey: string) => Promise<void>
+  onRenew?: (row: CombinedRow) => Promise<void>
 }
 
 interface EpisodeRowProps {
@@ -404,9 +411,10 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
   )
 }
 
-function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }: TorrentRowProps) {
+function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, onDelete, onRefresh, onRenew }: TorrentRowProps) {
   const { showNotification } = useNotifications()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [expanded, setExpanded] = useState(false)
   const [showEpisodes, setShowEpisodes] = useState(false)
   const [torrents, setTorrents] = useState<TorrentDetail[]>([])
@@ -802,35 +810,106 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
           </span>
         </td>
         <td style={{ padding: '12px', textAlign: 'center' }}>
-          {row.imdb_id && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                // Navigate to details page with item information (same pattern as search page)
-                const params = new URLSearchParams()
-                params.set('title', encodeURIComponent(row.title))
-                if (row.imdb_id) params.set('imdbId', row.imdb_id)
-                params.set('type', row.content_type)
-                if (row.tmdb_id) params.set('tmdbId', row.tmdb_id.toString())
-                if (row.poster_url) params.set('poster', row.poster_url)
-                // Use search params instead of navigation to show modal
-                const currentParams = new URLSearchParams(window.location.search)
-                params.forEach((value, key) => {
-                  currentParams.set(key, value)
-                })
-                navigate(`${window.location.pathname}?${currentParams.toString()}`, { replace: false })
-              }}
-              className="btn btn-sm btn-primary"
-              style={{ 
-                fontSize: '11px', 
-                padding: '4px 8px',
-                whiteSpace: 'nowrap'
-              }}
-              title="View Details"
-            >
-              Details
-            </button>
-          )}
+          <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
+            {row.imdb_id && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  // Navigate to details page with item information (same pattern as search page)
+                  const params = new URLSearchParams()
+                  params.set('title', encodeURIComponent(row.title))
+                  if (row.imdb_id) params.set('imdbId', row.imdb_id)
+                  params.set('type', row.content_type)
+                  if (row.tmdb_id) params.set('tmdbId', row.tmdb_id.toString())
+                  if (row.poster_url) params.set('poster', row.poster_url)
+                  // Use search params instead of navigation to show modal
+                  const currentParams = new URLSearchParams(window.location.search)
+                  params.forEach((value, key) => {
+                    currentParams.set(key, value)
+                  })
+                  navigate(`${window.location.pathname}?${currentParams.toString()}`, { replace: false })
+                }}
+                className="btn btn-sm btn-primary"
+                style={{ 
+                  fontSize: '13px', 
+                  padding: '6px 12px',
+                  whiteSpace: 'nowrap'
+                }}
+                title="View Details"
+              >
+                Details
+              </button>
+            )}
+            {onDelete && row.key && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  if (window.confirm(`Delete cache entry "${row.title}"?`)) {
+                    try {
+                      await onDelete(row.key)
+                      showNotification('success', `Deleted ${row.title}`)
+                    } catch (error: any) {
+                      showNotification('error', `Failed to delete: ${error.message || 'Unknown error'}`)
+                    }
+                  }
+                }}
+                className="btn btn-sm btn-danger"
+                style={{ 
+                  fontSize: '13px', 
+                  padding: '6px 12px',
+                  whiteSpace: 'nowrap'
+                }}
+                title="Delete Entry"
+                disabled={disableInteractions}
+              >
+                Delete
+              </button>
+            )}
+            {onRefresh && row.key && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  try {
+                    await onRefresh(row.key)
+                  } catch (error: any) {
+                    // Error already handled in handler
+                  }
+                }}
+                className="btn btn-sm btn-warning"
+                style={{ 
+                  fontSize: '13px', 
+                  padding: '6px 12px',
+                  whiteSpace: 'nowrap'
+                }}
+                title="Force Refresh Cache Key"
+                disabled={disableInteractions}
+              >
+                Refresh
+              </button>
+            )}
+            {onRenew && row.imdb_id && (
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  try {
+                    await onRenew(row)
+                  } catch (error: any) {
+                    // Error already handled in handler
+                  }
+                }}
+                className="btn btn-sm btn-info"
+                style={{ 
+                  fontSize: '13px', 
+                  padding: '6px 12px',
+                  whiteSpace: 'nowrap'
+                }}
+                title="Renew Torrents from Indexers"
+                disabled={disableInteractions}
+              >
+                Renew
+              </button>
+            )}
+          </div>
         </td>
       </tr>
       {expanded && (
@@ -1069,9 +1148,9 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                               }
 
                               try {
-                                const episodeCacheKey = torrent.cacheKey
-                                if (!episodeCacheKey) {
-                                  showNotification('error', 'Episode cache key not available')
+                                const cacheKey = row.cache_key || ''
+                                if (!cacheKey) {
+                                  showNotification('error', 'Cache key not available')
                                   return
                                 }
 
@@ -1088,10 +1167,10 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions }:
                                 if (infoHash) params.append('infoHash', infoHash)
                                 if (magnet) params.append('magnetUrl', magnet)
 
-                                await api.delete(`/api/cache/item/${encodeURIComponent(episodeCacheKey)}/torrent?${params.toString()}`)
+                                await api.delete(`/api/cache/item/${encodeURIComponent(cacheKey)}/torrent?${params.toString()}`)
 
-                                // Remove from local state
-                                setTorrents(prev => prev.filter(t => t.id !== torrent.id))
+                                // Refresh the torrents list
+                                queryClient.invalidateQueries({ queryKey: ['cache-content'] })
                                 showNotification('success', `Torrent deleted: ${displayTitle}`)
                               } catch (error: any) {
                                 showNotification('error', `Failed to delete torrent: ${error.response?.data?.error || error.message}`)
@@ -1237,7 +1316,10 @@ export default function DataTable({
   onSort,
   disableInteractions,
   sortKey,
-  sortDir
+  sortDir,
+  onDelete,
+  onRefresh,
+  onRenew
 }: DataTableProps) {
   const selectedCount = Object.keys(selected).length
   const allSelected = rows.length > 0 && selectedCount === rows.length
@@ -1387,7 +1469,7 @@ export default function DataTable({
               fontSize: '14px',
               fontWeight: '600',
               color: '#f9fafb',
-              width: '150px'
+              width: '300px'
             }}>
               Actions
             </th>
@@ -1401,6 +1483,9 @@ export default function DataTable({
                   isSelected={!!selected[row.key]}
                   onToggleSelection={onToggleSelection}
                   disableInteractions={disableInteractions}
+                  onDelete={onDelete}
+                  onRefresh={onRefresh}
+                  onRenew={onRenew}
                 />
               ))}
         </tbody>

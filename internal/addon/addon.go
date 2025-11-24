@@ -2594,62 +2594,70 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		records = unfilteredRecords
 	}
 
-	// Now apply filtering to the records using centralized FilteringService
-	log.Infof("Pipeline: Applying filtering to %d unfiltered records", len(records))
-	filteredRecords := make([]*streamRecord, 0, len(records))
-	fs := services.GetFilteringService()
-	excludeFilter := fs.CreateExcludeFilter(userData)
+	// Apply filtering based on content type and cache status
+	// Movies: Skip filtering if cached (already filtered during caching)
+	// Series: Always filter for episode matching (cache may contain multiple episodes)
+	var filteredRecords []*streamRecord
 
-	// SeriesService already handles episode matching intelligently, so we don't need additional exact episode filtering
-	// The SeriesService can handle season packs, episode variations, and other edge cases better than a rigid filter
+	if isCachedRequest && contentType == "movie" {
+		// Movies are already filtered during caching, skip re-filtering
+		log.Infof("Pipeline: Using cached movie results as-is (already filtered during caching) - %d records", len(records))
+		filteredRecords = records
+	} else {
+		// Apply filtering for on-demand requests or series (need episode matching)
+		log.Infof("Pipeline: Applying filtering to %d records (cached=%v, contentType=%s)", len(records), isCachedRequest, contentType)
+		filteredRecords = make([]*streamRecord, 0, len(records))
+		fs := services.GetFilteringService()
+		excludeFilter := fs.CreateExcludeFilter(userData)
 
-	for _, record := range records {
-		// Skip records with missing essential data
-		if record == nil || record.Torrent == nil || record.TitleInfo == nil {
-			log.Warnf("Pipeline: Skipping record with missing data")
-			continue
-		}
-
-		// Adapt to FilterRecord and apply standard filtering
-		adapter := &addonFilterAdapter{record}
-		if !excludeFilter(adapter) {
-			filteredRecords = append(filteredRecords, record)
-		}
-	}
-
-	log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
-
-	// If no records passed filters, fall back to best unfiltered results using the centralized service
-	if len(filteredRecords) == 0 && len(records) > 0 {
-		// Get user's PruneTopN setting for consistent behavior
-		pruneTopN := 5 // Default fallback
-		if v := userData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				pruneTopN = n
+		for _, record := range records {
+			// Skip records with missing essential data
+			if record == nil || record.Torrent == nil || record.TitleInfo == nil {
+				log.Warnf("Pipeline: Skipping record with missing data")
+				continue
 			}
-		} else if userConfig := userData.GetUserConfig(); userConfig != nil && userConfig.PruneTopN > 0 {
-			pruneTopN = userConfig.PruneTopN
-		}
 
-		// Build adapters slice
-		adapters := make([]services.FilterRecord, 0, len(records))
-		for _, r := range records {
-			adapters = append(adapters, &addonFilterAdapter{r})
-		}
-
-		// Pass userData to FallbackTop to respect excluded qualities
-		var userData interface{} = nil
-		if add.defaultUserData != nil {
-			userData = add.defaultUserData
-		}
-		fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN, userData)
-		// Convert back to addon records
-		for _, fr := range fb {
-			if ada, ok := fr.(*addonFilterAdapter); ok {
-				filteredRecords = append(filteredRecords, ada.r)
+			// Adapt to FilterRecord and apply standard filtering
+			adapter := &addonFilterAdapter{record}
+			if !excludeFilter(adapter) {
+				filteredRecords = append(filteredRecords, record)
 			}
 		}
-		log.Infof("Pipeline: Returning %d fallback results from unfiltered cache", len(filteredRecords))
+
+		log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
+
+		// If no records passed filters, fall back to best unfiltered results using the centralized service
+		if len(filteredRecords) == 0 && len(records) > 0 {
+			// Get user's PruneTopN setting for consistent behavior
+			pruneTopN := 5 // Default fallback
+			if v := userData.GetPruneTopN(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					pruneTopN = n
+				}
+			} else if userConfig := userData.GetUserConfig(); userConfig != nil && userConfig.PruneTopN > 0 {
+				pruneTopN = userConfig.PruneTopN
+			}
+
+			// Build adapters slice
+			adapters := make([]services.FilterRecord, 0, len(records))
+			for _, r := range records {
+				adapters = append(adapters, &addonFilterAdapter{r})
+			}
+
+			// Pass userData to FallbackTop to respect excluded qualities
+			var userData interface{} = nil
+			if add.defaultUserData != nil {
+				userData = add.defaultUserData
+			}
+			fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN, userData)
+			// Convert back to addon records
+			for _, fr := range fb {
+				if ada, ok := fr.(*addonFilterAdapter); ok {
+					filteredRecords = append(filteredRecords, ada.r)
+				}
+			}
+			log.Infof("Pipeline: Returning %d fallback results from unfiltered cache", len(filteredRecords))
+		}
 	}
 
 	// For series requests enforce strict same-episode-only behavior:
@@ -2684,35 +2692,43 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 
 	// Log filtering efficiency
-	log.Infof("Pipeline: User filters reduced results from %d to %d records (%.1f%% reduction)",
-		len(unfilteredRecords), len(records),
-		float64(len(unfilteredRecords)-len(records))/float64(len(unfilteredRecords))*100)
-
-	// Apply user-selected sorting method
-	sortMethod := userData.GetUserConfig().SortMethod
-	if sortMethod == "" {
-		sortMethod = "quality" // Default to quality score
+	if isCachedRequest && contentType == "movie" {
+		log.Infof("Pipeline: Using cached movie results as-is (already filtered/sorted/pruned) - %d records", len(records))
+	} else {
+		log.Infof("Pipeline: User filters reduced results from %d to %d records (%.1f%% reduction)",
+			len(unfilteredRecords), len(records),
+			float64(len(unfilteredRecords)-len(records))/float64(len(unfilteredRecords))*100)
 	}
 
-	if sortMethod == "quality" {
-		// For series, prioritize exact episode matches over quality
-		if contentType == "series" {
-			_, season, episode, ok := utils.ParseContentID(contentID)
-			if ok {
-				// Use series-specific sorting that prioritizes exact episode matches
-				records = utils.SortBySeriesQualityScore(records, season, episode)
-				log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
+	// Apply user-selected sorting method (skip for cached movies - already sorted)
+	if !isCachedRequest || contentType == "series" {
+		sortMethod := userData.GetUserConfig().SortMethod
+		if sortMethod == "" {
+			sortMethod = "quality" // Default to quality score
+		}
+
+		if sortMethod == "quality" {
+			// For series, prioritize exact episode matches over quality
+			if contentType == "series" {
+				_, season, episode, ok := utils.ParseContentID(contentID)
+				if ok {
+					// Use series-specific sorting that prioritizes exact episode matches
+					records = utils.SortBySeriesQualityScore(records, season, episode)
+					log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
+				} else {
+					records = utils.SortByQualityScore(records)
+					log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+				}
 			} else {
 				records = utils.SortByQualityScore(records)
 				log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
 			}
 		} else {
-			records = utils.SortByQualityScore(records)
-			log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+			records = utils.GroupByResolution(records, 3)
+			log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
 		}
 	} else {
-		records = utils.GroupByResolution(records, 3)
-		log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
+		log.Infof("Pipeline: Skipping sorting for cached movie (already sorted) - %d records", len(records))
 	}
 
 	// Get pruneTopN configuration from user settings
