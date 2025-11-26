@@ -36,7 +36,9 @@ func NewPrecacheService(
 		unifiedDiscoveryService: unifiedDiscoveryService,
 		cacheService:           cacheService,
 		precachedManager:       precachedManager,
-		maxItemsPerCategory:    1000, // Fetch up to 1000 items per category
+		// Increase per-category cap so a full nightly run can push us well past 10k entries
+		// 4 categories * 2 types * 1500 ~= 12k max, minus duplicates
+		maxItemsPerCategory:    1500, // Fetch up to 1500 items per category
 	}
 }
 
@@ -164,11 +166,6 @@ func (ps *PrecacheService) PrecacheAllContent(ctx context.Context) error {
 
 	if len(errors) > 0 {
 		return fmt.Errorf("precache completed with %d errors: %v", len(errors), errors)
-	}
-
-	// Clean up old content (older than 7 days)
-	if err := ps.precachedManager.DeleteOldContent(7 * 24 * time.Hour); err != nil {
-		log.Warnf("Failed to clean up old precached content: %v", err)
 	}
 
 	log.Info("Precache completed successfully")

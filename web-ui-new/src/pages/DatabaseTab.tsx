@@ -101,21 +101,6 @@ export default function DatabaseTab() {
     return [safe]
   }
 
-  // Load persisted preferences on mount
-  useEffect(() => {
-    try {
-      const savedType = localStorage.getItem('dbtab.contentType')
-      if (savedType) setContentType(savedType)
-    } catch {}
-  }, [])
-
-  // Persist preferences on change
-  useEffect(() => {
-    try {
-      localStorage.setItem('dbtab.contentType', contentType)
-    } catch {}
-  }, [contentType])
-
   // Debounce search input and submit automatically
   useEffect(() => {
     const id = setTimeout(() => {
@@ -438,6 +423,19 @@ export default function DatabaseTab() {
     }
   }
 
+  const handlePageChange = (newPage: number) => {
+    setPage(newPage)
+    // When changing page, scroll the database container back into view
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const container = document.querySelector('.dbtab-container')
+      if (container && 'scrollIntoView' in container) {
+        ;(container as HTMLElement).scrollIntoView({ block: 'start', behavior: 'smooth' })
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      }
+    }
+  }
+
   const handleForceRefresh = async () => {
     if (Object.keys(selected).length === 0) {
       showNotification('error', 'Please select items to force refresh.')
@@ -600,6 +598,31 @@ export default function DatabaseTab() {
 
           </div>
 
+          {/* Top Pagination (mirrors bottom) */}
+          {(() => {
+            let totalPages
+            if (totalCached != null) {
+              totalPages = Math.max(1, Math.ceil(totalCached / limit))
+            } else {
+              totalPages = page + (hasMoreCached ? 1 : 0)
+            }
+            const showPagination = totalCached != null || hasMoreCached
+            if (!showPagination) return null
+            return (
+              <div className="dbtab-pagination" style={{ marginBottom: '8px' }}>
+                <div className="dbtab-pageinfo">
+                  Page {page} {hasMoreCached && '(more available)'}
+                  {submittedQuery && <span className="dbtab-search-indicator"> (filtered)</span>}
+                </div>
+                <Pagination
+                  currentPage={page}
+                  totalPages={totalPages}
+                  onPageChange={handlePageChange}
+                />
+              </div>
+            )
+          })()}
+
           {/* Data Table */}
           {visibleRows.length === 0 && !listQuery.isLoading && submittedQuery && (
             <div className="dbtab-empty-state">
@@ -666,7 +689,7 @@ export default function DatabaseTab() {
                 <Pagination
                   currentPage={page}
                   totalPages={totalPages}
-                  onPageChange={setPage}
+                  onPageChange={handlePageChange}
                 />
               </div>
             )

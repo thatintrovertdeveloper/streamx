@@ -572,6 +572,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	if ts.database == nil || len(records) == 0 {
 		return 0, nil
 	}
+
 	// Build normalized key
 	var cacheKey string
 	if contentType == "movie" {
@@ -581,11 +582,42 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	} else if season > 0 {
 		cacheKey = fmt.Sprintf("series_%s_%d", imdbID, season)
 	} else {
-		// For series without season/episode info, skip persistence
-		// Episode-specific entries should be used instead via PersistResultsByEpisode
+		// For series without season/episode info, skip persistence.
+		// Episode-specific entries should be used instead via PersistResultsByEpisode.
 		log.Debugf("PersistResults: Skipping ambiguous series-level cache for %s (use PersistResultsByEpisode instead)", imdbID)
 		return 0, nil
 	}
+
+	// For movies, merge existing cached torrents (if any) with newly found ones
+	// before applying filtering and pruning, so we don't lose good historical torrents
+	// when indexers are offline or return worse sets.
+	if contentType == "movie" && ts.database != nil {
+		if existingData, err := ts.database.GetTorrentResults(cacheKey); err == nil && len(existingData) > 0 {
+			var existingCanonical []appmodel.CachedStreamRecord
+			if jsonErr := json.Unmarshal(existingData, &existingCanonical); jsonErr == nil && len(existingCanonical) > 0 {
+				merged := make([]*StreamRecord, 0, len(existingCanonical)+len(records))
+				for _, cr := range existingCanonical {
+					if cr.Torrent == nil || cr.MetaInfo == nil || cr.TitleInfo == nil {
+						continue
+					}
+					merged = append(merged, &StreamRecord{
+						ContentType: contentType,
+						ID:          imdbID,
+						Season:      season,
+						Episode:     episode,
+						MetaInfo:    cr.MetaInfo,
+						TitleInfo:   cr.TitleInfo,
+						Torrent:     cr.Torrent,
+					})
+				}
+				merged = append(merged, records...)
+				records = merged
+				log.Debugf("PersistResults: Merged %d existing torrents with %d new torrents for %s",
+					len(existingCanonical), len(records)-len(existingCanonical), cacheKey)
+			}
+		}
+	}
+
 	// Determine per-entry prune config (allow cache-level gating)
 	var entryMinSeeders int
 	var pruneTopN int
@@ -870,9 +902,40 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			continue
 		}
 
+		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, k.s, k.e)
+
+		// Merge existing cached torrents for this episode (if any) with newly found ones
+		// before applying filtering/pruning, so historical good torrents are not lost
+		// when indexers are offline or return worse results.
+		if ts.database != nil {
+			if existingData, err := ts.database.GetTorrentResults(cacheKey); err == nil && len(existingData) > 0 {
+				var existingCanonical []appmodel.CachedStreamRecord
+				if jsonErr := json.Unmarshal(existingData, &existingCanonical); jsonErr == nil && len(existingCanonical) > 0 {
+					merged := make([]*StreamRecord, 0, len(existingCanonical)+len(recs))
+					for _, cr := range existingCanonical {
+						if cr.Torrent == nil || cr.MetaInfo == nil || cr.TitleInfo == nil {
+							continue
+						}
+						merged = append(merged, &StreamRecord{
+							ContentType: contentType,
+							ID:          imdbID,
+							Season:      cr.Season,
+							Episode:     cr.Episode,
+							MetaInfo:    cr.MetaInfo,
+							TitleInfo:   cr.TitleInfo,
+							Torrent:     cr.Torrent,
+						})
+					}
+					merged = append(merged, recs...)
+					recs = merged
+					log.Debugf("PersistResultsByEpisode: Merged %d existing torrents with %d new torrents for %s",
+						len(existingCanonical), len(recs)-len(existingCanonical), cacheKey)
+				}
+			}
+		}
+
 		// Filter records for this episode (apply minSeeders)
 		validRecs := make([]*StreamRecord, 0, len(recs))
-		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, k.s, k.e)
 
 		// Get per-entry minSeeders
 		_, _, entryMinSeeders := 0, -1.0, -1

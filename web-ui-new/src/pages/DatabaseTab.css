@@ -193,3 +193,96 @@
   animation: dbtab-spin 0.9s linear infinite;
 }
 
+/* Responsive tweaks for smaller screens */
+@media (max-width: 1024px) {
+  .dbtab-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .dbtab-toolbar-left {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .dbtab-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dbtab-btn {
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+
+  .dbtab-pagination {
+    padding: 10px;
+  }
+
+  .dbtab-pageinfo {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 768px) {
+  .dbtab-search-form {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dbtab-input,
+  .dbtab-select {
+    font-size: 13px;
+    padding: 6px 10px;
+  }
+
+  .dbtab-primary-btn {
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+
+  .dbtab-toolbar {
+    padding: 10px;
+  }
+
+  .dbtab-pagination {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .dbtab-pageinfo {
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 600px) {
+  .dbtab-toolbar {
+    gap: 8px;
+  }
+
+  .dbtab-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dbtab-action-group {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .dbtab-btn {
+    width: 100%;
+    text-align: center;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .dbtab-primary-btn {
+    width: 100%;
+    text-align: center;
+  }
+}
+

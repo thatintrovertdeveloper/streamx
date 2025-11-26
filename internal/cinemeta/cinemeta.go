@@ -54,10 +54,11 @@ func NewWithDatabase(db *database.Database) *CineMeta {
 func newCineMeta(db *database.Database, ttl time.Duration) *CineMeta {
 	client := resty.New().
 		SetBaseURL("https://v3-cinemeta.strem.io").
-		SetTimeout(10 * time.Second).        // 10 second timeout
-		SetRetryCount(2).                    // Retry twice on failure
-		SetRetryWaitTime(1 * time.Second).   // Wait 1s between retries
-		SetRetryMaxWaitTime(3 * time.Second) // Max 3s wait between retries
+		// Use a tighter timeout and fewer retries so we fail fast when Cinemeta is slow/unavailable
+		SetTimeout(5 * time.Second).
+		SetRetryCount(2).                  // retry twice on failure (total 3 attempts)
+		SetRetryWaitTime(1 * time.Second). // wait 1s between retries
+		SetRetryMaxWaitTime(3 * time.Second)
 
 	if ttl <= 0 {
 		ttl = defaultSeriesCacheTTL
@@ -120,6 +121,7 @@ func (c *CineMeta) GetMovieById(id string) (*model.MetaInfo, error) {
 
 func (c *CineMeta) GetSeriesById(id string) (*model.MetaInfo, error) {
 	log.Infof("CineMeta.GetSeriesById: id=%s", id)
+
 	if meta := c.getSeriesMetadataFromCache(id); meta != nil {
 		return meta, nil
 	}
@@ -185,21 +187,8 @@ func (c *CineMeta) getSeriesMetadataFromCache(id string) *model.MetaInfo {
 	}
 
 	cacheKey := fmt.Sprintf("cinemeta_series_%s", id)
-	data, createdAt, err := c.database.GetMetadataWithTimestamp(cacheKey)
+	data, err := c.database.GetMetadata(cacheKey)
 	if err != nil {
-		return nil
-	}
-
-	c.cacheMu.RLock()
-	maxAge := c.seriesMaxAge
-	c.cacheMu.RUnlock()
-	if maxAge <= 0 {
-		maxAge = defaultSeriesMetadataMaxAge
-	}
-
-	if time.Since(createdAt) > maxAge {
-		log.Debugf("CineMeta: Cached series metadata for %s expired (%v old)", id, time.Since(createdAt))
-		_ = c.database.DeleteMetadata(cacheKey)
 		return nil
 	}
 

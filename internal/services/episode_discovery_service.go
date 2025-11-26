@@ -892,15 +892,21 @@ func (s *EpisodeDiscoveryService) convertEpisodesToTorrentCache(seriesID string,
 		if title == "" {
 			title = seriesID
 		}
-		// Get year from first record's MetaInfo if available, otherwise fetch from Cinemeta
+		// Get year from first record's MetaInfo if available, otherwise try Cinemeta first, then DB
 		year := 0
 		if len(kept) > 0 && kept[0].MetaInfo != nil {
 			year = kept[0].MetaInfo.FromYear
 		}
+		// Try Cinemeta first (authoritative when available)
 		if year == 0 && s.cinemetaClient != nil && seriesID != "" {
-			metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
-			if err == nil && metaInfo != nil {
+			if metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID); err == nil && metaInfo != nil && metaInfo.FromYear > 0 {
 				year = metaInfo.FromYear
+			}
+		}
+		// Fallback: use existing torrent cache year from DB if Cinemeta is unavailable or missing
+		if year == 0 && s.database != nil && seriesID != "" {
+			if dbYear, err := s.database.GetTorrentCacheYearByIMDB(seriesID, "series"); err == nil && dbYear > 0 {
+				year = dbYear
 			}
 		}
 		cacheKey := fmt.Sprintf("series_%s_%d_%d", seriesID, season, ep)
@@ -929,11 +935,16 @@ func (s *EpisodeDiscoveryService) buildSeasonRecordsFromProwlarr(seriesID string
 		title = seriesID
 	}
 
-	// Get series year from Cinemeta
+	// Get series year from Cinemeta first, then DB as a fallback
 	var seriesYear int
 	if s.cinemetaClient != nil && seriesID != "" {
-		if metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID); err == nil && metaInfo != nil {
+		if metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID); err == nil && metaInfo != nil && metaInfo.FromYear > 0 {
 			seriesYear = metaInfo.FromYear
+		}
+	}
+	if seriesYear == 0 && s.database != nil && seriesID != "" {
+		if dbYear, err := s.database.GetTorrentCacheYearByIMDB(seriesID, "series"); err == nil && dbYear > 0 {
+			seriesYear = dbYear
 		}
 	}
 
@@ -1344,12 +1355,16 @@ func (s *EpisodeDiscoveryService) forceRefreshSeasonCache(seriesID string, seaso
 		}
 	}
 
-	// Get series year from Cinemeta once (same for all episodes)
+	// Get series year from Cinemeta first, then DB once (same for all episodes)
 	year := 0
 	if s.cinemetaClient != nil && seriesID != "" {
-		metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID)
-		if err == nil && metaInfo != nil {
+		if metaInfo, err := s.cinemetaClient.GetSeriesById(seriesID); err == nil && metaInfo != nil && metaInfo.FromYear > 0 {
 			year = metaInfo.FromYear
+		}
+	}
+	if year == 0 && s.database != nil && seriesID != "" {
+		if dbYear, err := s.database.GetTorrentCacheYearByIMDB(seriesID, "series"); err == nil && dbYear > 0 {
+			year = dbYear
 		}
 	}
 

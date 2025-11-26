@@ -133,7 +133,8 @@ export default function TraktSearchTab() {
       try {
         // Extract values from queryKey to ensure we use the latest values (avoid closure issues)
         console.log('DEBUG: queryFn queryKey:', queryKey)
-        const [, currentMode, currentSubmittedQuery, currentContentType, currentPage, currentYears, currentGenres, currentLanguages, currentRatings] = queryKey as [string, string, string, string, number, string, string, string, string]
+        const [, currentMode, currentSubmittedQuery, currentContentType, currentPage, currentYears, currentGenres, currentLanguages, currentRatings, currentSelectedSources] =
+          queryKey as [string, string, string, string, number, string, string, string, string, string]
         
         // Log all state values at the start of queryFn
         console.log('DEBUG: queryFn extracted values - years:', currentYears, 'genres:', currentGenres, 'languages:', currentLanguages, 'ratings:', currentRatings, 'contentType:', currentContentType, 'mode:', currentMode, 'submittedQuery:', currentSubmittedQuery)
@@ -148,7 +149,7 @@ export default function TraktSearchTab() {
           mode: currentMode, // Pass mode to backend: 'search', 'trending', or empty for popular
           page: currentPage,
           limit: 52, // Fetch only current page items
-          sources: selectedSources,
+          sources: currentSelectedSources ? currentSelectedSources.split(',').filter(Boolean) : selectedSources,
         }
         
         // Add filter parameters for all modes (filters are applied client-side to popular/trending)
@@ -165,13 +166,12 @@ export default function TraktSearchTab() {
         
         if (shouldUseDatabase) {
           // Use precached database for filtering (fast, lots of entries, same format)
-          // Only show cached entries when filtering from database
           console.log('DEBUG: Using precached database for filtering')
           console.log('DEBUG: Filter values - years:', currentYears, 'genres:', currentGenres, 'languages:', currentLanguages, 'ratings:', currentRatings, 'contentType:', currentContentType)
           const precacheParams: any = {
-            has_cache: 'true', // Only show cached entries when filtering from database
-            limit: 100, // UI pagination
-            offset: (currentPage - 1) * 100,
+            // Return all matching entries; pagination is handled client-side
+            limit: 10000,
+            offset: 0,
             sort_by: 'rating',
             sort_order: 'desc'
           }
@@ -264,8 +264,13 @@ export default function TraktSearchTab() {
             })
           }
 
-        console.log('DEBUG: Returning transformed items, count:', transformedItems.length)
-        return { items: transformedItems }
+          // Only keep items that have BOTH TMDB and IMDB IDs (required for proper artwork / metadata and precache)
+          transformedItems = transformedItems.filter(
+            (item: any) => !!item.tmdb_id && !!item.imdb_id
+          )
+
+          console.log('DEBUG: Returning transformed items with tmdb_id+imdb_id only, count:', transformedItems.length)
+          return { items: transformedItems }
         } else {
           // Handle case when res.data is falsy
           return { items: [] }
@@ -426,8 +431,10 @@ export default function TraktSearchTab() {
     navigate('/database', { state: navigationState })
   }
 
-  // Use items directly from API response (server-side pagination)
-  const results = (searchQuery.data as TraktSearchResponse | undefined)?.items || []
+  // Use items directly from API response (server-side pagination), but only keep entries that have BOTH TMDB and IMDB IDs
+  const results = ((searchQuery.data as TraktSearchResponse | undefined)?.items || []).filter(
+    (item) => !!item.tmdb_id && !!item.imdb_id
+  )
   const movies = results.filter(item => item.type === 'movie')
   const series = results.filter(item => item.type === 'series')
 
@@ -465,6 +472,19 @@ export default function TraktSearchTab() {
     }
   }
 
+  const handlePageChange = (nextPage: number) => {
+    setPage(nextPage)
+    // When changing page, scroll the discovery view back to the top
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const container = document.querySelector('.trakt-search-tab')
+      if (container && 'scrollIntoView' in container) {
+        ;(container as HTMLElement).scrollIntoView({ block: 'start', behavior: 'smooth' })
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      }
+    }
+  }
+
   const getCacheButtonText = (item: TraktResult) => {
     return item.has_cache ? 'Already Cached' : 'Pre-cache'
   }
@@ -473,24 +493,7 @@ export default function TraktSearchTab() {
     return item.has_cache ? 'btn-secondary' : 'btn-success'
   }
 
-  const getCacheStatusText = (item: TraktResult) => {
-    if (!item.has_cache) return ''
-    
-    // Always show simple message - ignore cache_status field content completely
-    // For series, show simple "episodes cached" message
-    if (item.type === 'series') {
-      return '✅ Episodes cached'
-    }
-    
-    // For movies, show simple cached message
-    return '✅ Cached'
-  }
-
-  const getCacheStatusClass = (item: TraktResult) => {
-    if (!item.has_cache) return ''
-    // Always return 'full' for cached items (no partial/full distinction)
-    return 'full'
-  }
+  // Cache status badges are no longer shown in the UI
 
   const renderItemCard = (item: TraktResult) => {
     const key = `${item.type}:${item.imdb_id || item.title}`
@@ -584,11 +587,6 @@ export default function TraktSearchTab() {
               </button>
             )}
           </div>
-          {item.has_cache && (
-            <div className={`cache-status ${getCacheStatusClass(item)}`}>
-              {getCacheStatusText(item)}
-            </div>
-          )}
         </div>
       </div>
     )
@@ -644,7 +642,7 @@ export default function TraktSearchTab() {
           </button>
         </form>
 
-        <div className="filter-controls">
+          <div className="filter-controls">
           <div className="source-selector" style={{ marginRight: '10px', display: 'inline-flex', alignItems: 'center' }}>
             <label style={{ marginRight: '8px', fontSize: '14px' }}>Sources:</label>
             <label style={{ marginRight: '12px', cursor: 'pointer' }}>
@@ -813,7 +811,7 @@ export default function TraktSearchTab() {
             </div>
           )}
 
-          {/* Pagination Controls */}
+          {/* Pagination (bottom only) */}
           {searchQuery.data && (
             <div className="pagination-section">
               <div className="pagination-info">
@@ -825,7 +823,7 @@ export default function TraktSearchTab() {
               <div className="pagination-controls">
                 <button
                   className="pagination-btn"
-                  onClick={() => setPage(Math.max(1, page - 1))}
+                  onClick={() => handlePageChange(Math.max(1, page - 1))}
                   disabled={page <= 1 || searchQuery.isLoading}
                 >
                   ← Previous
@@ -835,7 +833,7 @@ export default function TraktSearchTab() {
                 </span>
                 <button
                   className="pagination-btn"
-                  onClick={() => setPage(page + 1)}
+                  onClick={() => handlePageChange(page + 1)}
                   disabled={searchQuery.isLoading || results.length < 52}
                 >
                   Next →

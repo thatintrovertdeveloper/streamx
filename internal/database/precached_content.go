@@ -205,19 +205,8 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 			}
 		}
 
-		// Delete items that are no longer in this category (stale items)
-		// Only delete if we have IMDB IDs to track (otherwise we risk deleting everything)
-		if len(upsertedIDs) > 0 {
-			for imdbID, dbID := range existingIDs {
-				if !upsertedIDs[imdbID] {
-					// This item is no longer in the category - delete it
-					_, err := pcm.db.Exec(`DELETE FROM precached_content WHERE id = $1`, dbID)
-					if err != nil {
-						log.Warnf("Failed to delete stale item %s: %v", imdbID, err)
-					}
-				}
-			}
-		}
+		// Keep existing items instead of deleting anything that is not in the latest batch.
+		// This allows nightly precache runs to accumulate entries over time up to the global target (e.g. 10k+).
 
 		log.Infof("Upserted %d items for %s %s (updated: %d, new: %d, failed: %d)",
 			len(groupItems), contentType, category,

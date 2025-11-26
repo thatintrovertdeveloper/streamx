@@ -3,7 +3,6 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -2683,59 +2682,21 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 		log.Infof("Trakt Service: Cache statistics after pre-cache - %v", stats)
 	}
 
-	// Trigger comprehensive Full DB Prune after nightly precache completes
-	// Use the same endpoint as the settings UI button (/cache/prune-apply)
-	log.Info("Trakt Service: Triggering comprehensive Full DB Prune after nightly precache")
-
-	// Create a channel to wait for the prune job to complete
-	pruneDone := make(chan error, 1)
-
-	// Use worker pool to make HTTP request to the prune endpoint
-	job := utils.NewSimpleJob("full_db_prune", func() error {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Errorf("Trakt Service: Panic in Full DB Prune HTTP request: %v", r)
-				pruneDone <- r.(error)
-			}
-		}()
-
-		log.Info("Trakt Service: Making HTTP request to /cache/prune-apply endpoint")
-
-		// Make HTTP request to the same endpoint the UI button uses
-		// This ensures we use exactly the same logic and configuration
-		resp, err := http.Post("http://localhost:7000/cache/prune-apply", "application/json", nil)
-		if err != nil {
-			log.Errorf("Trakt Service: Failed to call /cache/prune-apply endpoint: %v", err)
-			pruneDone <- err
-			return err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != 202 {
-			err := fmt.Errorf("prune endpoint returned status %d", resp.StatusCode)
-			log.Errorf("Trakt Service: %v", err)
-			pruneDone <- err
-			return err
+	// Trigger comprehensive Full DB Prune after nightly precache completes.
+	// Call the optimization service directly instead of going through HTTP,
+	// so failures here can't be hidden by worker pool / HTTP issues.
+	if ts.cacheOptimizationService != nil {
+		topN := 0
+		if ts.cacheService != nil {
+			topN = ts.cacheService.GetDefaultPruneTopN()
 		}
 
-		log.Info("Trakt Service: Full DB Prune HTTP request completed successfully")
-		pruneDone <- nil
-		return nil
-	}, nil)
-
-	if err := ts.workerPool.SubmitJob(job); err != nil {
-		log.Errorf("Trakt Service: Failed to submit Full DB Prune HTTP request job: %v", err)
+		log.Infof("Trakt Service: Starting Full DB Prune after nightly precache (topN=%d)", topN)
+		ts.cacheOptimizationService.OptimizeCacheWithTopN(topN)
+		ts.cacheOptimizationService.CleanupUnrelatedTorrents()
+		log.Info("Trakt Service: Full DB Prune after nightly precache completed")
 	} else {
-		log.Info("Trakt Service: Full DB Prune HTTP request job submitted successfully to worker pool")
-
-		// Wait for the prune job to complete before declaring nightly precache as fully finished
-		log.Info("Trakt Service: Waiting for Full DB Prune to complete...")
-		pruneErr := <-pruneDone
-		if pruneErr != nil {
-			log.Errorf("Trakt Service: Full DB Prune completed with error: %v", pruneErr)
-		} else {
-			log.Info("Trakt Service: Full DB Prune completed successfully")
-		}
+		log.Warn("Trakt Service: CacheOptimizationService unavailable, skipping post-nightly Full DB Prune")
 	}
 
 	log.Info("Trakt Service: Nightly precache process (including prune) fully completed")
