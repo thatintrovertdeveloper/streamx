@@ -30,6 +30,32 @@ type CacheRequestService struct {
 	tmdbAPIKey     string // TMDB API key for looking up TMDB IDs
 }
 
+// resolveYearForCaching enforces a best-effort year for validation:
+// 1) use provided year if >0
+// 2) otherwise, try metadata service (via torrentService) using IMDB ID
+// 3) finally, extract year from title as a fallback
+func (s *CacheRequestService) resolveYearForCaching(imdbID, contentType, title string, year int) int {
+	if year > 0 {
+		return year
+	}
+
+	// Try metadata service via TorrentService (if wired)
+	if s.torrentService != nil && s.torrentService.metadataService != nil && imdbID != "" {
+		if meta, err := s.torrentService.metadataService.FetchMetaInfo(contentType, imdbID); err == nil && meta != nil && meta.FromYear > 0 {
+			return meta.FromYear
+		}
+	}
+
+	// Fallback: extract from title
+	if title != "" {
+		if extracted := s.extractYearFromTitle(title); extracted > 0 {
+			return extracted
+		}
+	}
+
+	return 0
+}
+
 // SetUserData sets the global user data (defaults) for caching filters
 func (s *CacheRequestService) SetUserData(ud UserDataInterface) {
 	if ud == nil {
@@ -443,7 +469,8 @@ func (s *CacheRequestService) processCacheRequestAsyncForce(result *CacheRequest
 
 // performCaching performs the actual content caching
 func (s *CacheRequestService) performCaching(imdbID, title, contentType string, year int) (int, error) {
-	log.Debugf("Cache Request: Caching %s %s (%s) with year=%d", contentType, title, imdbID, year)
+	year = s.resolveYearForCaching(imdbID, contentType, title, year)
+	log.Debugf("Cache Request: Caching %s %s (%s) with resolved year=%d", contentType, title, imdbID, year)
 
 	// Defensive: ensure we have a Prowlarr client before performing searches.
 	if s.prowlarr == nil {
@@ -692,7 +719,8 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 
 // performCachingForce performs the actual content caching with force refresh (bypasses existing cache check)
 func (s *CacheRequestService) performCachingForce(imdbID, title, contentType string, year int) (int, error) {
-	log.Debugf("Cache Request: Force refreshing cache for %s %s (%s)", contentType, title, imdbID)
+	year = s.resolveYearForCaching(imdbID, contentType, title, year)
+	log.Debugf("Cache Request: Force refreshing cache for %s %s (%s) with resolved year=%d", contentType, title, imdbID, year)
 
 	// Defensive: ensure we have a Prowlarr client before performing searches.
 	if s.prowlarr == nil {

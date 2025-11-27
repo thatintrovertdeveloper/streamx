@@ -358,10 +358,11 @@ export default function SettingsTab() {
     setRefreshPrecacheDialogOpen(false)
     setRefreshPrecacheWorking(true)
     try {
-      await api.post('/api/precache/refresh-entries?limit=5000')
-      setToast('Precached entries refresh triggered (runs in background).')
+      // Trigger full discovery precache for all categories/types
+      await api.post('/api/precache/all')
+      setToast('Full discovery metadata precache triggered (runs in background).')
     } catch (error) {
-      setToast('Failed to trigger refresh precached entries. Please try again.')
+      setToast('Failed to trigger discovery precache. Please try again.')
     } finally {
       setRefreshPrecacheWorking(false)
     }

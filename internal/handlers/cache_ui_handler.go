@@ -1346,7 +1346,6 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 
 		log.Infof("Cache UI: Redirecting series refresh to IMDB-based search for %s (%s)", seriesTitle, seriesIMDB)
 
-
 		// Run the refresh in background since this is a force refresh
 		go func() {
 			if _, err := h.cacheRequestService.ProcessCacheRequestForce(services.CacheRequest{
@@ -1377,9 +1376,14 @@ func (h *CacheUIHandler) HandleRefreshCacheKey(c *fiber.Ctx) error {
 		})
 	}
 
-	// Parse the existing data to get metadata
+	// Parse the existing data to get metadata (support both array and wrapper formats)
 	var cachedRecords []appmodel.CachedStreamRecord
-	if err := json.Unmarshal(existingData, &cachedRecords); err != nil {
+	var wrapper struct {
+		Records []appmodel.CachedStreamRecord `json:"records"`
+	}
+	if err := json.Unmarshal(existingData, &wrapper); err == nil && len(wrapper.Records) > 0 {
+		cachedRecords = wrapper.Records
+	} else if err := json.Unmarshal(existingData, &cachedRecords); err != nil {
 		log.Errorf("Cache UI: Failed to parse cached data for %s: %v", cacheKey, err)
 		return c.Status(500).JSON(fiber.Map{
 			"error": "Failed to parse existing cache data",
@@ -3440,7 +3444,6 @@ func (h *CacheUIHandler) HandleDebugKeys(c *fiber.Ctx) error {
 }
 
 // Helper methods for data parsing and normalization
-
 
 // normalizeIMDBID ensures consistent IMDB ID format with "tt" prefix
 func (h *CacheUIHandler) normalizeIMDBID(imdbID string) string {

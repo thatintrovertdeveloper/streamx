@@ -66,13 +66,36 @@ func (ps *PrecacheService) StartScheduler(ctx context.Context) {
 		return
 	}
 
-	log.Info("Starting precache scheduler")
+	log.Info("Starting precache scheduler (daily at 00:00)")
 	go ps.schedulerLoop(ctx)
 }
 
-// schedulerLoop runs the periodic precache operations
+// schedulerLoop runs the periodic precache operations once per day at 00:00 (server local time)
 func (ps *PrecacheService) schedulerLoop(ctx context.Context) {
-	ticker := time.NewTicker(ps.scheduleInterval)
+	// Align first run to the next midnight (00:00) in server local time
+	now := time.Now()
+	nextMidnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
+	if now.Hour() == 0 && now.Minute() == 0 {
+		// If we happen to start exactly at midnight, run today
+		nextMidnight = now
+	}
+
+	delay := time.Until(nextMidnight)
+	log.Infof("Precache scheduler: next run scheduled for %v (in %v)", nextMidnight.Format("2006-01-02 15:04:05"), delay)
+
+	select {
+	case <-ctx.Done():
+		log.Info("Precache scheduler stopped before first run")
+		return
+	case <-time.After(delay):
+		// fall through to first run
+	}
+
+	// Perform the first daily run
+	ps.runScheduledPrecache(ctx)
+
+	// Then repeat every 24 hours
+	ticker := time.NewTicker(24 * time.Hour)
 	defer ticker.Stop()
 
 	for {
@@ -81,20 +104,29 @@ func (ps *PrecacheService) schedulerLoop(ctx context.Context) {
 			log.Info("Precache scheduler stopped")
 			return
 		case <-ticker.C:
-			if time.Since(ps.lastScheduledRun) >= ps.scheduleInterval {
-				log.Info("Running scheduled precache")
-				if err := ps.PrecacheAllContent(ctx); err != nil {
-					log.Errorf("Scheduled precache failed: %v", err)
-				} else {
-					ps.lastScheduledRun = time.Now()
-				}
-
-				// Also refresh cache status after precache
-				if err := ps.RefreshCacheStatus(); err != nil {
-					log.Errorf("Scheduled cache status refresh failed: %v", err)
-				}
-			}
+			ps.runScheduledPrecache(ctx)
 		}
+	}
+}
+
+// runScheduledPrecache performs one scheduled precache + cache-status refresh
+func (ps *PrecacheService) runScheduledPrecache(ctx context.Context) {
+	// Simple guard using lastScheduledRun to avoid accidental double-runs
+	if !ps.lastScheduledRun.IsZero() && time.Since(ps.lastScheduledRun) < 12*time.Hour {
+		log.Infof("Precache scheduler: last run was %v ago (<12h), skipping duplicate run", time.Since(ps.lastScheduledRun))
+		return
+	}
+
+	log.Info("Running scheduled precache (UI discovery entries)")
+	if err := ps.PrecacheAllContent(ctx); err != nil {
+		log.Errorf("Scheduled precache failed: %v", err)
+	} else {
+		ps.lastScheduledRun = time.Now()
+	}
+
+	// Also refresh cache status after precache
+	if err := ps.RefreshCacheStatus(); err != nil {
+		log.Errorf("Scheduled cache status refresh failed: %v", err)
 	}
 }
 

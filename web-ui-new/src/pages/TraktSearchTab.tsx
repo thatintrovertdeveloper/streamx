@@ -159,6 +159,7 @@ export default function TraktSearchTab() {
         if (currentRatings?.trim()) searchParams.ratings = currentRatings.trim()
         
         let res
+        const PAGE_SIZE = 52
         // Architecture: When filtering without query, use cached database for fast results
         // When searching with query, use live APIs for fresh results
         const shouldUseDatabase = currentHasActiveFilters && !currentSubmittedQuery
@@ -207,16 +208,20 @@ export default function TraktSearchTab() {
         if (res.data) {
           let items = []
           let skipTransformation = false
+          let totalFromApi: number | undefined
 
           // Precache endpoint returns items in TraktResult format (already compatible)
           // unifiedSearch returns items in DiscoveryItem format (also compatible)
           if (res.data.items && Array.isArray(res.data.items)) {
             items = res.data.items
             skipTransformation = true // Both formats are already compatible
+            totalFromApi = typeof res.data.total === 'number' ? res.data.total : res.data.items.length
           } else if (res.data.movies) {
             items = res.data.movies
+            totalFromApi = typeof res.data.total === 'number' ? res.data.total : res.data.movies.length
           } else if (res.data.shows) {
             items = res.data.shows
+            totalFromApi = typeof res.data.total === 'number' ? res.data.total : res.data.shows.length
           }
 
           // Transform the data to match expected format (skip if already in correct format)
@@ -269,11 +274,29 @@ export default function TraktSearchTab() {
             (item: any) => !!item.tmdb_id && !!item.imdb_id
           )
 
-          console.log('DEBUG: Returning transformed items with tmdb_id+imdb_id only, count:', transformedItems.length)
-          return { items: transformedItems }
+          const total = typeof totalFromApi === 'number' ? totalFromApi : transformedItems.length
+
+          // When using the precache (database) flow, we fetch a large result set once
+          // and handle pagination on the client so that changing pages shows new items.
+          if (shouldUseDatabase) {
+            const start = (currentPage - 1) * PAGE_SIZE
+            const end = start + PAGE_SIZE
+            const pagedItems = transformedItems.slice(start, end)
+            console.log(
+              'DEBUG: Returning paged precache items',
+              'page:', currentPage,
+              'pageSize:', PAGE_SIZE,
+              'total:', total,
+              'itemsOnPage:', pagedItems.length
+            )
+            return { ...(res.data as any), items: pagedItems }
+          }
+
+          console.log('DEBUG: Returning transformed items with tmdb_id+imdb_id only, count:', transformedItems.length, 'total:', total)
+          return { ...(res.data as any), items: transformedItems }
         } else {
           // Handle case when res.data is falsy
-          return { items: [] }
+          return { items: [] } as any
         }
       } catch (error) {
         showNotification('error', 'Failed to search Trakt. Please try again.')
@@ -435,6 +458,9 @@ export default function TraktSearchTab() {
   const results = ((searchQuery.data as TraktSearchResponse | undefined)?.items || []).filter(
     (item) => !!item.tmdb_id && !!item.imdb_id
   )
+  const PAGE_SIZE = 52
+  const totalItems = (searchQuery.data as any)?.total as number | undefined
+  const hasNextPage = totalItems != null ? page * PAGE_SIZE < totalItems : results.length === PAGE_SIZE
   const movies = results.filter(item => item.type === 'movie')
   const series = results.filter(item => item.type === 'series')
 
@@ -793,6 +819,14 @@ export default function TraktSearchTab() {
 
       {results.length > 0 && (
         <div className="results-section">
+          {typeof totalItems === 'number' && (
+            <div className="results-summary">
+              <span>
+                Total matches in precache for current filters: <strong>{totalItems}</strong>
+              </span>
+            </div>
+          )}
+
           {movies.length > 0 && (
             <div className="results-group">
               <h3 className="group-title">Movies ({movies.length})</h3>
@@ -817,7 +851,7 @@ export default function TraktSearchTab() {
               <div className="pagination-info">
                 <span>
                   Page {page}
-                  {` (${results.length} items on this page)`}
+                  {` (${results.length} items on this page${typeof totalItems === 'number' ? ` of ${totalItems} total` : ''})`}
                 </span>
               </div>
               <div className="pagination-controls">
@@ -834,7 +868,7 @@ export default function TraktSearchTab() {
                 <button
                   className="pagination-btn"
                   onClick={() => handlePageChange(page + 1)}
-                  disabled={searchQuery.isLoading || results.length < 52}
+                  disabled={searchQuery.isLoading || !hasNextPage}
                 >
                   Next →
                 </button>
