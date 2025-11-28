@@ -16,6 +16,10 @@ import (
 const (
 	moviesCategory = "2000"
 	tvCategory     = "5000"
+	// DefaultSearchLimit is the default number of results to fetch per search
+	DefaultSearchLimit = 1000
+	// MaxSearchLimit is the maximum limit supported by Prowlarr API per request
+	MaxSearchLimit = 1000
 )
 
 // maskAPIKey masks API keys for logging
@@ -104,7 +108,7 @@ func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torren
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", strconv.Itoa(DefaultSearchLimit)).
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -150,7 +154,7 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 		SetQueryParam("query", searchQuery).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", strconv.Itoa(DefaultSearchLimit)).
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -188,7 +192,19 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 
 // SearchMoviesTorrentsAllIndexers searches for movies across all enabled indexers in one API call
 func (j *Prowlarr) SearchMoviesTorrentsAllIndexers(name string) ([]*Torrent, error) {
-	log.Infof("Prowlarr: Starting movie search for '%s' across all indexers", name)
+	return j.SearchMoviesTorrentsAllIndexersWithLimit(name, DefaultSearchLimit)
+}
+
+// SearchMoviesTorrentsAllIndexersWithLimit searches for movies across all enabled indexers with a custom limit
+func (j *Prowlarr) SearchMoviesTorrentsAllIndexersWithLimit(name string, limit int) ([]*Torrent, error) {
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+
+	log.Infof("Prowlarr: Starting movie search for '%s' across all indexers (limit: %d)", name, limit)
 
 	result := []*Torrent{}
 	resp, err := j.client.
@@ -196,7 +212,7 @@ func (j *Prowlarr) SearchMoviesTorrentsAllIndexers(name string) ([]*Torrent, err
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", strconv.Itoa(limit)).
 		// Omit indexerIds to search all enabled indexers
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -233,7 +249,19 @@ func (j *Prowlarr) SearchMoviesTorrentsAllIndexers(name string) ([]*Torrent, err
 
 // SearchSeriesTorrentsAllIndexers searches for series across all enabled indexers in one API call
 func (j *Prowlarr) SearchSeriesTorrentsAllIndexers(name string) ([]*Torrent, error) {
-	log.Infof("Prowlarr: Starting series search for '%s' across all indexers", name)
+	return j.SearchSeriesTorrentsAllIndexersWithLimit(name, DefaultSearchLimit)
+}
+
+// SearchSeriesTorrentsAllIndexersWithLimit searches for series across all enabled indexers with a custom limit
+func (j *Prowlarr) SearchSeriesTorrentsAllIndexersWithLimit(name string, limit int) ([]*Torrent, error) {
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+
+	log.Infof("Prowlarr: Starting series search for '%s' across all indexers (limit: %d)", name, limit)
 
 	result := []*Torrent{}
 	resp, err := j.client.
@@ -241,7 +269,7 @@ func (j *Prowlarr) SearchSeriesTorrentsAllIndexers(name string) ([]*Torrent, err
 		SetQueryParam("query", name).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", strconv.Itoa(limit)).
 		// Omit indexerIds to search all enabled indexers
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -285,7 +313,7 @@ func (j *Prowlarr) SearchMoviesTorrents(indexer *Indexer, name string) ([]*Torre
 		SetQueryParam("query", name).
 		SetQueryParam("categories", moviesCategory).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", strconv.Itoa(DefaultSearchLimit)).
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -330,7 +358,7 @@ func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torre
 		SetQueryParam("query", name).
 		SetQueryParam("categories", tvCategory).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", strconv.Itoa(DefaultSearchLimit)).
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")

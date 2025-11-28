@@ -730,45 +730,12 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 			search["cache"] = map[string]interface{}{}
 		}
 		add.SetDefaultSearchSettings(search)
-		// If pruneTopN provided in YAML, set cache service default
-		// Check cache section first, then search section for backward compatibility
-		pruneTopNFound := false
-		if cache, ok := yamlCfg["cache"].(map[string]interface{}); ok {
-			if v, ok := cache["pruneTopN"].(int); ok && v > 0 {
-				if add.GetCacheService() != nil {
-					add.GetCacheService().SetDefaultPruneTopN(v)
-					log.Infof("Applied pruneTopN=%d from YAML cache section to CacheService", v)
-					pruneTopNFound = true
-				}
-			} else if v, ok := cache["pruneTopN"].(string); ok && v != "" {
-				if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
-					add.GetCacheService().SetDefaultPruneTopN(n)
-					log.Infof("Applied pruneTopN=%d from YAML cache section to CacheService", n)
-					pruneTopNFound = true
-				}
-			}
-		}
-		// Backward compatibility: also check search section
-		if !pruneTopNFound {
-			if v, ok := search["pruneTopN"].(string); ok && v != "" {
-				if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
-					add.GetCacheService().SetDefaultPruneTopN(n)
-					log.Infof("Applied pruneTopN=%d from YAML search section to CacheService (backward compatibility)", n)
-				}
-			}
-		}
+		// pruneTopN and CacheMinSeeders are now handled by SetDefaultSearchSettings via FromYAMLConfig
+		// which reads from both search and cache sections
 		// If minScore provided in YAML, export to env as fallback for filtering
 		if v, ok := search["minScore"].(string); ok && v != "" {
 			os.Setenv("FILTER_MIN_SCORE", v)
 			log.Infof("Applied minScore=%s from YAML (env FILTER_MIN_SCORE)", v)
-		}
-
-		// If minSeeders provided in YAML, set cache service default min seeders
-		if v, ok := search["minSeeders"].(string); ok && v != "" {
-			if n, err := strconv.Atoi(v); err == nil && add.GetCacheService() != nil {
-				add.GetCacheService().SetDefaultMinSeeders(n)
-				log.Infof("Applied minSeeders=%d from YAML to CacheService", n)
-			}
 		}
 
 		// If forcedDiscoverySeasons provided in YAML, apply to episode discovery service

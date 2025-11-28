@@ -153,6 +153,34 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 				config.SearchTimeout = val
 			}
 		}
+
+		// PruneTopN from search section (backward compatibility)
+		if pruneTopN, ok := search["pruneTopN"].(string); ok {
+			if val, err := strconv.Atoi(pruneTopN); err == nil && val > 0 {
+				config.PruneTopN = val
+			}
+		} else if pruneTopN, ok := search["pruneTopN"].(int); ok && pruneTopN > 0 {
+			config.PruneTopN = pruneTopN
+		}
+
+		// MinScore from search section (backward compatibility)
+		if minScore, ok := search["minScore"].(string); ok {
+			if val, err := strconv.ParseFloat(minScore, 64); err == nil {
+				config.MinScore = val
+			}
+		} else if minScore, ok := search["minScore"].(float64); ok {
+			config.MinScore = minScore
+		}
+
+		// CacheMinSeeders from search section (backward compatibility - uses minSeeders if cacheMinSeeders not set)
+		// Note: CacheMinSeeders defaults to MinSeeders if not explicitly set
+		if cacheMinSeeders, ok := search["cacheMinSeeders"].(string); ok {
+			if val, err := strconv.Atoi(cacheMinSeeders); err == nil && val >= 0 {
+				config.CacheMinSeeders = val
+			}
+		} else if cacheMinSeeders, ok := search["cacheMinSeeders"].(int); ok && cacheMinSeeders >= 0 {
+			config.CacheMinSeeders = cacheMinSeeders
+		}
 	}
 
 	// Cache optimization settings
@@ -160,19 +188,39 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		if sortMethod, ok := cache["sortMethod"].(string); ok {
 			config.SortMethod = sortMethod
 		}
-		if pruneTopN, ok := cache["pruneTopN"].(int); ok {
+		// PruneTopN from cache section (takes precedence over search section)
+		if pruneTopN, ok := cache["pruneTopN"].(string); ok {
+			if val, err := strconv.Atoi(pruneTopN); err == nil && val > 0 {
+				config.PruneTopN = val
+			}
+		} else if pruneTopN, ok := cache["pruneTopN"].(int); ok && pruneTopN > 0 {
 			config.PruneTopN = pruneTopN
 		}
-		if minScore, ok := cache["minScore"].(float64); ok {
+		// MinScore from cache section (takes precedence over search section)
+		if minScore, ok := cache["minScore"].(string); ok {
+			if val, err := strconv.ParseFloat(minScore, 64); err == nil {
+				config.MinScore = val
+			}
+		} else if minScore, ok := cache["minScore"].(float64); ok {
 			config.MinScore = minScore
 		}
-		if cacheMinSeeders, ok := cache["cacheMinSeeders"].(int); ok {
+		// CacheMinSeeders from cache section (takes precedence over search section)
+		if cacheMinSeeders, ok := cache["cacheMinSeeders"].(string); ok {
+			if val, err := strconv.Atoi(cacheMinSeeders); err == nil && val >= 0 {
+				config.CacheMinSeeders = val
+			}
+		} else if cacheMinSeeders, ok := cache["cacheMinSeeders"].(int); ok && cacheMinSeeders >= 0 {
 			config.CacheMinSeeders = cacheMinSeeders
 		}
 	}
 
 	// Apply defaults for any missing values
 	config.ApplyDefaults()
+
+	// If CacheMinSeeders is still 0 (not set in YAML), default to MinSeeders
+	if config.CacheMinSeeders == 0 && config.MinSeeders > 0 {
+		config.CacheMinSeeders = config.MinSeeders
+	}
 
 	return config
 }

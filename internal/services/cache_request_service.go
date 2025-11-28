@@ -429,9 +429,17 @@ func (s *CacheRequestService) processCacheRequestAsync(result *CacheRequestResul
 	torrentCount, err := s.performCaching(result.IMDBID, result.Title, result.ContentType, result.Year)
 
 	if err != nil {
-		log.Warnf("Cache Request: Failed to cache %s: %v", result.RequestID, err)
-		result.Status = "failed"
-		result.Error = err.Error()
+		// Check if error is "content already cached" - treat as success
+		if err.Error() == "content already cached" {
+			log.Infof("Cache Request: Content already cached for %s - treating as success", result.RequestID)
+			result.Status = "completed"
+			result.TorrentCount = 0 // Already cached, no new torrents added
+			// Don't set error message for already-cached content
+		} else {
+			log.Warnf("Cache Request: Failed to cache %s: %v", result.RequestID, err)
+			result.Status = "failed"
+			result.Error = err.Error()
+		}
 	} else {
 		log.Debugf("Cache Request: Successfully cached %s with %d torrents", result.RequestID, torrentCount)
 		result.Status = "completed"

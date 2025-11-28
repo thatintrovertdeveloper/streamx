@@ -32,6 +32,9 @@ func (ud *UserData) GetPruneTopN() string     { return strconv.Itoa(ud.getUserCo
 func (ud *UserData) GetMinScore() string {
 	return strconv.FormatFloat(ud.getUserConfig().MinScore, 'f', 1, 64)
 }
+func (ud *UserData) GetCacheMinSeeders() string {
+	return strconv.Itoa(ud.getUserConfig().CacheMinSeeders)
+}
 
 // GetUserConfig returns the unified user configuration
 func (ud *UserData) GetUserConfig() *config.UserConfig {

@@ -106,14 +106,24 @@ func (c *CineMeta) GetMovieById(id string) (*model.MetaInfo, error) {
 
 	result := resp.Result().(*MovieInfoResponse)
 	year, _ := strconv.Atoi(result.Meta.Year)
-	imdbID, err := strconv.Atoi(strings.TrimPrefix(result.Meta.IMDBID, "tt"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse IMDB ID: %w", err)
+
+	// Parse IMDB ID, handling empty or invalid values gracefully
+	imdbID := uint(0)
+	if result.Meta.IMDBID != "" && strings.HasPrefix(result.Meta.IMDBID, "tt") {
+		if parsedID, err := strconv.Atoi(strings.TrimPrefix(result.Meta.IMDBID, "tt")); err == nil {
+			imdbID = uint(parsedID)
+		} else {
+			log.Warnf("CineMeta: Failed to parse IMDB ID '%s' for movie %s: %v", result.Meta.IMDBID, result.Meta.Name, err)
+		}
+	} else if result.Meta.IMDBID != "" {
+		log.Warnf("CineMeta: Invalid IMDB ID format '%s' for movie %s (expected 'tt' prefix)", result.Meta.IMDBID, result.Meta.Name)
+	} else {
+		log.Debugf("CineMeta: Missing IMDB ID for movie %s (ID: %s)", result.Meta.Name, id)
 	}
 
 	return &model.MetaInfo{
 		Name:     result.Meta.Name,
-		IMDBID:   uint(imdbID),
+		IMDBID:   imdbID,
 		FromYear: year,
 		ToYear:   year,
 	}, nil
@@ -142,14 +152,24 @@ func (c *CineMeta) GetSeriesById(id string) (*model.MetaInfo, error) {
 		fromYear, _ = strconv.Atoi(tokens[0])
 		toYear = fromYear
 	}
-	imdbID, err := strconv.Atoi(strings.TrimPrefix(result.Meta.IMDBID, "tt"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse IMDB ID: %w", err)
+
+	// Parse IMDB ID, handling empty or invalid values gracefully
+	imdbID := uint(0)
+	if result.Meta.IMDBID != "" && strings.HasPrefix(result.Meta.IMDBID, "tt") {
+		if parsedID, err := strconv.Atoi(strings.TrimPrefix(result.Meta.IMDBID, "tt")); err == nil {
+			imdbID = uint(parsedID)
+		} else {
+			log.Warnf("CineMeta: Failed to parse IMDB ID '%s' for series %s: %v", result.Meta.IMDBID, result.Meta.Name, err)
+		}
+	} else if result.Meta.IMDBID != "" {
+		log.Warnf("CineMeta: Invalid IMDB ID format '%s' for series %s (expected 'tt' prefix)", result.Meta.IMDBID, result.Meta.Name)
+	} else {
+		log.Debugf("CineMeta: Missing IMDB ID for series %s (ID: %s)", result.Meta.Name, id)
 	}
 
 	meta := &model.MetaInfo{
 		Name:     result.Meta.Name,
-		IMDBID:   uint(imdbID),
+		IMDBID:   imdbID,
 		FromYear: fromYear,
 		ToYear:   toYear,
 	}

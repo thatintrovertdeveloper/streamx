@@ -1013,7 +1013,8 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 				log.Infof("Addon: Updated CacheService with user PruneTopN setting: %d", n)
 			}
 		}
-		if v := defaults.GetMinSeeders(); v != "" {
+		// Use CacheMinSeeders from UserConfig, not MinSeeders
+		if v := defaults.GetCacheMinSeeders(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 				add.cacheService.SetUserCacheMinSeeders(n)
 				log.Infof("Addon: Updated CacheService with user CacheMinSeeders setting: %d", n)
@@ -1800,32 +1801,9 @@ func New(opts ...Option) *Addon {
 		log.Debugf("Addon: Set TMDB API key on cacheRequestService")
 	}
 
-	// Apply pruneTopN and cacheMinSeeders from YAML defaultUserData into CacheService
-	if addon.defaultUserData != nil && addon.cacheService != nil {
-		if v := addon.defaultUserData.GetPruneTopN(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				addon.cacheService.SetUserPruneTopN(n)
-				log.Infof("CacheService: Set user PruneTopN=%d from YAML", n)
-			}
-		}
-		if v := addon.defaultUserData.GetMinSeeders(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-				addon.cacheService.SetUserCacheMinSeeders(n)
-				log.Infof("CacheService: Set user CacheMinSeeders=%d from YAML", n)
-			}
-		}
-
-		// Set filtering pipeline on CacheService for unified filtering
-		pipeline := services.NewFilteringPipeline(&services.PipelineUserDataAdapter{Config: addon.defaultUserData.GetUserConfig()})
-		addon.cacheService.SetFilteringPipeline(pipeline)
-		log.Infof("Addon: Set filtering pipeline on CacheService for unified filtering")
-
-		// Set user config on CacheOptimizationService for consistent behavior
-		if addon.cacheOptimizationService != nil {
-			addon.cacheOptimizationService.SetUserConfig(addon.defaultUserData.GetUserConfig())
-			log.Debug("Addon: Set user config on CacheOptimizationService")
-		}
-	}
+	// Note: CacheService settings (pruneTopN, CacheMinSeeders, filtering pipeline) are set
+	// by SetDefaultSearchSettings() during configuration, not here. This function only
+	// propagates the Prowlarr client to services.
 
 	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering
 	if addon.defaultUserData != nil && addon.cacheUISetUserData != nil {
