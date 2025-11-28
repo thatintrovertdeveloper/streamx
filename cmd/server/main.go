@@ -817,6 +817,13 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 		cacheUIHandler.SetUserData(ud)
 	})
 
+	// If defaultUserData was already set during applyYAMLConfiguration (before callback was registered),
+	// manually set it on cacheUIHandler now that the handler is created
+	if defaultUserData := add.GetDefaultUserData(); defaultUserData != nil {
+		cacheUIHandler.SetUserData(defaultUserData)
+		log.Infof("Server: Propagated default user data to CacheRequestService after handler creation")
+	}
+
 	// Allow addon to propagate updated Prowlarr clients to the cache UI handler services
 	add.RegisterProwlarrPropagation(func(p *prowlarr.Prowlarr) {
 		cacheUIHandler.SetProwlarrClient(p)

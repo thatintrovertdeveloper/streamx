@@ -482,6 +482,7 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 	defer rows.Close()
 
 	var items []PrecachedContentItem
+	var itemsToUpdate []PrecachedContentItem // Items with changed cache status
 	var totalCount int
 
 	for rows.Next() {
@@ -521,6 +522,33 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 			}
 		}
 
+		// Store original cache status from database before checking
+		originalHasCache := item.HasCache
+
+		// Check cache status in real-time if IMDB ID is available
+		// This ensures cache status is always up-to-date when querying with filters
+		if item.IMDBID != nil && *item.IMDBID != "" {
+			// Normalize IMDB ID to ensure consistent format (tt + digits)
+			normalizedIMDBID := pcm.db.normalizeIMDBID(*item.IMDBID)
+			if normalizedIMDBID != "" {
+				cacheKey := ""
+				if item.ContentType == "series" {
+					cacheKey = fmt.Sprintf("series_%s", normalizedIMDBID)
+				} else {
+					cacheKey = fmt.Sprintf("movie_%s", normalizedIMDBID)
+				}
+				item.HasCache = pcm.HasTorrentResults(cacheKey)
+			} else {
+				// Invalid IMDB ID, set has_cache to false
+				item.HasCache = false
+			}
+		}
+
+		// Track items that need database update (cache status changed)
+		if item.HasCache != originalHasCache {
+			itemsToUpdate = append(itemsToUpdate, item)
+		}
+
 		items = append(items, item)
 	}
 
@@ -528,7 +556,45 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 		return nil, 0, fmt.Errorf("error iterating rows: %w", err)
 	}
 
+	// Asynchronously update database for items with changed cache status
+	if len(itemsToUpdate) > 0 {
+		go pcm.updateCacheStatusAsync(itemsToUpdate)
+	}
+
 	return items, totalCount, nil
+}
+
+// updateCacheStatusAsync asynchronously updates cache status for items in the database
+func (pcm *PrecachedContentManager) updateCacheStatusAsync(items []PrecachedContentItem) {
+	if len(items) == 0 {
+		return
+	}
+
+	// Process in batches to avoid overwhelming the database
+	batchSize := 50
+	batches := (len(items) + batchSize - 1) / batchSize
+
+	for i := 0; i < batches; i++ {
+		start := i * batchSize
+		end := start + batchSize
+		if end > len(items) {
+			end = len(items)
+		}
+
+		batch := items[start:end]
+		for _, item := range batch {
+			// Update only has_cache field for this item
+			updateQuery := `UPDATE precached_content 
+			                SET has_cache = $1, updated_at = CURRENT_TIMESTAMP
+			                WHERE id = $2`
+			_, err := pcm.db.Exec(updateQuery, item.HasCache, item.ID)
+			if err != nil {
+				log.Debugf("Failed to update cache status for item %d: %v", item.ID, err)
+			}
+		}
+	}
+
+	log.Debugf("Updated cache status for %d precached content items", len(items))
 }
 
 // DeleteOldContent removes content older than the specified duration

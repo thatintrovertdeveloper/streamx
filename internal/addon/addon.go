@@ -119,6 +119,11 @@ func (add *Addon) HasDefaultSearchSettings() bool {
 	return add.defaultUserData != nil
 }
 
+// GetDefaultUserData returns the default user data (if set)
+func (add *Addon) GetDefaultUserData() *UserData {
+	return add.defaultUserData
+}
+
 // Expose internal services to other packages that wire them (e.g. main -> handlers)
 func (add *Addon) GetDatabase() *database.Database             { return add.database }
 func (add *Addon) GetCacheService() *services.CacheService     { return add.cacheService }
