@@ -13,7 +13,7 @@ import (
 
 const (
 	traktBaseURL = "https://api.trakt.tv"
-	userAgent    = "StreamX/2.2.3"
+	userAgent    = "StreamX/3.2.0"
 )
 
 type Trakt struct {

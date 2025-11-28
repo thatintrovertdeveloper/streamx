@@ -45,7 +45,7 @@ func getMapKeys(m map[string]interface{}) []string {
 
 var (
 	maskedPathPattern = regexp.MustCompile(`^/([\w%]+)/(?:configure|stream|download|manifest)`)
-	version           = "2.2.3-dev"
+	version           = "3.2.0"
 	// current in-memory YAML configuration; updated when UI saves new config
 	yamlCfg map[string]interface{}
 
@@ -1493,9 +1493,6 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 		return c.JSON(fiber.Map{"status": "ok", "stats": stats})
 	})
 
-	// Logging configuration UI
-	app.Get("/logging", static.HandleLoggingConfig)
-
 	// Missing cache UI handler routes
 	app.Post("/api/cache/convert-ambiguous", cacheUIHandler.HandleConvertAmbiguousEntries)
 	app.Post("/api/cache/request", cacheUIHandler.HandleRequestCacheContent)
@@ -1611,6 +1608,14 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 
 	// YouTube trailer search endpoint
 	app.Get("/api/youtube/trailer", add.HandleSearchYouTubeTrailer)
+
+	// Explicit /stream route: return 404 instead of serving the SPA
+	// This avoids confusing behavior when hitting /stream without required params.
+	app.Get("/stream", func(c *fiber.Ctx) error {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+			"error": "not found",
+		})
+	})
 
 	// Web UI routes (SPA fallback - serves built React app)
 	// This should come after API routes to avoid conflicts

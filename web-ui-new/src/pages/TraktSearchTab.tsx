@@ -822,7 +822,7 @@ export default function TraktSearchTab() {
           {typeof totalItems === 'number' && (
             <div className="results-summary">
               <span>
-                Total matches in precache for current filters: <strong>{totalItems}</strong>
+                Total matches in database for current filters (excluding missing IMDB IDs and TMDB IDs) : <strong>{totalItems}</strong>
               </span>
             </div>
           )}

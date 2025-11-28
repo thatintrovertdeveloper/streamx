@@ -861,6 +861,18 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 		// Torrent year comes from parsing torrent titles - these are compared, not derived
 		expectedYear := entry.Year
 
+		// For movies without a stored year, try to infer a dominant year from the torrents themselves.
+		// This helps clean up obvious outliers when metadata/Cinemeta year is missing but most torrents
+		// clearly agree on a specific release year.
+		if entry.ContentType == "movie" && expectedYear == 0 {
+			if inferredYear := cos.inferDominantYearForMovies(records); inferredYear > 0 {
+				// Per-entry diagnostic detail - keep at debug level
+				log.Debugf("Cache Optimization: Inferred dominant year %d for movie '%s' (%s) from torrent titles; using it for cleanup",
+					inferredYear, entry.Title, entry.IMDBID)
+				expectedYear = inferredYear
+			}
+		}
+
 		// Log if year is missing for debugging
 		if expectedYear == 0 && entry.ContentType == "movie" {
 			log.Debugf("Cache Optimization: Entry %s (%s) has no year stored - year validation will be skipped", entry.CacheKey, entry.Title)
@@ -886,7 +898,9 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 				if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
 					log.Errorf("Cache Optimization: Failed to delete empty cache entry %s: %v", entry.CacheKey, err)
 				} else {
-					log.Debugf("Cache Optimization: Deleted cache entry %s - all %d torrents were removed", entry.Title, removedCount)
+					// Entry fully deleted - keep this at info level
+					log.Infof("Cache Optimization: Deleted cache entry %s (%s) - all %d torrents were removed",
+						entry.Title, entry.IMDBID, removedCount)
 				}
 				totalTorrentsAfter += 0
 			} else {
@@ -1071,6 +1085,53 @@ func (cos *CacheOptimizationService) extractYearFromTitle(title string) int {
 	}
 
 	return 0
+}
+
+// inferDominantYearForMovies infers a dominant year for movie cache entries when no metadata year is stored.
+// It looks at all torrents in the entry, extracts their years, and if a single year accounts for a strong
+// majority of the yearful torrents, that year is returned. Otherwise, 0 is returned to indicate "no consensus".
+func (cos *CacheOptimizationService) inferDominantYearForMovies(records []appmodel.CachedStreamRecord) int {
+	if len(records) == 0 {
+		return 0
+	}
+
+	yearCounts := make(map[int]int)
+	totalWithYear := 0
+
+	for _, r := range records {
+		y := cos.getTorrentYear(r)
+		if y <= 0 {
+			continue
+		}
+		yearCounts[y]++
+		totalWithYear++
+	}
+
+	// Require at least a few torrents with a parseable year before inferring anything
+	if totalWithYear < 3 {
+		return 0
+	}
+
+	dominantYear := 0
+	maxCount := 0
+	for y, count := range yearCounts {
+		if count > maxCount {
+			maxCount = count
+			dominantYear = y
+		}
+	}
+
+	if dominantYear == 0 || maxCount == 0 {
+		return 0
+	}
+
+	// Require a strong majority (>= 60% of all yearful torrents) to accept the inferred year.
+	// This avoids overfitting to small or noisy samples.
+	if float64(maxCount)/float64(totalWithYear) < 0.6 {
+		return 0
+	}
+
+	return dominantYear
 }
 
 // getTorrentYear extracts year from a torrent record

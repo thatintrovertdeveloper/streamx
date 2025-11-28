@@ -1524,13 +1524,6 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		return nil
 	}
 
-	// Check if cache is still valid (expire after 6 hours for userData routes to allow recovery from failures)
-	cacheAge := time.Now().Unix() - cached.Timestamp
-	if cacheAge > 6*60*60 { // 6 hours
-		log.Infof("Cache: Cached results expired (%d hours old), will fetch fresh results (key: %s)", cacheAge/3600, cacheKey)
-		return nil
-	}
-
 	// Ensure all cached records have the Prowlarr client set
 	// InfoHash will be fetched on-demand for top filtered results only (optimization)
 	for _, record := range cached.Records {
@@ -1539,6 +1532,7 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 		}
 	}
 
+	cacheAge := time.Now().Unix() - cached.Timestamp
 	log.Infof("Retrieved %d cached stream records for key: %s (cached %d hours ago)", len(cached.Records), cacheKey, cacheAge/3600)
 	return cached.Records
 }

@@ -12,19 +12,10 @@ import (
 //go:embed configure.html
 var configure []byte
 
-//go:embed logging-config.html
-var loggingConfig []byte
-
 func HandleConfigure(c *fiber.Ctx) error {
 	c.Response().Header.Add("Cache-control", "max-age=86400, public")
 	c.Set(fiber.HeaderContentType, fiber.MIMETextHTML)
 	return c.Send(configure)
-}
-
-func HandleLoggingConfig(c *fiber.Ctx) error {
-	c.Response().Header.Add("Cache-control", "max-age=3600, public")
-	c.Set(fiber.HeaderContentType, fiber.MIMETextHTML)
-	return c.Send(loggingConfig)
 }
 
 // HandleWebUI serves the built React application
@@ -92,6 +83,22 @@ func HandleNewWebUI(c *fiber.Ctx) error {
 	// Get the path from the URL and remove the /new prefix
 	path := c.Path()
 	path = strings.TrimPrefix(path, "/new")
+
+	// Allow only known SPA routes and static assets; return 404 for everything else.
+	// Known SPA routes (from web-ui-new/src/App.tsx): "/", "/database", "/settings"
+	isKnownSPARoute := (path == "/" || path == "" ||
+		strings.HasPrefix(path, "/database") ||
+		strings.HasPrefix(path, "/settings"))
+
+	// Allow static asset requests (e.g. /assets/*.js, /assets/*.css, favicon, etc.)
+	isStaticAsset := strings.Contains(path, ".") || strings.HasPrefix(path, "/assets")
+
+	if !isKnownSPARoute && !isStaticAsset && !strings.HasPrefix(path, "/api") {
+		// For non-API, non-SPA, non-asset routes, respond with 404 instead of serving the SPA.
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+			"error": "not found",
+		})
+	}
 
 	// Skip API routes - let them be handled by specific handlers
 	if strings.HasPrefix(path, "/api") {

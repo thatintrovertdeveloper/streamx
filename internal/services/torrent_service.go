@@ -314,8 +314,23 @@ func (ts *TorrentService) SearchDirectly(r *StreamRecord) ([]*StreamRecord, erro
 	// Search torrents using all indexers
 	var torrents []*prowlarr.Torrent
 
-	// Build improved search query with IMDB ID and year for better precision
-	searchQuery := ts.buildImprovedSearchQuery(r.MetaInfo.Name, r.MetaInfo.FromYear)
+	// Build improved search query with best-effort year for better precision
+	// Use getYearForCaching to derive year from MetaInfo, Cinemeta, or title
+	title := ""
+	if r.MetaInfo != nil && r.MetaInfo.Name != "" {
+		title = r.MetaInfo.Name
+	} else {
+		title = r.ID
+	}
+	year := ts.getYearForCaching(r.MetaInfo, r.ID, r.ContentType, title)
+
+	// If we inferred a year and MetaInfo doesn't have it yet, propagate it so downstream
+	// validation/filtering can also use the year signal.
+	if r.MetaInfo != nil && r.MetaInfo.FromYear == 0 && year > 0 {
+		r.MetaInfo.FromYear = year
+	}
+
+	searchQuery := ts.buildImprovedSearchQuery(title, year)
 
 	// Search all indexers at once (single API call instead of N calls)
 	var err error
