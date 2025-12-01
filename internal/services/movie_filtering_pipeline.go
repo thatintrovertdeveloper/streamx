@@ -24,10 +24,23 @@ func (mfp *MovieFilteringPipeline) ProcessCachedStreamRecords(
 ) ([]appmodel.CachedStreamRecord, FilteringResult) {
 	log.Debugf("MovieFilteringPipeline: Processing %d movie records", len(records))
 
+	// Safety check: ensure basePipeline is initialized
+	if mfp.basePipeline == nil {
+		log.Errorf("MovieFilteringPipeline: basePipeline is nil! Pipeline was not properly initialized. Returning empty result.")
+		return []appmodel.CachedStreamRecord{}, FilteringResult{
+			OriginalCount:        len(records),
+			FilteredCount:        0,
+			FinalCount:           0,
+			AppliedUserFiltering: false,
+			AppliedFallback:      false,
+		}
+	}
+
 	// Ensure contentType is set to movie
 	options.ContentType = "movie"
 
 	// Use base pipeline for processing
+	// NOTE: Movie pipeline processes ALL records directly (no filtering/skipping like series pipeline)
 	return mfp.basePipeline.ProcessCachedStreamRecords(records, options)
 }
 

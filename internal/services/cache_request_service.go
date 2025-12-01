@@ -60,6 +60,10 @@ func (s *CacheRequestService) resolveYearForCaching(imdbID, contentType, title s
 func (s *CacheRequestService) SetUserData(ud UserDataInterface) {
 	if ud == nil {
 		log.Warn("CacheRequestService.SetUserData: Received nil userData - filtering will not work!")
+		// Clear pipelines when userData is nil
+		s.userData = nil
+		s.moviePipeline = nil
+		s.seriesPipeline = nil
 		return
 	}
 	s.userData = ud
@@ -72,14 +76,52 @@ func (s *CacheRequestService) SetUserData(ud UserDataInterface) {
 	var pipelineUserData PipelineUserDataInterface
 	if adapter, ok := ud.(*PipelineUserDataAdapter); ok {
 		pipelineUserData = adapter
+		log.Debugf("CacheRequestService.SetUserData: Using PipelineUserDataAdapter directly")
 	} else {
 		// Create a wrapper adapter
 		pipelineUserData = &UserDataToPipelineAdapter{ud}
+		log.Debugf("CacheRequestService.SetUserData: Created UserDataToPipelineAdapter wrapper")
 	}
+
 	// Create movie and series pipelines
 	s.moviePipeline = NewMovieFilteringPipeline(pipelineUserData)
 	s.seriesPipeline = NewSeriesFilteringPipeline(pipelineUserData)
-	log.Infof("CacheRequestService.SetUserData: Created movie and series filtering pipelines successfully")
+
+	// Validate pipelines were created successfully
+	if s.moviePipeline == nil {
+		log.Errorf("CacheRequestService.SetUserData: Failed to create movie pipeline - NewMovieFilteringPipeline returned nil!")
+	} else {
+		log.Debugf("CacheRequestService.SetUserData: Movie pipeline created successfully")
+	}
+
+	if s.seriesPipeline == nil {
+		log.Errorf("CacheRequestService.SetUserData: Failed to create series pipeline - NewSeriesFilteringPipeline returned nil!")
+	} else {
+		log.Debugf("CacheRequestService.SetUserData: Series pipeline created successfully")
+	}
+
+	if s.moviePipeline != nil && s.seriesPipeline != nil {
+		log.Infof("CacheRequestService.SetUserData: Created movie and series filtering pipelines successfully")
+	} else {
+		log.Warnf("CacheRequestService.SetUserData: Pipeline creation incomplete - moviePipeline=%v, seriesPipeline=%v",
+			s.moviePipeline != nil, s.seriesPipeline != nil)
+	}
+}
+
+// GetPipelineStatus returns diagnostic information about pipeline availability
+func (s *CacheRequestService) GetPipelineStatus() map[string]interface{} {
+	status := map[string]interface{}{
+		"userData_set":       s.userData != nil,
+		"moviePipeline_set":  s.moviePipeline != nil,
+		"seriesPipeline_set": s.seriesPipeline != nil,
+	}
+
+	if s.userData != nil {
+		status["userData_excludedQualities"] = s.userData.GetExcludedQualities()
+		status["userData_type"] = fmt.Sprintf("%T", s.userData)
+	}
+
+	return status
 }
 
 // NewCacheRequestService creates a new cache request service
@@ -147,8 +189,16 @@ func (s *CacheRequestService) validateRecordsWithSmartMatching(records []appmode
 
 				// Movies require exact year match
 				if torrentYear != expectedYear {
-					log.Debugf("Cache Request: Record %d rejected - year mismatch (torrent: %d, expected: %d, type: %s) for '%s'", i, torrentYear, expectedYear, contentType, record.Torrent.Title)
-					continue
+					// Fallback: check if expected year appears in title (handles edge cases like "Blade Runner 2049 (2017)")
+					// This helps when title contains a number that looks like a year but isn't (e.g., "2049" in title)
+					expectedYearStr := strconv.Itoa(expectedYear)
+					if strings.Contains(record.Torrent.Title, expectedYearStr) {
+						log.Debugf("Cache Request: Record %d passed - year mismatch (extracted: %d, expected: %d) but expected year found in title '%s'", i, torrentYear, expectedYear, record.Torrent.Title)
+						// Continue to other validation checks (IMDB, title matching, etc.)
+					} else {
+						log.Debugf("Cache Request: Record %d rejected - year mismatch (torrent: %d, expected: %d, type: %s) for '%s'", i, torrentYear, expectedYear, contentType, record.Torrent.Title)
+						continue
+					}
 				}
 			} else if contentType == "series" && torrentYear > 0 {
 				// For series: allow torrents from start year onwards (series can span multiple years)
@@ -267,14 +317,146 @@ func (s *CacheRequestService) titleMatchesTokens(torrentTitle, expectedTitle str
 
 // extractYearFromTitle extracts 4-digit year from title
 func (s *CacheRequestService) extractYearFromTitle(title string) int {
-	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	matches := yearPattern.FindStringSubmatch(title)
+	return extractYearFromTitle(title)
+}
+
+// extractYearFromTitle is a shared utility function to extract 4-digit year from title
+// Prefers years in parentheses/brackets (more reliable) over standalone years in title
+// When multiple standalone years exist, prefers the one appearing later in the title (release years are typically at the end)
+func extractYearFromTitle(title string) int {
+	// First, try to find year in parentheses or brackets (most reliable indicator)
+	// Pattern: (YYYY) or [YYYY] or ( YYYY ) or [ YYYY ]
+	parenthesesPattern := regexp.MustCompile(`[\[\(]\s*(19\d{2}|20\d{2})\s*[\]\)]`)
+	matches := parenthesesPattern.FindStringSubmatch(title)
 	if len(matches) > 1 {
 		if year, err := strconv.Atoi(matches[1]); err == nil {
 			return year
 		}
 	}
+
+	// Fallback: find all standalone years (word boundary) and prefer the last one
+	// This handles cases like "Blade Runner 2049 2017" where "2049" is part of title and "2017" is the release year
+	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
+	allMatches := yearPattern.FindAllStringSubmatch(title, -1)
+	if len(allMatches) > 0 {
+		// Use the last match (release years typically appear at the end of torrent titles)
+		lastMatch := allMatches[len(allMatches)-1]
+		if len(lastMatch) > 1 {
+			if year, err := strconv.Atoi(lastMatch[1]); err == nil {
+				return year
+			}
+		}
+	}
 	return 0
+}
+
+// findYearConsensus finds the most common year among filtered records
+// Returns the year that appears most frequently, or 0 if no clear consensus
+func (s *CacheRequestService) findYearConsensus(records []appmodel.CachedStreamRecord) int {
+	return findYearConsensusFromRecords(records)
+}
+
+// findYearConsensusFromRecords is a shared utility function to find the most common year among records
+func findYearConsensusFromRecords(records []appmodel.CachedStreamRecord) int {
+	if len(records) == 0 {
+		return 0
+	}
+
+	yearCounts := make(map[int]int)
+	totalWithYear := 0
+
+	for _, record := range records {
+		if record.Torrent == nil {
+			continue
+		}
+
+		// Try multiple sources for year
+		recordYear := 0
+
+		// Priority 1: Extract from torrent title
+		if record.Torrent.Title != "" {
+			recordYear = extractYearFromTitle(record.Torrent.Title)
+		}
+
+		// Priority 2: Use MetaInfo year if available
+		if recordYear == 0 && record.MetaInfo != nil && record.MetaInfo.FromYear > 0 {
+			recordYear = record.MetaInfo.FromYear
+		}
+
+		// Priority 3: Use TitleInfo year if available
+		if recordYear == 0 && record.TitleInfo != nil {
+			// TitleInfo doesn't have Year field, but we can extract from title if TitleInfo.Title is set
+			if record.TitleInfo.Title != "" {
+				recordYear = extractYearFromTitle(record.TitleInfo.Title)
+			}
+		}
+
+		if recordYear > 0 {
+			yearCounts[recordYear]++
+			totalWithYear++
+		}
+	}
+
+	if totalWithYear == 0 {
+		return 0
+	}
+
+	// Find the year with highest count
+	maxCount := 0
+	consensusYear := 0
+	for y, count := range yearCounts {
+		if count > maxCount {
+			maxCount = count
+			consensusYear = y
+		}
+	}
+
+	// Only return consensus if it represents at least 50% of records with years
+	// This prevents false consensus when years are evenly distributed
+	if maxCount*2 >= totalWithYear {
+		return consensusYear
+	}
+
+	return 0
+}
+
+// filterByYear filters records to only keep those matching the specified year
+func (s *CacheRequestService) filterByYear(records []appmodel.CachedStreamRecord, targetYear int) []appmodel.CachedStreamRecord {
+	return filterRecordsByYear(records, targetYear)
+}
+
+// filterRecordsByYear is a shared utility function to filter records by year
+func filterRecordsByYear(records []appmodel.CachedStreamRecord, targetYear int) []appmodel.CachedStreamRecord {
+	if targetYear <= 0 {
+		return records
+	}
+
+	filtered := make([]appmodel.CachedStreamRecord, 0, len(records))
+	for _, record := range records {
+		if record.Torrent == nil {
+			continue
+		}
+
+		recordYear := 0
+
+		// Try multiple sources for year (same priority as findYearConsensus)
+		if record.Torrent.Title != "" {
+			recordYear = extractYearFromTitle(record.Torrent.Title)
+		}
+		if recordYear == 0 && record.MetaInfo != nil && record.MetaInfo.FromYear > 0 {
+			recordYear = record.MetaInfo.FromYear
+		}
+		if recordYear == 0 && record.TitleInfo != nil && record.TitleInfo.Title != "" {
+			recordYear = extractYearFromTitle(record.TitleInfo.Title)
+		}
+
+		// Keep record if year matches, or if no year could be extracted (don't filter out records without year info)
+		if recordYear == 0 || recordYear == targetYear {
+			filtered = append(filtered, record)
+		}
+	}
+
+	return filtered
 }
 
 // isYearToken checks if a token is a 4-digit year
@@ -555,9 +737,14 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 
 	// Convert to CachedStreamRecord format early for unified processing (same pattern as pre-caching)
 	allRecords := make([]appmodel.CachedStreamRecord, 0, len(parsedRecords))
+	recordsWithInfoHash := 0
 	for _, r := range parsedRecords {
 		if r == nil || r.Torrent == nil {
 			continue
+		}
+		// Track InfoHash availability
+		if r.Torrent.InfoHash != "" {
+			recordsWithInfoHash++
 		}
 		// Extract season/episode from TitleInfo if not already set in StreamRecord
 		season := r.Season
@@ -583,6 +770,10 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 	if len(allRecords) == 0 {
 		return 0, fmt.Errorf("no usable torrents parsed for %s", title)
 	}
+
+	// Log InfoHash availability after parsing
+	log.Infof("Cache Request: Parsed %d records for '%s' - %d already have InfoHash (%d need fetching)",
+		len(allRecords), title, recordsWithInfoHash, len(allRecords)-recordsWithInfoHash)
 
 	log.Debugf("Cache Request: Starting validation for %s - %d records, year=%d, contentType=%s", title, len(allRecords), year, contentType)
 
@@ -619,7 +810,14 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 		}
 	case "series":
 		if s.seriesPipeline == nil {
-			log.Warnf("Cache Request: No series pipeline available for '%s', using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
+			// Diagnostic: Check why pipeline is nil
+			if s.userData == nil {
+				log.Errorf("Cache Request: No series pipeline available for '%s' - userData is nil! SetUserData was never called or was called with nil. Using fallback filtering (top 5).", title)
+			} else {
+				log.Warnf("Cache Request: No series pipeline available for '%s' - pipeline creation may have failed. userData exists but pipeline is nil. Using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
+				log.Debugf("Cache Request: Diagnostic - userData.GetExcludedQualities()=%s, userData type=%T",
+					s.userData.GetExcludedQualities(), s.userData)
+			}
 			filteredRecords = s.fallbackTopRecords(validRecords, 5)
 		} else {
 			excludedQuals := "none"
@@ -639,6 +837,30 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 
 	if len(filteredRecords) == 0 {
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
+	}
+
+	// Count InfoHash availability in filtered records
+	filteredWithInfoHash := 0
+	for _, r := range filteredRecords {
+		if r.Torrent != nil && r.Torrent.InfoHash != "" {
+			filteredWithInfoHash++
+		}
+	}
+	log.Infof("Cache Request: After filtering - %d records selected, %d already have InfoHash (%d need fetching)",
+		len(filteredRecords), filteredWithInfoHash, len(filteredRecords)-filteredWithInfoHash)
+
+	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
+	// and remove records with different years. This helps when multiple movies with same name exist.
+	if year == 0 && contentType == "movie" && len(filteredRecords) > 1 {
+		consensusYear := s.findYearConsensus(filteredRecords)
+		if consensusYear > 0 {
+			originalCount := len(filteredRecords)
+			filteredRecords = s.filterByYear(filteredRecords, consensusYear)
+			if len(filteredRecords) < originalCount {
+				log.Infof("Cache Request: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
+					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
+			}
+		}
 	}
 
 	// Convert back to StreamRecord format for persistence
@@ -661,6 +883,7 @@ func (s *CacheRequestService) performCaching(imdbID, title, contentType string, 
 			MetaInfo:    cached.MetaInfo,
 			Torrent:     cached.Torrent,
 			TitleInfo:   cached.TitleInfo,
+			Prowlarr:    s.prowlarr, // Set Prowlarr client for InfoHash fetching
 		}
 		filtered = append(filtered, record)
 	}
@@ -800,9 +1023,14 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 
 	// Convert to CachedStreamRecord format early for unified processing (same pattern as pre-caching)
 	allRecords := make([]appmodel.CachedStreamRecord, 0, len(parsedRecords))
+	recordsWithInfoHash := 0
 	for _, r := range parsedRecords {
 		if r == nil || r.Torrent == nil {
 			continue
+		}
+		// Track InfoHash availability
+		if r.Torrent.InfoHash != "" {
+			recordsWithInfoHash++
 		}
 		// Extract season/episode from TitleInfo if not already set in StreamRecord
 		season := r.Season
@@ -828,6 +1056,10 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 	if len(allRecords) == 0 {
 		return 0, fmt.Errorf("no usable torrents parsed for %s", title)
 	}
+
+	// Log InfoHash availability after parsing
+	log.Infof("Cache Request: Parsed %d records for '%s' - %d already have InfoHash (%d need fetching)",
+		len(allRecords), title, recordsWithInfoHash, len(allRecords)-recordsWithInfoHash)
 
 	log.Debugf("Cache Request: Starting validation for %s - %d records, year=%d, contentType=%s", title, len(allRecords), year, contentType)
 
@@ -864,7 +1096,14 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 		}
 	case "series":
 		if s.seriesPipeline == nil {
-			log.Warnf("Cache Request: No series pipeline available for '%s', using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
+			// Diagnostic: Check why pipeline is nil
+			if s.userData == nil {
+				log.Errorf("Cache Request: No series pipeline available for '%s' - userData is nil! SetUserData was never called or was called with nil. Using fallback filtering (top 5).", title)
+			} else {
+				log.Warnf("Cache Request: No series pipeline available for '%s' - pipeline creation may have failed. userData exists but pipeline is nil. Using fallback filtering (top 5). Excluded qualities may not be fully applied!", title)
+				log.Debugf("Cache Request: Diagnostic - userData.GetExcludedQualities()=%s, userData type=%T",
+					s.userData.GetExcludedQualities(), s.userData)
+			}
 			filteredRecords = s.fallbackTopRecords(validRecords, 5)
 		} else {
 			excludedQuals := "none"
@@ -884,6 +1123,30 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 
 	if len(filteredRecords) == 0 {
 		return 0, fmt.Errorf("no torrents matched user-defined filters for %s", title)
+	}
+
+	// Count InfoHash availability in filtered records
+	filteredWithInfoHash := 0
+	for _, r := range filteredRecords {
+		if r.Torrent != nil && r.Torrent.InfoHash != "" {
+			filteredWithInfoHash++
+		}
+	}
+	log.Infof("Cache Request: After filtering - %d records selected, %d already have InfoHash (%d need fetching)",
+		len(filteredRecords), filteredWithInfoHash, len(filteredRecords)-filteredWithInfoHash)
+
+	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
+	// and remove records with different years. This helps when multiple movies with same name exist.
+	if year == 0 && contentType == "movie" && len(filteredRecords) > 1 {
+		consensusYear := s.findYearConsensus(filteredRecords)
+		if consensusYear > 0 {
+			originalCount := len(filteredRecords)
+			filteredRecords = s.filterByYear(filteredRecords, consensusYear)
+			if len(filteredRecords) < originalCount {
+				log.Infof("Cache Request: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
+					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
+			}
+		}
 	}
 
 	// Convert back to StreamRecord format for persistence
@@ -906,6 +1169,7 @@ func (s *CacheRequestService) performCachingForce(imdbID, title, contentType str
 			MetaInfo:    cached.MetaInfo,
 			Torrent:     cached.Torrent,
 			TitleInfo:   cached.TitleInfo,
+			Prowlarr:    s.prowlarr, // Set Prowlarr client for InfoHash fetching
 		}
 		filtered = append(filtered, record)
 	}

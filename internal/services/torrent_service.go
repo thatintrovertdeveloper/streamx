@@ -626,9 +626,134 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 					})
 				}
 				merged = append(merged, records...)
-				records = merged
-				log.Debugf("PersistResults: Merged %d existing torrents with %d new torrents for %s",
-					len(existingCanonical), len(records)-len(existingCanonical), cacheKey)
+				
+				// Deduplicate merged records by InfoHash (preferred) or GID/Guid
+				// This prevents the same torrent from appearing multiple times
+				seen := make(map[string]bool)
+				deduplicated := make([]*StreamRecord, 0, len(merged))
+				duplicateCount := 0
+				
+				for _, r := range merged {
+					if r.Torrent == nil {
+						continue
+					}
+					
+					// Use InfoHash as primary key for deduplication (most reliable)
+					key := ""
+					if r.Torrent.InfoHash != "" {
+						key = strings.ToLower(r.Torrent.InfoHash)
+					} else if len(r.Torrent.GID) > 0 {
+						// Fallback to GID if InfoHash not available
+						key = r.Torrent.GID.ToString()
+					} else if r.Torrent.Guid != "" {
+						// Fallback to Guid if neither InfoHash nor GID available
+						key = r.Torrent.Guid
+					}
+					
+					if key == "" {
+						// No unique identifier available, keep it (shouldn't happen often)
+						deduplicated = append(deduplicated, r)
+						continue
+					}
+					
+					if !seen[key] {
+						seen[key] = true
+						deduplicated = append(deduplicated, r)
+					} else {
+						duplicateCount++
+					}
+				}
+				
+				records = deduplicated
+				if duplicateCount > 0 {
+					log.Debugf("PersistResults: Removed %d duplicate torrents after merging (deduplicated by InfoHash/GID/Guid)", duplicateCount)
+				}
+				log.Debugf("PersistResults: Merged %d existing torrents with %d new torrents for %s, deduplicated to %d unique torrents",
+					len(existingCanonical), len(merged)-len(existingCanonical), cacheKey, len(records))
+			}
+		}
+	}
+
+	// Apply year filtering for movies when merging with existing cache
+	// Prefer known year from MetaInfo (from Cinemeta/metadata) over consensus from extracted years
+	// This ensures we filter out wrong-year entries from existing cache that may have been stored with incorrect years
+	if contentType == "movie" && len(records) > 1 {
+		// First, check if we have a known year from MetaInfo (from Cinemeta/metadata service)
+		// This is more reliable than extracting from torrent titles
+		knownYear := 0
+		for _, r := range records {
+			if r.MetaInfo != nil && r.MetaInfo.FromYear > 0 {
+				if knownYear == 0 {
+					knownYear = r.MetaInfo.FromYear
+				} else if knownYear != r.MetaInfo.FromYear {
+					// If we have conflicting known years, fall back to consensus
+					knownYear = 0
+					break
+				}
+			}
+		}
+
+		targetYear := knownYear
+		cachedRecordsCount := 0
+		if targetYear == 0 {
+			// No known year available, use consensus from extracted years
+			// Convert to CachedStreamRecord for consensus function - only consider records with InfoHash
+			cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
+			for _, r := range records {
+				if r.Torrent != nil && r.Torrent.InfoHash != "" {
+					cachedRecords = append(cachedRecords, appmodel.CachedStreamRecord{
+						ContentType: r.ContentType,
+						ID:          r.ID,
+						Season:      r.Season,
+						Episode:     r.Episode,
+						MetaInfo:    r.MetaInfo,
+						TitleInfo:   r.TitleInfo,
+						Torrent:     r.Torrent,
+					})
+				}
+			}
+			cachedRecordsCount = len(cachedRecords)
+
+			if len(cachedRecords) > 0 {
+				targetYear = findYearConsensusFromRecords(cachedRecords)
+			}
+		}
+
+		if targetYear > 0 {
+			originalCount := len(records)
+			// Filter all records by target year (known year or consensus)
+			filteredByYear := make([]*StreamRecord, 0, len(records))
+			for _, r := range records {
+				if r.Torrent == nil {
+					continue
+				}
+
+				recordYear := 0
+				// Try multiple sources for year (same priority as findYearConsensus)
+				if r.Torrent.Title != "" {
+					recordYear = extractYearFromTitle(r.Torrent.Title)
+				}
+				if recordYear == 0 && r.MetaInfo != nil && r.MetaInfo.FromYear > 0 {
+					recordYear = r.MetaInfo.FromYear
+				}
+				if recordYear == 0 && r.TitleInfo != nil && r.TitleInfo.Title != "" {
+					recordYear = extractYearFromTitle(r.TitleInfo.Title)
+				}
+
+				// Keep record if year matches, or if no year could be extracted
+				if recordYear == 0 || recordYear == targetYear {
+					filteredByYear = append(filteredByYear, r)
+				}
+			}
+			records = filteredByYear
+			if len(records) < originalCount {
+				if knownYear > 0 {
+					log.Infof("PersistResults: Year filtering - using known year %d from metadata, removed %d records with different years, keeping %d",
+						knownYear, originalCount-len(records), len(records))
+				} else {
+					log.Infof("PersistResults: Year consensus filtering - detected year %d from %d records with InfoHash, removed %d records with different years, keeping %d",
+						targetYear, cachedRecordsCount, originalCount-len(records), len(records))
+				}
 			}
 		}
 	}
@@ -691,10 +816,21 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		// OPTIMIZATION: Fetch InfoHash for movies until we have pruneTopN records WITH InfoHash
 		// Process in order (best first) and stop once we have enough
 		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
+		
+		// Count how many already have InfoHash before fetching
+		alreadyHaveInfoHash := 0
+		for _, r := range sortedRecs {
+			if r.Torrent != nil && r.Torrent.InfoHash != "" {
+				alreadyHaveInfoHash++
+			}
+		}
+		log.Infof("PersistResults: Starting InfoHash fetch for movie %s - %d records to process, %d already have InfoHash, target: %d", 
+			imdbID, len(sortedRecs), alreadyHaveInfoHash, pruneTopN)
 
 		// Helper function to fetch InfoHash for a record
 		fetchInfoHash := func(r *StreamRecord) bool {
 			if r == nil || r.Torrent == nil {
+				log.Debugf("PersistResults.fetchInfoHash: Record or Torrent is nil")
 				return false
 			}
 			// Skip if already has InfoHash
@@ -705,6 +841,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			if ts.database != nil {
 				if cachedInfoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
 					r.Torrent.InfoHash = cachedInfoHash
+					log.Debugf("PersistResults.fetchInfoHash: Found cached InfoHash for GID=%s", r.Torrent.GID)
 					return true
 				}
 			}
@@ -721,8 +858,15 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 					if ts.database != nil {
 						ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
 					}
+					log.Debugf("PersistResults.fetchInfoHash: Successfully fetched InfoHash from Prowlarr for GID=%s", r.Torrent.GID)
 					return true
+				} else if err != nil {
+					log.Debugf("PersistResults.fetchInfoHash: Prowlarr FetchInfoHash failed for GID=%s: %v", r.Torrent.GID, err)
+				} else {
+					log.Debugf("PersistResults.fetchInfoHash: Prowlarr FetchInfoHash returned empty InfoHash for GID=%s", r.Torrent.GID)
 				}
+			} else {
+				log.Debugf("PersistResults.fetchInfoHash: No Prowlarr client available for GID=%s", r.Torrent.GID)
 			}
 			return false
 		}
@@ -731,18 +875,40 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			// Skip if already has InfoHash (from normalization or cache)
 			if sortedRecs[i].Torrent.InfoHash != "" {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+				log.Debugf("PersistResults: Record %d/%d already has InfoHash for movie %s", i+1, len(sortedRecs), imdbID)
 				continue
 			}
 
 			// Fetch InfoHash for this record
 			if fetchInfoHash(sortedRecs[i]) {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+				log.Debugf("PersistResults: Successfully fetched InfoHash for record %d/%d for movie %s", i+1, len(sortedRecs), imdbID)
+			} else {
+				log.Debugf("PersistResults: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for movie %s", 
+					i+1, len(sortedRecs), sortedRecs[i].Torrent.GID, sortedRecs[i].Torrent.Title, imdbID)
 			}
 			// If fetch failed, continue to next record
 		}
 
+		// Log InfoHash fetch results
+		fetchedCount := len(recordsWithInfoHash) - alreadyHaveInfoHash
+		log.Infof("PersistResults: InfoHash fetch complete for movie %s - %d records with InfoHash (%d already had it, %d fetched, %d failed)", 
+			imdbID, len(recordsWithInfoHash), alreadyHaveInfoHash, fetchedCount, len(sortedRecs)-len(recordsWithInfoHash))
+
 		if len(recordsWithInfoHash) == 0 {
-			log.Debugf("PersistResults: No records with InfoHash for movie %s, skipping", imdbID)
+			// Enhanced diagnostic logging
+			prowlarrAvailable := ts.prowlarrClient != nil
+			log.Warnf("PersistResults: No records with InfoHash for movie %s - tried %d records, skipping persistence", imdbID, len(sortedRecs))
+			log.Warnf("PersistResults: Diagnostic - Prowlarr client available: %v, Database available: %v", prowlarrAvailable, ts.database != nil)
+			if len(sortedRecs) > 0 && sortedRecs[0].Torrent != nil {
+				// Check if Prowlarr client is set on records
+				hasProwlarrOnRecord := false
+				if sortedRecs[0].Prowlarr != nil {
+					hasProwlarrOnRecord = true
+				}
+				log.Warnf("PersistResults: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v", 
+					sortedRecs[0].Torrent.GID, sortedRecs[0].Torrent.Title, sortedRecs[0].Torrent.InfoHash != "", hasProwlarrOnRecord)
+			}
 			return 0, nil
 		}
 
@@ -879,6 +1045,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 	// Helper function to fetch InfoHash for a record
 	fetchInfoHash := func(r *StreamRecord) bool {
 		if r == nil || r.Torrent == nil {
+			log.Debugf("PersistResultsByEpisode.fetchInfoHash: Record or Torrent is nil")
 			return false
 		}
 		// Skip if already has InfoHash
@@ -889,6 +1056,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		if ts.database != nil {
 			if cachedInfoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
 				r.Torrent.InfoHash = cachedInfoHash
+				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Found cached InfoHash for GID=%s", r.Torrent.GID)
 				return true
 			}
 		}
@@ -905,8 +1073,15 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				if ts.database != nil {
 					ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
 				}
+				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Successfully fetched InfoHash from Prowlarr for GID=%s", r.Torrent.GID)
 				return true
+			} else if err != nil {
+				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Prowlarr FetchInfoHash failed for GID=%s: %v", r.Torrent.GID, err)
+			} else {
+				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Prowlarr FetchInfoHash returned empty InfoHash for GID=%s", r.Torrent.GID)
 			}
+		} else {
+			log.Debugf("PersistResultsByEpisode.fetchInfoHash: No Prowlarr client available for GID=%s", r.Torrent.GID)
 		}
 		return false
 	}
@@ -994,23 +1169,55 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		// OPTIMIZATION: Fetch InfoHash for this episode until we have pruneTopN records WITH InfoHash
 		// Process in order (best first) and stop once we have enough
 		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
+		
+		// Count how many already have InfoHash before fetching
+		alreadyHaveInfoHash := 0
+		for _, r := range sortedRecs {
+			if r.Torrent != nil && r.Torrent.InfoHash != "" {
+				alreadyHaveInfoHash++
+			}
+		}
+		log.Infof("PersistResultsByEpisode: Starting InfoHash fetch for %s S%02dE%02d - %d records to process, %d already have InfoHash, target: %d", 
+			imdbID, k.s, k.e, len(sortedRecs), alreadyHaveInfoHash, pruneTopN)
 
 		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
 			// Skip if already has InfoHash (from normalization or cache)
 			if sortedRecs[i].Torrent.InfoHash != "" {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+				log.Debugf("PersistResultsByEpisode: Record %d/%d already has InfoHash for %s S%02dE%02d", i+1, len(sortedRecs), imdbID, k.s, k.e)
 				continue
 			}
 
 			// Fetch InfoHash for this record
 			if fetchInfoHash(sortedRecs[i]) {
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
+				log.Debugf("PersistResultsByEpisode: Successfully fetched InfoHash for record %d/%d for %s S%02dE%02d", i+1, len(sortedRecs), imdbID, k.s, k.e)
+			} else {
+				log.Debugf("PersistResultsByEpisode: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for %s S%02dE%02d", 
+					i+1, len(sortedRecs), sortedRecs[i].Torrent.GID, sortedRecs[i].Torrent.Title, imdbID, k.s, k.e)
 			}
 			// If fetch failed, continue to next record
 		}
 
+		// Log InfoHash fetch results
+		fetchedCount := len(recordsWithInfoHash) - alreadyHaveInfoHash
+		log.Infof("PersistResultsByEpisode: InfoHash fetch complete for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)", 
+			imdbID, k.s, k.e, len(recordsWithInfoHash), alreadyHaveInfoHash, fetchedCount, len(sortedRecs)-len(recordsWithInfoHash))
+
 		if len(recordsWithInfoHash) == 0 {
-			log.Debugf("PersistResultsByEpisode: No records with InfoHash for %s S%02dE%02d, skipping", imdbID, k.s, k.e)
+			// Enhanced diagnostic logging
+			prowlarrAvailable := ts.prowlarrClient != nil
+			log.Warnf("PersistResultsByEpisode: No records with InfoHash for %s S%02dE%02d - tried %d records, skipping persistence", imdbID, k.s, k.e, len(sortedRecs))
+			log.Warnf("PersistResultsByEpisode: Diagnostic - Prowlarr client available: %v, Database available: %v", prowlarrAvailable, ts.database != nil)
+			if len(sortedRecs) > 0 && sortedRecs[0].Torrent != nil {
+				// Check if Prowlarr client is set on records
+				hasProwlarrOnRecord := false
+				if sortedRecs[0].Prowlarr != nil {
+					hasProwlarrOnRecord = true
+				}
+				log.Warnf("PersistResultsByEpisode: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v", 
+					sortedRecs[0].Torrent.GID, sortedRecs[0].Torrent.Title, sortedRecs[0].Torrent.InfoHash != "", hasProwlarrOnRecord)
+			}
 			continue
 		}
 

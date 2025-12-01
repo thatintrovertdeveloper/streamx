@@ -1806,6 +1806,20 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	log.Infof("Trakt Service: Filtered %d → %d torrents for %s using user settings", len(allRecords), len(filteredRecords), title)
 
+	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
+	// and remove records with different years. This helps when multiple movies with same name exist.
+	if year == 0 && len(filteredRecords) > 1 {
+		consensusYear := findYearConsensusFromRecords(filteredRecords)
+		if consensusYear > 0 {
+			originalCount := len(filteredRecords)
+			filteredRecords = filterRecordsByYear(filteredRecords, consensusYear)
+			if len(filteredRecords) < originalCount {
+				log.Infof("Trakt Service: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
+					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
+			}
+		}
+	}
+
 	// Pipeline already filtered, sorted, and pruned to topN - use results as-is
 	sortedRecords := filteredRecords
 

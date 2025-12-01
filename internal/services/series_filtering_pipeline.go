@@ -27,12 +27,25 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 ) ([]appmodel.CachedStreamRecord, FilteringResult) {
 	log.Debugf("SeriesFilteringPipeline: Processing %d series records", len(records))
 
+	// Safety check: ensure basePipeline is initialized
+	if sfp.basePipeline == nil {
+		log.Errorf("SeriesFilteringPipeline: basePipeline is nil! Pipeline was not properly initialized. Returning empty result.")
+		return []appmodel.CachedStreamRecord{}, FilteringResult{
+			OriginalCount:        len(records),
+			FilteredCount:        0,
+			FinalCount:           0,
+			AppliedUserFiltering: false,
+			AppliedFallback:      false,
+		}
+	}
+
 	// Ensure contentType is set to series
 	options.ContentType = "series"
 
 	// For series, we need to group by episode and process each episode separately
 	// This ensures we get the best torrents per episode
 	episodeGroups := make(map[string][]appmodel.CachedStreamRecord)
+	skippedCount := 0
 
 	for _, record := range records {
 		// Skip records without season/episode info
@@ -49,6 +62,11 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 
 		// Skip if still no season/episode
 		if season == 0 || episode == 0 {
+			skippedCount++
+			if options.LogFiltering {
+				log.Debugf("SeriesFilteringPipeline: Skipping record without season/episode info - Season=%d, Episode=%d, TitleInfo=%v", 
+					record.Season, record.Episode, record.TitleInfo != nil)
+			}
 			continue
 		}
 
@@ -61,12 +79,36 @@ func (sfp *SeriesFilteringPipeline) ProcessCachedStreamRecords(
 		episodeGroups[episodeKey] = append(episodeGroups[episodeKey], record)
 	}
 
+	// Log warning if all records were skipped (critical difference from movie pipeline)
+	if skippedCount == len(records) && len(records) > 0 {
+		log.Warnf("SeriesFilteringPipeline: ALL %d records were skipped due to missing season/episode info! This is why series pipeline may appear to fail. Movie pipeline would process all records.", len(records))
+		log.Warnf("SeriesFilteringPipeline: Records need Season/Episode or TitleInfo.FromSeason/Episode to be set. Check torrent parsing.")
+	}
+
 	// Process each episode group separately to get best torrents per episode
 	var allFilteredRecords []appmodel.CachedStreamRecord
 	var totalOriginalCount int
 	var totalFilteredCount int
 
+	// If no episode groups (all records skipped), return empty result with warning
+	if len(episodeGroups) == 0 {
+		log.Warnf("SeriesFilteringPipeline: No episode groups created - all %d records were skipped. Returning empty result.", len(records))
+		return []appmodel.CachedStreamRecord{}, FilteringResult{
+			OriginalCount:        len(records),
+			FilteredCount:        0,
+			FinalCount:           0,
+			AppliedUserFiltering: true,
+			AppliedFallback:      false,
+		}
+	}
+
 	for episodeKey, episodeRecords := range episodeGroups {
+		// Safety check: ensure episodeRecords is not empty (shouldn't happen, but defensive)
+		if len(episodeRecords) == 0 {
+			log.Warnf("SeriesFilteringPipeline: Empty episodeRecords for %s, skipping", episodeKey)
+			continue
+		}
+
 		// Build ContentID with season/episode for series-specific scoring
 		firstRecord := episodeRecords[0]
 		season := firstRecord.Season

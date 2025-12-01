@@ -1054,6 +1054,22 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		log.Debugf("TMDB Service: No movie pipeline available, caching all %d torrents for %s", len(allRecords), metaInfo.Name)
 	}
 
+	// Apply year consensus filtering: if year was not provided or differs from consensus, find most common year
+	// and remove records with different years. This helps when multiple movies with same name exist.
+	// Note: metaInfo.FromYear might be set from TMDB, but torrents might have different years
+	if len(filteredRecords) > 1 {
+		consensusYear := findYearConsensusFromRecords(filteredRecords)
+		if consensusYear > 0 {
+			// Apply consensus even if metaInfo.FromYear is set, as torrents might have different years
+			originalCount := len(filteredRecords)
+			filteredRecords = filterRecordsByYear(filteredRecords, consensusYear)
+			if len(filteredRecords) < originalCount {
+				log.Infof("TMDB Service: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
+					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
+			}
+		}
+	}
+
 	// Convert to StreamRecord format for persistence
 	if ts.torrentService != nil && len(filteredRecords) > 0 {
 		filtered := make([]*StreamRecord, 0, len(filteredRecords))
