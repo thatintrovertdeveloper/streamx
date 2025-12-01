@@ -76,6 +76,7 @@ type UserDataInterface interface {
 	GetSearchTimeout() string
 	GetPruneTopN() string
 	GetMinScore() string
+	GetPreferredResolution() string
 	// New unified config methods
 	GetUserConfig() *config.UserConfig
 }
@@ -725,12 +726,18 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 		entryTopN = cs.defaultPruneTopNOrDefault()
 	}
 
+	// Get preferred resolution from filtering pipeline
+	preferredResolution := 1080 // Default
+	if cs.filteringPipeline != nil {
+		preferredResolution = cs.filteringPipeline.GetPreferredResolution()
+	}
+
 	// Adapt and sort
 	typed := make([]utils.StreamRecordForSorting, 0, len(entries))
 	for i := range entries {
 		typed = append(typed, &cacheRecordAdapter{&entries[i]})
 	}
-	sorted := utils.SortByQualityScore(typed)
+	sorted := utils.SortByQualityScore(typed, preferredResolution)
 
 	// Build pruned list
 	pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
@@ -740,7 +747,7 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 				continue
 			}
 			if entryMinScore >= 0 {
-				score := utils.CalculateQualityScore(ada)
+				score := utils.CalculateQualityScore(ada, preferredResolution)
 				if score < entryMinScore {
 					continue
 				}

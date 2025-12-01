@@ -23,7 +23,8 @@ type UserConfig struct {
 	SearchTimeout     int      `json:"search_timeout"`     // Search timeout in seconds
 
 	// Sorting Configuration
-	SortMethod string `json:"sort_method"` // "quality", "size", "seeders", "resolution", "date"
+	SortMethod         string `json:"sort_method"`          // "quality", "size", "seeders", "resolution", "date"
+	PreferredResolution int   `json:"preferred_resolution"` // Preferred resolution for quality scoring (480, 720, 1080, 2160) - gets bonus points
 
 	// Cache Optimization Configuration
 	PruneTopN       int     `json:"prune_top_n"`       // Number of top torrents to keep per cache entry
@@ -44,6 +45,7 @@ func DefaultUserConfig() *UserConfig {
 		ExcludedQualities: []string{"cam", "camrip", "telesync", "tsrip", "hdcam", "hdts", "tc", "telecine", "ppvrip", "r5", "vhsscr", "ts hc", "ts-hc"},
 		SearchTimeout:     60,        // 60 seconds for good balance
 		SortMethod:        "quality", // Quality score method
+		PreferredResolution: 1080,    // 1080p preferred resolution (gets bonus points in quality scoring)
 		PruneTopN:         5,         // Keep top 5 torrents per cache entry
 		MinScore:          30.0,      // Minimum quality score
 		CacheMinSeeders:   10,        // Minimum seeders for cache optimization
@@ -83,6 +85,9 @@ func (uc *UserConfig) ApplyDefaults() {
 	}
 	if uc.SortMethod == "" {
 		uc.SortMethod = defaults.SortMethod
+	}
+	if uc.PreferredResolution == 0 {
+		uc.PreferredResolution = defaults.PreferredResolution
 	}
 	if uc.PruneTopN == 0 {
 		uc.PruneTopN = defaults.PruneTopN
@@ -188,6 +193,14 @@ func FromYAMLConfig(yamlConfig Config) *UserConfig {
 		if sortMethod, ok := cache["sortMethod"].(string); ok {
 			config.SortMethod = sortMethod
 		}
+		// Preferred resolution for quality scoring
+		if preferredRes, ok := cache["preferredResolution"].(string); ok {
+			if val, err := strconv.Atoi(preferredRes); err == nil && val > 0 {
+				config.PreferredResolution = val
+			}
+		} else if preferredRes, ok := cache["preferredResolution"].(int); ok && preferredRes > 0 {
+			config.PreferredResolution = preferredRes
+		}
 		// PruneTopN from cache section (takes precedence over search section)
 		if pruneTopN, ok := cache["pruneTopN"].(string); ok {
 			if val, err := strconv.Atoi(pruneTopN); err == nil && val > 0 {
@@ -242,8 +255,9 @@ func (uc *UserConfig) ToYAMLConfig() Config {
 			"searchTimeout":     strconv.Itoa(uc.SearchTimeout),
 		},
 		"cache": map[string]interface{}{
-			"sortMethod":      uc.SortMethod,
-			"pruneTopN":       uc.PruneTopN,
+			"sortMethod":         uc.SortMethod,
+			"preferredResolution": strconv.Itoa(uc.PreferredResolution),
+			"pruneTopN":          uc.PruneTopN,
 			"minScore":        uc.MinScore,
 			"cacheMinSeeders": uc.CacheMinSeeders,
 		},

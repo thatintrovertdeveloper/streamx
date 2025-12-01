@@ -327,6 +327,19 @@
                     Quality Score: Best overall torrents first (speed + quality). Diversity: Mix of 720p/1080p/4K.
                 </p>
             </div>
+            
+            <div class="form-element">
+                <div class="label-to-top">Preferred Resolution:</div>
+                <select id="preferredResolution" name="preferredResolution" class="full-width">
+                    <option value="480">480p</option>
+                    <option value="720">720p</option>
+                    <option value="1080" selected>1080p (Default)</option>
+                    <option value="2160">4K (2160p)</option>
+                </select>
+                <p style="font-size: 1.5vh; opacity: 0.8; margin-top: 0.5vh;">
+                    Preferred resolution gets bonus points in quality scoring. Torrents matching this resolution will be prioritized when sorting by quality.
+                </p>
+            </div>
         </form>
 
         <div class="separator"></div>

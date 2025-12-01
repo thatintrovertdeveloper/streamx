@@ -1,7 +1,9 @@
+cache:
+    preferredResolution: "2160"
 downloads:
     autoDeleteCompleted: true
     cleanupIntervalMinutes: "60"
-logLevel: info
+logLevel: debug
 prowlarr:
     apiKey: 65da93ff12bc41ae9572f9a77c5f0492
     url: http://servarr.router.al:9696

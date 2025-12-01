@@ -16,10 +16,11 @@ type StreamRecordForSorting interface {
 }
 
 // SortByQualityScore sorts all torrents by a weighted quality score for optimal speed/quality balance
-func SortByQualityScore[T StreamRecordForSorting](records []T) []T {
+// preferredResolution: user's preferred resolution (defaults to 1080 if 0)
+func SortByQualityScore[T StreamRecordForSorting](records []T, preferredResolution int) []T {
 	slices.SortFunc(records, func(r1, r2 T) int {
-		score1 := CalculateQualityScore(r1)
-		score2 := CalculateQualityScore(r2)
+		score1 := CalculateQualityScore(r1, preferredResolution)
+		score2 := CalculateQualityScore(r2, preferredResolution)
 
 		// Sort by quality score (descending)
 		if score1 > score2 {
@@ -35,10 +36,11 @@ func SortByQualityScore[T StreamRecordForSorting](records []T) []T {
 }
 
 // SortBySeriesQualityScore sorts torrents prioritizing exact episode matches for series
-func SortBySeriesQualityScore[T StreamRecordForSorting](records []T, requestedSeason, requestedEpisode int) []T {
+// preferredResolution: user's preferred resolution (defaults to 1080 if 0)
+func SortBySeriesQualityScore[T StreamRecordForSorting](records []T, requestedSeason, requestedEpisode int, preferredResolution int) []T {
 	slices.SortFunc(records, func(r1, r2 T) int {
-		score1 := CalculateSeriesQualityScore(r1, requestedSeason, requestedEpisode)
-		score2 := CalculateSeriesQualityScore(r2, requestedSeason, requestedEpisode)
+		score1 := CalculateSeriesQualityScore(r1, requestedSeason, requestedEpisode, preferredResolution)
+		score2 := CalculateSeriesQualityScore(r2, requestedSeason, requestedEpisode, preferredResolution)
 
 		// Sort by series quality score (descending)
 		if score1 > score2 {
@@ -54,7 +56,8 @@ func SortBySeriesQualityScore[T StreamRecordForSorting](records []T, requestedSe
 }
 
 // CalculateQualityScore returns a weighted score for optimal speed/quality balance
-func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
+// preferredResolution: user's preferred resolution (defaults to 1080 if 0)
+func CalculateQualityScore[T StreamRecordForSorting](r T, preferredResolution int) float64 {
 	titleInfo := r.GetTitleInfo()
 	torrent := r.GetTorrent()
 
@@ -63,8 +66,13 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 		return 0.0 // Return lowest score for incomplete data
 	}
 
-	// Resolution score (0-120) - Visual quality with 1080p preference
-	resolutionScore := calculateResolutionScore(titleInfo.Resolution)
+	// Default to 1080p if preferred resolution not specified
+	if preferredResolution == 0 {
+		preferredResolution = 1080
+	}
+
+	// Resolution score (0-120) - Visual quality with preferred resolution getting bonus
+	resolutionScore := calculateResolutionScore(titleInfo.Resolution, preferredResolution)
 
 	// Source quality score (0-100) - Encoding quality
 	sourceScore := float64(GetQualityScore(titleInfo.Quality)) * 10 // Convert 1-10 to 10-100
@@ -95,13 +103,19 @@ func CalculateQualityScore[T StreamRecordForSorting](r T) float64 {
 }
 
 // CalculateSeriesQualityScore returns a weighted score that prioritizes episode matching for series
-func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason, requestedEpisode int) float64 {
+// preferredResolution: user's preferred resolution (defaults to 1080 if 0)
+func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason, requestedEpisode int, preferredResolution int) float64 {
 	titleInfo := r.GetTitleInfo()
 	torrent := r.GetTorrent()
 
 	// Handle nil pointers gracefully
 	if titleInfo == nil || torrent == nil {
 		return 0.0 // Return lowest score for incomplete data
+	}
+
+	// Default to 1080p if preferred resolution not specified
+	if preferredResolution == 0 {
+		preferredResolution = 1080
 	}
 
 	// Episode relevance score (0-200) - Most important for series
@@ -116,8 +130,8 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 		episodeScore = 0 // Different season - lowest priority
 	}
 
-	// Resolution score (0-120) - Visual quality with 1080p preference
-	resolutionScore := calculateResolutionScore(titleInfo.Resolution)
+	// Resolution score (0-120) - Visual quality with preferred resolution getting bonus
+	resolutionScore := calculateResolutionScore(titleInfo.Resolution, preferredResolution)
 
 	// Source quality score (0-100) - Encoding quality
 	sourceScore := float64(GetQualityScore(titleInfo.Quality)) * 10 // Convert 1-10 to 10-100
@@ -147,21 +161,31 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 	return finalScore
 }
 
-// calculateResolutionScore returns a score based on resolution with 1080p preference
-func calculateResolutionScore(resolution int) float64 {
+// calculateResolutionScore returns a score based on resolution with preferred resolution getting bonus points
+// preferredResolution: user's preferred resolution (defaults to 1080 if 0)
+func calculateResolutionScore(resolution int, preferredResolution int) float64 {
 	// Handle unknown resolution (0) - return a neutral score instead of 0
 	// This prevents valid torrents from being heavily penalized
 	if resolution == 0 {
 		return 50.0 // Neutral score for unknown resolution
 	}
 	
-	score := float64(resolution) / 21.6 // 2160p = 100
-	if resolution == 1080 {
-		score = 120 // 1080p gets higher score than 4K
+	// Default to 1080p if preferred resolution not specified
+	if preferredResolution == 0 {
+		preferredResolution = 1080
 	}
-	if score > 120 {
-		return 120 // Cap at 120
+	
+	// Base score: linear scaling based on resolution
+	// 2160p = 100, 1080p = 50, 720p = 33, 480p = 22
+	score := float64(resolution) / 21.6
+	
+	// Give bonus points to preferred resolution (120 points max)
+	if resolution == preferredResolution {
+		score = 120 // Preferred resolution gets maximum bonus
+	} else if score > 120 {
+		score = 120 // Cap at 120 for resolutions above preferred
 	}
+	
 	return score
 }
 
@@ -286,11 +310,12 @@ func GroupByResolution[T StreamRecordForSorting](records []T, maxPerGroup int) [
 	// Sort each group by quality score and take top N
 	var result []T
 	resolutions := []int{2160, 1080, 720, 480} // Priority order
+	preferredResolution := 1080 // Default preferred resolution
 
 	for _, resolution := range resolutions {
 		if group, exists := resolutionGroups[resolution]; exists {
 			// Sort group by quality score
-			sortedGroup := SortByQualityScore(group)
+			sortedGroup := SortByQualityScore(group, preferredResolution)
 
 			// Take top N from this resolution
 			count := len(sortedGroup)
@@ -305,7 +330,7 @@ func GroupByResolution[T StreamRecordForSorting](records []T, maxPerGroup int) [
 	// Add any remaining resolutions not in the priority list
 	for resolution, group := range resolutionGroups {
 		if !slices.Contains(resolutions, resolution) {
-			sortedGroup := SortByQualityScore(group)
+			sortedGroup := SortByQualityScore(group, preferredResolution)
 			count := len(sortedGroup)
 			if count > maxPerGroup {
 				count = maxPerGroup

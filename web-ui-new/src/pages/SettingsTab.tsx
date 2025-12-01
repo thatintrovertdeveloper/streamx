@@ -96,6 +96,7 @@ export default function SettingsTab() {
     // Cache configuration
     if (d.cache && typeof d.cache === 'object') {
       flat.sortMethod = d.cache.sortMethod ?? ''
+      flat.preferredResolution = d.cache.preferredResolution ?? ''
     }
     
     // Log level
@@ -173,10 +174,10 @@ export default function SettingsTab() {
     }
     
     // Cache configuration
-    if (flat.sortMethod) {
-      nested.cache = {
-        sortMethod: flat.sortMethod
-      }
+    if (flat.sortMethod || flat.preferredResolution) {
+      nested.cache = {}
+      if (flat.sortMethod) nested.cache.sortMethod = flat.sortMethod
+      if (flat.preferredResolution) nested.cache.preferredResolution = flat.preferredResolution
     }
     
     // Log level
@@ -370,7 +371,7 @@ export default function SettingsTab() {
 
   const buildUserData = () => {
     const ud: any = {}
-    const keys = ['pUrl','pKey','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','tmdbApiKey']
+    const keys = ['pUrl','pKey','minRes','maxRes','minSize','maxSize','minSeeders','excludedQualities','searchTimeout','sortMethod','preferredResolution','tmdbApiKey']
     keys.forEach(k => { if (form[k] !== undefined && form[k] !== '') ud[k] = form[k] })
     return ud
   }
@@ -465,6 +466,17 @@ export default function SettingsTab() {
                 </select>
                 <div className="field-help">
                   How torrents are sorted when multiple options are available. Quality Score uses a sophisticated algorithm balancing quality, size, and availability.
+                </div>
+              </SettingsRow>
+              <SettingsRow label="Preferred Resolution">
+                <select value={form.preferredResolution||'1080'} onChange={(e: React.ChangeEvent<HTMLSelectElement>)=>set('preferredResolution', e.target.value)} className="select-input">
+                  <option value="480">480p</option>
+                  <option value="720">720p</option>
+                  <option value="1080">1080p (Default)</option>
+                  <option value="2160">4K (2160p)</option>
+                </select>
+                <div className="field-help">
+                  Preferred resolution gets bonus points in quality scoring. Torrents matching this resolution will be prioritized when sorting by quality.
                 </div>
               </SettingsRow>
             </SettingsSection>

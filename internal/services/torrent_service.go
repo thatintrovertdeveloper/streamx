@@ -13,6 +13,7 @@ import (
 	// legacy metrics import left for compatibility with title similarity checks
 	_ "github.com/adrg/strutil/metrics"
 	"github.com/gofiber/fiber/v2"
+	"gitlab.com/dx616b/streamx/internal/config"
 	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
@@ -21,11 +22,8 @@ import (
 	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
-const (
-	// Size limits
-	maxSizeInBytes = 30 * 1 << 30  // 30GB
-	minSizeInBytes = 100 * 1 << 20 // 100MB
-)
+// Size limits are now configured via user config (UserConfig.MinSizeGB / MaxSizeGB)
+// Defaults: 0.5GB minimum, 25GB maximum (from config.DefaultUserConfig())
 
 // StreamRecord represents a torrent search record
 type StreamRecord struct {
@@ -626,18 +624,18 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 					})
 				}
 				merged = append(merged, records...)
-				
+
 				// Deduplicate merged records by InfoHash (preferred) or GID/Guid
 				// This prevents the same torrent from appearing multiple times
 				seen := make(map[string]bool)
 				deduplicated := make([]*StreamRecord, 0, len(merged))
 				duplicateCount := 0
-				
+
 				for _, r := range merged {
 					if r.Torrent == nil {
 						continue
 					}
-					
+
 					// Use InfoHash as primary key for deduplication (most reliable)
 					key := ""
 					if r.Torrent.InfoHash != "" {
@@ -649,13 +647,13 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 						// Fallback to Guid if neither InfoHash nor GID available
 						key = r.Torrent.Guid
 					}
-					
+
 					if key == "" {
 						// No unique identifier available, keep it (shouldn't happen often)
 						deduplicated = append(deduplicated, r)
 						continue
 					}
-					
+
 					if !seen[key] {
 						seen[key] = true
 						deduplicated = append(deduplicated, r)
@@ -663,7 +661,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 						duplicateCount++
 					}
 				}
-				
+
 				records = deduplicated
 				if duplicateCount > 0 {
 					log.Debugf("PersistResults: Removed %d duplicate torrents after merging (deduplicated by InfoHash/GID/Guid)", duplicateCount)
@@ -798,12 +796,24 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 
 	// For movies, apply same optimization as series: sort by quality, fetch InfoHash top-to-bottom until pruneTopN
 	if contentType == "movie" {
+		// Get preferred resolution from user config (if available in records)
+		preferredResolution := 1080 // Default
+		if len(validRecs) > 0 && validRecs[0].UserData != nil {
+			if ud, ok := validRecs[0].UserData.(interface{ GetPreferredResolution() string }); ok {
+				if v := ud.GetPreferredResolution(); v != "" {
+					if n, err := strconv.Atoi(v); err == nil && n > 0 {
+						preferredResolution = n
+					}
+				}
+			}
+		}
+
 		// Sort movie records by quality (best first)
 		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
 		for _, r := range validRecs {
 			adapters = append(adapters, &streamRecordAdapter{r})
 		}
-		sorted := utils.SortByQualityScore(adapters)
+		sorted := utils.SortByQualityScore(adapters, preferredResolution)
 
 		// Convert back to StreamRecord slice
 		sortedRecs := make([]*StreamRecord, 0, len(sorted))
@@ -816,7 +826,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		// OPTIMIZATION: Fetch InfoHash for movies until we have pruneTopN records WITH InfoHash
 		// Process in order (best first) and stop once we have enough
 		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
-		
+
 		// Count how many already have InfoHash before fetching
 		alreadyHaveInfoHash := 0
 		for _, r := range sortedRecs {
@@ -824,7 +834,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 				alreadyHaveInfoHash++
 			}
 		}
-		log.Infof("PersistResults: Starting InfoHash fetch for movie %s - %d records to process, %d already have InfoHash, target: %d", 
+		log.Infof("PersistResults: Starting InfoHash fetch for movie %s - %d records to process, %d already have InfoHash, target: %d",
 			imdbID, len(sortedRecs), alreadyHaveInfoHash, pruneTopN)
 
 		// Helper function to fetch InfoHash for a record
@@ -884,7 +894,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
 				log.Debugf("PersistResults: Successfully fetched InfoHash for record %d/%d for movie %s", i+1, len(sortedRecs), imdbID)
 			} else {
-				log.Debugf("PersistResults: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for movie %s", 
+				log.Debugf("PersistResults: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for movie %s",
 					i+1, len(sortedRecs), sortedRecs[i].Torrent.GID, sortedRecs[i].Torrent.Title, imdbID)
 			}
 			// If fetch failed, continue to next record
@@ -892,7 +902,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 
 		// Log InfoHash fetch results
 		fetchedCount := len(recordsWithInfoHash) - alreadyHaveInfoHash
-		log.Infof("PersistResults: InfoHash fetch complete for movie %s - %d records with InfoHash (%d already had it, %d fetched, %d failed)", 
+		log.Infof("PersistResults: InfoHash fetch complete for movie %s - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
 			imdbID, len(recordsWithInfoHash), alreadyHaveInfoHash, fetchedCount, len(sortedRecs)-len(recordsWithInfoHash))
 
 		if len(recordsWithInfoHash) == 0 {
@@ -906,7 +916,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 				if sortedRecs[0].Prowlarr != nil {
 					hasProwlarrOnRecord = true
 				}
-				log.Warnf("PersistResults: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v", 
+				log.Warnf("PersistResults: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v",
 					sortedRecs[0].Torrent.GID, sortedRecs[0].Torrent.Title, sortedRecs[0].Torrent.InfoHash != "", hasProwlarrOnRecord)
 			}
 			return 0, nil
@@ -1151,12 +1161,24 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			continue
 		}
 
+		// Get preferred resolution from user config (if available in records)
+		preferredResolution := 1080 // Default
+		if len(validRecs) > 0 && validRecs[0].UserData != nil {
+			if ud, ok := validRecs[0].UserData.(interface{ GetPreferredResolution() string }); ok {
+				if v := ud.GetPreferredResolution(); v != "" {
+					if n, err := strconv.Atoi(v); err == nil && n > 0 {
+						preferredResolution = n
+					}
+				}
+			}
+		}
+
 		// Sort episode records by quality (best first)
 		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
 		for _, r := range validRecs {
 			adapters = append(adapters, &episodeStreamRecordAdapter{r})
 		}
-		sorted := utils.SortByQualityScore(adapters)
+		sorted := utils.SortByQualityScore(adapters, preferredResolution)
 
 		// Convert back to StreamRecord slice
 		sortedRecs := make([]*StreamRecord, 0, len(sorted))
@@ -1169,7 +1191,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		// OPTIMIZATION: Fetch InfoHash for this episode until we have pruneTopN records WITH InfoHash
 		// Process in order (best first) and stop once we have enough
 		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
-		
+
 		// Count how many already have InfoHash before fetching
 		alreadyHaveInfoHash := 0
 		for _, r := range sortedRecs {
@@ -1177,7 +1199,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				alreadyHaveInfoHash++
 			}
 		}
-		log.Infof("PersistResultsByEpisode: Starting InfoHash fetch for %s S%02dE%02d - %d records to process, %d already have InfoHash, target: %d", 
+		log.Infof("PersistResultsByEpisode: Starting InfoHash fetch for %s S%02dE%02d - %d records to process, %d already have InfoHash, target: %d",
 			imdbID, k.s, k.e, len(sortedRecs), alreadyHaveInfoHash, pruneTopN)
 
 		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
@@ -1193,7 +1215,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
 				log.Debugf("PersistResultsByEpisode: Successfully fetched InfoHash for record %d/%d for %s S%02dE%02d", i+1, len(sortedRecs), imdbID, k.s, k.e)
 			} else {
-				log.Debugf("PersistResultsByEpisode: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for %s S%02dE%02d", 
+				log.Debugf("PersistResultsByEpisode: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for %s S%02dE%02d",
 					i+1, len(sortedRecs), sortedRecs[i].Torrent.GID, sortedRecs[i].Torrent.Title, imdbID, k.s, k.e)
 			}
 			// If fetch failed, continue to next record
@@ -1201,7 +1223,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 
 		// Log InfoHash fetch results
 		fetchedCount := len(recordsWithInfoHash) - alreadyHaveInfoHash
-		log.Infof("PersistResultsByEpisode: InfoHash fetch complete for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)", 
+		log.Infof("PersistResultsByEpisode: InfoHash fetch complete for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
 			imdbID, k.s, k.e, len(recordsWithInfoHash), alreadyHaveInfoHash, fetchedCount, len(sortedRecs)-len(recordsWithInfoHash))
 
 		if len(recordsWithInfoHash) == 0 {
@@ -1215,7 +1237,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				if sortedRecs[0].Prowlarr != nil {
 					hasProwlarrOnRecord = true
 				}
-				log.Warnf("PersistResultsByEpisode: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v", 
+				log.Warnf("PersistResultsByEpisode: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v",
 					sortedRecs[0].Torrent.GID, sortedRecs[0].Torrent.Title, sortedRecs[0].Torrent.InfoHash != "", hasProwlarrOnRecord)
 			}
 			continue
@@ -1312,11 +1334,45 @@ func (ts *TorrentService) DebugStreamRecordLogs(r *StreamRecord, note string) {
 
 // LocateMediaFile validates media file size and type
 func (ts *TorrentService) LocateMediaFile(r *StreamRecord) ([]*StreamRecord, error) {
+	// Get size limits from user config (source of truth)
+	var minSizeBytes, maxSizeBytes uint64
+
+	// Try to get from UserData if available
+	if r.UserData != nil {
+		if ud, ok := r.UserData.(interface {
+			GetMinSize() string
+			GetMaxSize() string
+		}); ok {
+			minSizeGB, _ := strconv.ParseFloat(ud.GetMinSize(), 64)
+			maxSizeGB, _ := strconv.ParseFloat(ud.GetMaxSize(), 64)
+
+			// Use UserConfig defaults if not configured
+			if minSizeGB <= 0 {
+				minSizeGB = 0.5 // User config default
+			}
+			if maxSizeGB <= 0 {
+				maxSizeGB = 25.0 // User config default
+			}
+
+			minSizeBytes = uint64(minSizeGB * 1024 * 1024 * 1024)
+			maxSizeBytes = uint64(maxSizeGB * 1024 * 1024 * 1024)
+		}
+	}
+
+	// Fallback to UserConfig defaults if UserData not available
+	if minSizeBytes == 0 && maxSizeBytes == 0 {
+		defaultConfig := config.DefaultUserConfig()
+		minSizeBytes = uint64(defaultConfig.MinSizeGB * 1024 * 1024 * 1024)
+		maxSizeBytes = uint64(defaultConfig.MaxSizeGB * 1024 * 1024 * 1024)
+	}
+
 	// Use torrent data directly for native streaming
-	if r.Torrent.Size >= uint(maxSizeInBytes) || r.Torrent.Size < uint(minSizeInBytes) {
-		log.Debugf("Filtered out %s due to size constraints: %s",
+	if r.Torrent.Size >= uint(maxSizeBytes) || r.Torrent.Size < uint(minSizeBytes) {
+		log.Debugf("Filtered out %s due to size constraints: %s (limits: %.1fGB - %.1fGB)",
 			r.Torrent.Title,
-			utils.BytesConvert(uint64(r.Torrent.Size)))
+			utils.BytesConvert(uint64(r.Torrent.Size)),
+			float64(minSizeBytes)/(1024*1024*1024),
+			float64(maxSizeBytes)/(1024*1024*1024))
 		return []*StreamRecord{}, nil
 	}
 

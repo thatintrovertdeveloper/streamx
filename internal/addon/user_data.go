@@ -35,6 +35,9 @@ func (ud *UserData) GetMinScore() string {
 func (ud *UserData) GetCacheMinSeeders() string {
 	return strconv.Itoa(ud.getUserConfig().CacheMinSeeders)
 }
+func (ud *UserData) GetPreferredResolution() string {
+	return strconv.Itoa(ud.getUserConfig().PreferredResolution)
+}
 
 // GetUserConfig returns the unified user configuration
 func (ud *UserData) GetUserConfig() *config.UserConfig {

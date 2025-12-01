@@ -82,6 +82,11 @@ func (fp *FilteringPipeline) SetUserData(userData PipelineUserDataInterface) {
 	fp.userData = userData
 }
 
+// GetPreferredResolution returns the preferred resolution from user config
+func (fp *FilteringPipeline) GetPreferredResolution() int {
+	return fp.getPreferredResolution()
+}
+
 // ProcessTorrents is the main entry point for filtering torrents. It applies
 // user-defined filtering, quality scoring, sorting, and top N limiting in a
 // consistent manner across all parts of the application.
@@ -295,6 +300,20 @@ func (fp *FilteringPipeline) getMinSeeders(options FilteringOptions) int {
 	return 0 // No minimum seeders
 }
 
+// getPreferredResolution returns the preferred resolution to use for quality scoring
+func (fp *FilteringPipeline) getPreferredResolution() int {
+	if fp.userData != nil {
+		if v := fp.userData.GetPreferredResolution(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+
+	// Default fallback
+	return 1080 // Default to 1080p
+}
+
 // getSortMethod returns the sort method to use
 func (fp *FilteringPipeline) getSortMethod(options FilteringOptions) string {
 	if options.SortMethod != "" {
@@ -328,10 +347,11 @@ func (fp *FilteringPipeline) applyQualityScoringAndSorting(
 
 	// Sort based on method
 	sortMethod := fp.getSortMethod(options)
+	preferredResolution := fp.getPreferredResolution()
 	var sorted []utils.StreamRecordForSorting
 
 	if options.LogFiltering {
-		log.Debugf("FilteringPipeline: Sorting %d records by method: %s", len(typed), sortMethod)
+		log.Debugf("FilteringPipeline: Sorting %d records by method: %s (preferred resolution: %dp)", len(typed), sortMethod, preferredResolution)
 	}
 
 	switch sortMethod {
@@ -350,21 +370,21 @@ func (fp *FilteringPipeline) applyQualityScoringAndSorting(
 			if len(parts) >= 3 {
 				if season, err := strconv.Atoi(parts[1]); err == nil {
 					if episode, err := strconv.Atoi(parts[2]); err == nil {
-						sorted = utils.SortBySeriesQualityScore(typed, season, episode)
+						sorted = utils.SortBySeriesQualityScore(typed, season, episode, preferredResolution)
 						if options.LogFiltering {
 							log.Debugf("FilteringPipeline: Using series quality score sorting for S%02dE%02d", season, episode)
 						}
 					} else {
-						sorted = utils.SortByQualityScore(typed)
+						sorted = utils.SortByQualityScore(typed, preferredResolution)
 					}
 				} else {
-					sorted = utils.SortByQualityScore(typed)
+					sorted = utils.SortByQualityScore(typed, preferredResolution)
 				}
 			} else {
-				sorted = utils.SortByQualityScore(typed)
+				sorted = utils.SortByQualityScore(typed, preferredResolution)
 			}
 		} else {
-			sorted = utils.SortByQualityScore(typed)
+			sorted = utils.SortByQualityScore(typed, preferredResolution)
 		}
 	}
 
@@ -407,24 +427,25 @@ func (fp *FilteringPipeline) applyFinalGating(
 
 		// Check min score
 		if minScore >= 0 {
+			preferredResolution := fp.getPreferredResolution()
 			var score float64
 			if options.ContentType == "series" {
 				parts := strings.Split(options.ContentID, ":")
 				if len(parts) >= 3 {
 					if season, err := strconv.Atoi(parts[1]); err == nil {
 						if episode, err := strconv.Atoi(parts[2]); err == nil {
-							score = utils.CalculateSeriesQualityScore(record, season, episode)
+							score = utils.CalculateSeriesQualityScore(record, season, episode, preferredResolution)
 						} else {
-							score = utils.CalculateQualityScore(record)
+							score = utils.CalculateQualityScore(record, preferredResolution)
 						}
 					} else {
-						score = utils.CalculateQualityScore(record)
+						score = utils.CalculateQualityScore(record, preferredResolution)
 					}
 				} else {
-					score = utils.CalculateQualityScore(record)
+					score = utils.CalculateQualityScore(record, preferredResolution)
 				}
 			} else {
-				score = utils.CalculateQualityScore(record)
+				score = utils.CalculateQualityScore(record, preferredResolution)
 			}
 
 			if score < minScore {
@@ -553,6 +574,7 @@ type PipelineUserDataInterface interface {
 	GetPruneTopN() string
 	GetMinScore() string
 	GetSortMethod() string
+	GetPreferredResolution() string
 }
 
 // PipelineUserDataAdapter adapts config.UserConfig to PipelineUserDataInterface
@@ -613,6 +635,10 @@ func (d *PipelineUserDataAdapter) GetSortMethod() string {
 	return d.Config.SortMethod
 }
 
+func (d *PipelineUserDataAdapter) GetPreferredResolution() string {
+	return strconv.Itoa(d.Config.PreferredResolution)
+}
+
 // UserDataToPipelineAdapter adapts UserDataInterface to PipelineUserDataInterface
 type UserDataToPipelineAdapter struct {
 	userData UserDataInterface
@@ -669,6 +695,14 @@ func (a *UserDataToPipelineAdapter) GetUserConfig() *config.UserConfig {
 
 func (a *UserDataToPipelineAdapter) GetSortMethod() string {
 	return "quality" // Default fallback
+}
+
+func (a *UserDataToPipelineAdapter) GetPreferredResolution() string {
+	if ud, ok := a.userData.(interface{ GetPreferredResolution() string }); ok {
+		return ud.GetPreferredResolution()
+	}
+	// Fallback to default if interface not implemented
+	return "1080"
 }
 
 // Helper functions for sorting (these should be moved to utils package)

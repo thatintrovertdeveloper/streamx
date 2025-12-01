@@ -2684,21 +2684,29 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			sortMethod = "quality" // Default to quality score
 		}
 
+		// Get preferred resolution from user config
+		preferredResolution := 1080 // Default
+		if v := userData.GetPreferredResolution(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				preferredResolution = n
+			}
+		}
+
 		if sortMethod == "quality" {
 			// For series, prioritize exact episode matches over quality
 			if contentType == "series" {
 				_, season, episode, ok := utils.ParseContentID(contentID)
 				if ok {
 					// Use series-specific sorting that prioritizes exact episode matches
-					records = utils.SortBySeriesQualityScore(records, season, episode)
-					log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d)", len(records), season, episode)
+					records = utils.SortBySeriesQualityScore(records, season, episode, preferredResolution)
+					log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d, preferred resolution: %dp)", len(records), season, episode, preferredResolution)
 				} else {
-					records = utils.SortByQualityScore(records)
-					log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+					records = utils.SortByQualityScore(records, preferredResolution)
+					log.Infof("Pipeline: Sorting completed - %d records sorted by quality score (preferred resolution: %dp)", len(records), preferredResolution)
 				}
 			} else {
-				records = utils.SortByQualityScore(records)
-				log.Infof("Pipeline: Sorting completed - %d records sorted by quality score", len(records))
+				records = utils.SortByQualityScore(records, preferredResolution)
+				log.Infof("Pipeline: Sorting completed - %d records sorted by quality score (preferred resolution: %dp)", len(records), preferredResolution)
 			}
 		} else {
 			records = utils.GroupByResolution(records, 3)
@@ -2885,15 +2893,25 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			sanitizedFileName = strings.TrimSuffix(sanitizedFileName, ".torrent")
 		}
 
+		// Get preferred resolution from user config
+		preferredResolution := 1080 // Default
+		if v := userData.GetPreferredResolution(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				preferredResolution = n
+			}
+		}
+
 		// Calculate quality score for this stream
 		var qualityScore float64
 		if contentType == "series" {
 			_, season, episode, ok := utils.ParseContentID(contentID)
 			if ok {
-				qualityScore = utils.CalculateSeriesQualityScore(r, season, episode)
+				qualityScore = utils.CalculateSeriesQualityScore(r, season, episode, preferredResolution)
+			} else {
+				qualityScore = utils.CalculateQualityScore(r, preferredResolution)
 			}
 		} else {
-			qualityScore = utils.CalculateQualityScore(r)
+			qualityScore = utils.CalculateQualityScore(r, preferredResolution)
 		}
 
 		// Create enhanced behavior hints with comprehensive metadata

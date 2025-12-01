@@ -76,6 +76,9 @@ func (d *DefaultUserDataAdapter) GetMinSeeders() string {
 func (d *DefaultUserDataAdapter) GetExcludedQualities() string {
 	return d.config.GetExcludedQualitiesString()
 }
+func (d *DefaultUserDataAdapter) GetPreferredResolution() string {
+	return strconv.Itoa(d.config.PreferredResolution)
+}
 
 // FilterRecord minimal shape expected by filters
 type FilterRecord interface {
@@ -117,7 +120,7 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 		maxSizeGB, _ := strconv.ParseFloat(ud.GetMaxSize(), 64)
 		minSeeders, _ := strconv.Atoi(ud.GetMinSeeders())
 
-		// Use user config defaults - no hardcoded fallbacks
+		// Use user config defaults from DefaultUserConfig() if not configured
 		if minRes <= 0 {
 			minRes = 480 // User config default
 		}
@@ -125,10 +128,10 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 			maxRes = 2160 // User config default
 		}
 		if minSizeGB <= 0 {
-			minSizeGB = 0.1 // User config default
+			minSizeGB = 0.5 // User config default (from DefaultUserConfig)
 		}
 		if maxSizeGB <= 0 {
-			maxSizeGB = 30.0 // User config default
+			maxSizeGB = 25.0 // User config default (from DefaultUserConfig)
 		}
 		if minSeeders < 0 {
 			minSeeders = 1 // User config default
@@ -242,14 +245,24 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 			minScore = v
 		}
 
+		// Get preferred resolution from user config
+		preferredResolution := 1080 // Default
+		if ud, ok := userData.(interface{ GetPreferredResolution() string }); ok {
+			if v := ud.GetPreferredResolution(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					preferredResolution = n
+				}
+			}
+		}
+
 		// Calculate score for logging (not for filtering unless explicitly configured)
 		var score float64
 		if r.GetContentType() == "series" {
 			season := r.GetRequestedSeason()
 			episode := r.GetRequestedEpisode()
-			score = utils.CalculateSeriesQualityScore(r, season, episode)
+			score = utils.CalculateSeriesQualityScore(r, season, episode, preferredResolution)
 		} else {
-			score = utils.CalculateQualityScore(r)
+			score = utils.CalculateQualityScore(r, preferredResolution)
 		}
 
 		// Only apply score filtering if explicitly configured (minScore >= 0)
@@ -339,6 +352,18 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 		return filteredRecords
 	}
 
+	// Get preferred resolution from user config
+	preferredResolution := 1080 // Default
+	if userData != nil {
+		if ud, ok := userData.(interface{ GetPreferredResolution() string }); ok {
+			if v := ud.GetPreferredResolution(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					preferredResolution = n
+				}
+			}
+		}
+	}
+
 	if contentType == "series" {
 		_, season, episode, ok := utils.ParseContentID(contentID)
 		if ok {
@@ -347,7 +372,7 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 			for _, r := range filteredRecords {
 				typed = append(typed, r)
 			}
-			sorted := utils.SortBySeriesQualityScore(typed, season, episode)
+			sorted := utils.SortBySeriesQualityScore(typed, season, episode, preferredResolution)
 			if len(sorted) > max {
 				return convertBack(sorted[:max])
 			}
@@ -359,7 +384,7 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 	for _, r := range filteredRecords {
 		typed = append(typed, r)
 	}
-	sorted := utils.SortByQualityScore(typed)
+	sorted := utils.SortByQualityScore(typed, preferredResolution)
 	if len(sorted) > max {
 		return convertBack(sorted[:max])
 	}
