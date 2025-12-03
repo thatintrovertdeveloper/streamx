@@ -3,7 +3,6 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
-	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/trakt"
 	"gitlab.com/dx616b/streamx/internal/utils"
 )
@@ -1686,16 +1684,15 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 	// Check if already cached and FRESH (unless force refresh)
 	cacheKey := fmt.Sprintf("movie_%s", imdbID)
 	if !forceRefresh && ts.database != nil {
-		// Check cache age - refresh if older than 7 days to capture new torrents
-		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
-			if cacheAge < 30*24 { // Less than 30 days old
-				log.Debugf("Trakt Service: Movie %s (%s) cached %.1f hours ago, skipping (fresh)", title, imdbID, cacheAge)
-				return true
-			}
-			log.Infof("Trakt Service: Movie %s (%s) cached %.1f days ago, refreshing to get new torrents", title, imdbID, cacheAge/24)
+		// Use unified cache check with freshness threshold (30 days = 720 hours)
+		checkResult, err := ShouldSkipCache(ts.database, cacheKey, forceRefresh, 30*24)
+		if err != nil {
+			log.Warnf("Trakt Service: Error checking cache for %s: %v", cacheKey, err)
+		} else if checkResult.ShouldSkip {
+			log.Debugf("Trakt Service: Movie %s (%s) - %s", title, imdbID, checkResult.Reason)
+			return true
 		} else {
-			// Cache doesn't exist - need to create it
-			log.Debugf("Trakt Service: Movie %s (%s) not in cache, will create", title, imdbID)
+			log.Infof("Trakt Service: Movie %s (%s) - %s", title, imdbID, checkResult.Reason)
 		}
 	}
 
@@ -1728,23 +1725,8 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 	log.Debugf("Trakt Service: Found %d torrents for %s, filtering before InfoHash fetch", len(torrents), title)
 
 	// OPTIMIZATION: Filter FIRST, then fetch InfoHash only for top torrents
-	// Convert to records for filtering
-	var allRecords []appmodel.CachedStreamRecord
-	for _, torrent := range torrents {
-		titleInfo := titleparser.Parse(torrent.Title)
-		record := appmodel.CachedStreamRecord{
-			ContentType: "movie",
-			ID:          imdbID,
-			MetaInfo: &appmodel.MetaInfo{
-				Name:     title,
-				FromYear: 0, // No dummy year - let proper metadata provide the year
-				ToYear:   0,
-			},
-			Torrent:   torrent,
-			TitleInfo: titleInfo,
-		}
-		allRecords = append(allRecords, record)
-	}
+	// Parse torrents using unified parsing function (same as user requests for consistency)
+	allRecords := ParseTorrentsToCachedRecords(torrents, "movie", imdbID, title)
 
 	// Apply user-defined filtering (same pattern as on-demand for consistency)
 	// First validate records, then apply filtering pipeline
@@ -1805,8 +1787,10 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
 	// and remove records with different years. This helps when multiple movies with same name exist.
+	// Store consensus year to pass to PersistResults for database storage (metadata year takes priority if available)
+	consensusYear := 0
 	if year == 0 && len(filteredRecords) > 1 {
-		consensusYear := FindYearConsensusFromRecords(filteredRecords)
+		consensusYear = FindYearConsensusFromRecords(filteredRecords)
 		if consensusYear > 0 {
 			originalCount := len(filteredRecords)
 			filteredRecords = FilterRecordsByYear(filteredRecords, consensusYear)
@@ -1822,80 +1806,29 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	// OPTIMIZATION: Fetch InfoHash for records that will be stored (already pruned by pipeline)
 	// Use parallel fetching for pre-cache (background process, can afford more load)
-	recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(sortedRecords))
 	log.Infof("Trakt Service: Fetching InfoHash for %d records that will be stored (pipeline already pruned to topN)", len(sortedRecords))
-
-	// Collect records that need InfoHash fetching
-	recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, len(sortedRecords))
-	for i := 0; i < len(sortedRecords); i++ {
-		if sortedRecords[i].Torrent.InfoHash != "" {
-			recordsWithInfoHash = append(recordsWithInfoHash, sortedRecords[i])
-		} else {
-			recordsToFetch = append(recordsToFetch, &sortedRecords[i])
-		}
-	}
-
-	// Fetch InfoHash in parallel for remaining records
-	if len(recordsToFetch) > 0 && ts.prowlarrClient != nil {
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 5) // Max 5 concurrent fetches
-
-		for i := range recordsToFetch {
-			wg.Add(1)
-			go func(record *appmodel.CachedStreamRecord) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-
-				enriched, err := ts.prowlarrClient.FetchInfoHash(record.Torrent)
-				if err == nil && enriched.InfoHash != "" {
-					record.Torrent.InfoHash = enriched.InfoHash
-					record.Torrent.MagnetUri = enriched.MagnetUri
-				}
-			}(recordsToFetch[i])
-		}
-
-		wg.Wait()
-
-		// Collect successfully fetched records
-		for _, record := range recordsToFetch {
-			if record.Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, *record)
-			}
-		}
-	}
-
-	log.Infof("Trakt Service: InfoHash fetching completed - %d records have InfoHash (pipeline already pruned to topN)", len(recordsWithInfoHash))
+	recordsWithInfoHash := FetchInfoHashInParallel(sortedRecords, ts.prowlarrClient, 5)
 
 	// Only store records that have InfoHash
 	records := recordsWithInfoHash
 
-	// Convert to StreamRecord format for persistence
+	// Convert to StreamRecord format for persistence using unified conversion helper
 	if ts.torrentService != nil && len(records) > 0 {
-		filtered := make([]*StreamRecord, 0, len(records))
-		for _, cached := range records {
-			record := &StreamRecord{
-				ContentType: cached.ContentType,
-				ID:          cached.ID,
-				Season:      cached.Season,
-				Episode:     cached.Episode,
-				MetaInfo:    cached.MetaInfo,
-				Torrent:     cached.Torrent,
-				TitleInfo:   cached.TitleInfo,
-				Prowlarr:    ts.prowlarrClient,
-			}
-			filtered = append(filtered, record)
-		}
+		filtered := CachedStreamRecordsToStreamRecords(records, ts.prowlarrClient)
 
 		// Use PersistResults for movies (with InfoHash optimization)
 		// Note: Trakt always provides IMDB ID, so no extraction needed
-		_, err := ts.torrentService.PersistResults("movie", imdbID, 0, 0, filtered)
+		// Pass consensus year - metadata year will take priority if available
+		count, err := ts.torrentService.PersistResults("movie", imdbID, 0, 0, filtered, consensusYear)
 		if err != nil {
 			log.Warnf("Trakt Service: Persist movie failed: %v", err)
 			return false
 		}
-		log.Infof("Trakt Service: Successfully cached torrents for %s", title)
-		return true
+		if count > 0 {
+			log.Infof("Trakt Service: Successfully cached torrents for %s", title)
+			return true
+		}
+		return false
 	}
 
 	// Fallback to direct database persistence if torrentService not available
@@ -1981,13 +1914,15 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 	// Check if entire series is already cached and FRESH
 	cacheKey := fmt.Sprintf("series_%s", imdbID)
 	if ts.database != nil {
-		// Check cache age - refresh if older than 7 days to capture new torrents/episodes
-		if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
-			if cacheAge < 30*24 { // Less than 30 days old
-				log.Debugf("Trakt Service: Series %s (%s) cached %.1f hours ago, skipping (fresh)", title, imdbID, cacheAge)
-				return true
-			}
-			log.Infof("Trakt Service: Series %s (%s) cached %.1f days ago, refreshing to get new episodes/torrents", title, imdbID, cacheAge/24)
+		// Use unified cache check with freshness threshold (30 days = 720 hours)
+		checkResult, err := ShouldSkipCache(ts.database, cacheKey, false, 30*24)
+		if err != nil {
+			log.Warnf("Trakt Service: Error checking cache for %s: %v", cacheKey, err)
+		} else if checkResult.ShouldSkip {
+			log.Debugf("Trakt Service: Series %s (%s) - %s", title, imdbID, checkResult.Reason)
+			return true
+		} else {
+			log.Infof("Trakt Service: Series %s (%s) - %s", title, imdbID, checkResult.Reason)
 		}
 	}
 
@@ -2052,42 +1987,21 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 	log.Debugf("Trakt Service: Caching %d torrents for series %s, filtering per episode", len(torrents), title)
 
-	// Convert to records and group by episode
+	// Parse torrents using unified parsing function (same as user requests for consistency)
+	allRecords := ParseTorrentsToCachedRecords(torrents, "series", imdbID, title)
+
+	// Group records by episode (season/episode already extracted by unified parsing)
 	episodeGroups := make(map[string][]appmodel.CachedStreamRecord)
 	skippedSeasonPacks := 0
-	for _, torrent := range torrents {
-		titleInfo := titleparser.Parse(torrent.Title)
-		season, episode := ts.extractSeasonEpisodeFromTitle(torrent.Title)
-
-		// Fallback to titleInfo if extractSeasonEpisodeFromTitle failed
-		if (season == 0 || episode == 0) && titleInfo != nil {
-			if titleInfo.FromSeason > 0 {
-				season = titleInfo.FromSeason
-			}
-			if titleInfo.Episode > 0 {
-				episode = titleInfo.Episode
-			}
-		}
+	for _, record := range allRecords {
+		season := record.Season
+		episode := record.Episode
 
 		// Skip season packs or torrents without episode info (episode=0)
 		// These cannot be played in Stremio which requires specific episodes
 		if season == 0 || episode == 0 {
 			skippedSeasonPacks++
 			continue
-		}
-
-		record := appmodel.CachedStreamRecord{
-			ContentType: "series",
-			ID:          imdbID,
-			Season:      season,
-			Episode:     episode,
-			MetaInfo: &appmodel.MetaInfo{
-				Name:     title,
-				FromYear: 2000,
-				ToYear:   2030,
-			},
-			Torrent:   torrent,
-			TitleInfo: titleInfo,
 		}
 
 		episodeKey := fmt.Sprintf("S%02dE%02d", season, episode)
@@ -2214,47 +2128,7 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 		// Fetch InfoHash for all records (pipeline already pruned to topN)
 		// Use parallel fetching for pre-cache (background process, can afford more load)
-		recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(sortedRecords))
-
-		// Collect records that need InfoHash fetching
-		recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, len(sortedRecords))
-		for i := 0; i < len(sortedRecords); i++ {
-			if sortedRecords[i].Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecords[i])
-			} else {
-				recordsToFetch = append(recordsToFetch, &sortedRecords[i])
-			}
-		}
-
-		// Fetch InfoHash in parallel for remaining records
-		if len(recordsToFetch) > 0 && ts.prowlarrClient != nil {
-			var wg sync.WaitGroup
-			sem := make(chan struct{}, 5) // Max 5 concurrent fetches
-
-			for i := range recordsToFetch {
-				wg.Add(1)
-				go func(record *appmodel.CachedStreamRecord) {
-					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-
-					enriched, err := ts.prowlarrClient.FetchInfoHash(record.Torrent)
-					if err == nil && enriched.InfoHash != "" {
-						record.Torrent.InfoHash = enriched.InfoHash
-						record.Torrent.MagnetUri = enriched.MagnetUri
-					}
-				}(recordsToFetch[i])
-			}
-
-			wg.Wait()
-
-			// Collect successfully fetched records
-			for _, record := range recordsToFetch {
-				if record.Torrent.InfoHash != "" {
-					recordsWithInfoHash = append(recordsWithInfoHash, *record)
-				}
-			}
-		}
+		recordsWithInfoHash := FetchInfoHashInParallel(sortedRecords, ts.prowlarrClient, 5)
 
 		if len(recordsWithInfoHash) > 0 {
 			episodeRecordsWithHash[episodeKey] = recordsWithInfoHash
@@ -2285,17 +2159,17 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 					recordsWithSeasonEpisode++
 				} else {
 					log.Debugf("Trakt Service: Skipping record without season/episode info for %s", title)
+					continue // Skip records without valid season/episode
 				}
 
-				record := &StreamRecord{
-					ContentType: cached.ContentType,
-					ID:          cached.ID,
-					Season:      season,
-					Episode:     episode,
-					MetaInfo:    cached.MetaInfo,
-					Torrent:     cached.Torrent,
-					TitleInfo:   cached.TitleInfo,
-					Prowlarr:    ts.prowlarrClient,
+				// Use unified conversion helper, then update season/episode if extracted from TitleInfo
+				record := CachedStreamRecordToStreamRecord(cached, ts.prowlarrClient)
+				// Ensure season/episode are set correctly (may have been extracted from TitleInfo)
+				if season > 0 {
+					record.Season = season
+				}
+				if episode > 0 {
+					record.Episode = episode
 				}
 				allFilteredRecords = append(allFilteredRecords, record)
 			}
@@ -2372,48 +2246,6 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 	return successCount > 0
-}
-
-// extractSeasonEpisodeFromTitle extracts season and episode numbers from torrent title
-func (ts *TraktService) extractSeasonEpisodeFromTitle(title string) (season int, episode int) {
-	// Try SxxExx format first
-	if matches := regexp.MustCompile(`(?i)S(\d{1,2})[-.]?E(\d{1,2})`).FindStringSubmatch(title); len(matches) >= 3 {
-		if s, err := strconv.Atoi(matches[1]); err == nil {
-			season = s
-		}
-		if e, err := strconv.Atoi(matches[2]); err == nil {
-			episode = e
-		}
-		return season, episode
-	}
-
-	// Try "Season X Episode Y" format
-	if matches := regexp.MustCompile(`(?i)Season\s+(\d{1,2})\s+Episode\s+(\d{1,2})`).FindStringSubmatch(title); len(matches) >= 3 {
-		if s, err := strconv.Atoi(matches[1]); err == nil {
-			season = s
-		}
-		if e, err := strconv.Atoi(matches[2]); err == nil {
-			episode = e
-		}
-		return season, episode
-	}
-
-	// Try season-only format
-	if matches := regexp.MustCompile(`(?i)S(\d{1,2})\b`).FindStringSubmatch(title); len(matches) >= 2 {
-		if s, err := strconv.Atoi(matches[1]); err == nil {
-			season = s
-		}
-		return season, 0 // Episode unknown
-	}
-
-	if matches := regexp.MustCompile(`(?i)Season\s+(\d{1,2})\b`).FindStringSubmatch(title); len(matches) >= 2 {
-		if s, err := strconv.Atoi(matches[1]); err == nil {
-			season = s
-		}
-		return season, 0 // Episode unknown
-	}
-
-	return 0, 0 // No season/episode found
 }
 
 // determineSeasonStrategyWithIMDB decides which seasons to cache using IMDB ID for dynamic season count

@@ -347,22 +347,27 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 	var cacheKey string
 	if contentType == "movie" {
 		cacheKey = fmt.Sprintf("movie_%s", imdbID)
-		// For movies, skip if already cached at movie-level key (unless force refresh)
+		// For movies, skip if already cached (existence check) unless force refresh
 		if !force {
-			if _, err := s.database.GetTorrentResults(cacheKey); err == nil {
-				log.Infof("Cache Request: Content already cached for %s (movie)", imdbID)
+			checkResult, err := ShouldSkipCache(s.database, cacheKey, force, 0) // 0 = existence check
+			if err != nil {
+				log.Warnf("Cache Request: Error checking cache for %s: %v", cacheKey, err)
+			} else if checkResult.ShouldSkip {
+				log.Infof("Cache Request: %s - %s", cacheKey, checkResult.Reason)
 				return 0, fmt.Errorf("content already cached")
 			}
 		} else {
-			log.Infof("Cache Request: Force refreshing movie %s (%s) - bypassing existing cache check", title, imdbID)
+			log.Infof("Cache Request: Force refreshing movie %s (%s) - bypassing cache check", title, imdbID)
 		}
 	} else {
 		cacheKey = fmt.Sprintf("series_%s", imdbID)
 		if force {
-			log.Infof("Cache Request: Force refreshing series %s (%s) - bypassing existing cache check", title, imdbID)
+			log.Infof("Cache Request: Force refreshing series %s (%s) - bypassing cache check", title, imdbID)
 		} else {
 			// For series, do NOT short-circuit; allow refreshing and persisting additional episodes
-			if _, err := s.database.GetTorrentResults(cacheKey); err == nil {
+			// Check cache existence but don't skip if found (allows episode updates)
+			checkResult, err := ShouldSkipCache(s.database, cacheKey, force, 0) // 0 = existence check
+			if err == nil && checkResult.ShouldSkip {
 				log.Debugf("Cache Request: Series base cache exists for %s - proceeding to refresh episodes", imdbID)
 			}
 		}
@@ -396,52 +401,15 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 		return 0, fmt.Errorf("no torrents found for %s", title)
 	}
 
-	// Parse and adapt torrents; keep only those with correct metadata
-	parsedRecords := make([]*StreamRecord, 0, len(torrents))
-	for _, t := range torrents {
-		rec, err := s.torrentService.ParseTorrentTitle(&StreamRecord{
-			ContentType: contentType,
-			ID:          imdbID,
-			MetaInfo:    &appmodel.MetaInfo{Name: title, IMDBID: parseIMDBID(imdbID)},
-			Torrent:     t,
-		})
-		if err != nil {
-			log.Warnf("Cache Request: Failed to parse torrent title %s: %v", t.Title, err)
-			continue
-		}
-		parsedRecords = append(parsedRecords, rec)
-	}
+	// Parse torrents using unified parsing function (same as precaching for consistency)
+	allRecords := ParseTorrentsToCachedRecords(torrents, contentType, imdbID, title)
 
-	// Convert to CachedStreamRecord format early for unified processing (same pattern as pre-caching)
-	allRecords := make([]appmodel.CachedStreamRecord, 0, len(parsedRecords))
+	// Track InfoHash availability
 	recordsWithInfoHash := 0
-	for _, r := range parsedRecords {
-		if r == nil || r.Torrent == nil {
-			continue
-		}
-		// Track InfoHash availability
-		if r.Torrent.InfoHash != "" {
+	for _, r := range allRecords {
+		if r.Torrent != nil && r.Torrent.InfoHash != "" {
 			recordsWithInfoHash++
 		}
-		// Extract season/episode from TitleInfo if not already set in StreamRecord
-		season := r.Season
-		episode := r.Episode
-		if season == 0 && r.TitleInfo != nil {
-			season = r.TitleInfo.FromSeason
-		}
-		if episode == 0 && r.TitleInfo != nil {
-			episode = r.TitleInfo.Episode
-		}
-		cachedRecord := appmodel.CachedStreamRecord{
-			ContentType: r.ContentType,
-			ID:          r.ID,
-			Season:      season,
-			Episode:     episode,
-			MetaInfo:    r.MetaInfo,
-			Torrent:     r.Torrent,
-			TitleInfo:   r.TitleInfo,
-		}
-		allRecords = append(allRecords, cachedRecord)
 	}
 
 	if len(allRecords) == 0 {
@@ -508,8 +476,10 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 
 	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
 	// and remove records with different years. This helps when multiple movies with same name exist.
+	// Store consensus year to pass to PersistResults for database storage (metadata year takes priority if available)
+	consensusYear := 0
 	if year == 0 && contentType == "movie" && len(filteredRecords) > 1 {
-		consensusYear := FindYearConsensusFromRecords(filteredRecords)
+		consensusYear = FindYearConsensusFromRecords(filteredRecords)
 		if consensusYear > 0 {
 			originalCount := len(filteredRecords)
 			filteredRecords = FilterRecordsByYear(filteredRecords, consensusYear)
@@ -520,8 +490,8 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 		}
 	}
 
-	// Convert back to StreamRecord format for persistence
-	filtered := make([]*StreamRecord, 0, len(filteredRecords))
+	// Convert back to StreamRecord format for persistence using unified conversion helper
+	filtered := CachedStreamRecordsToStreamRecords(filteredRecords, s.prowlarr)
 
 	// IMDB ID is required (validated earlier) - use it directly
 	// No fallback to torrent extraction - IMDB ID must be provided in request
@@ -529,20 +499,6 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 	if finalIMDBID == "" {
 		log.Warnf("Cache Request: IMDB ID is required but was empty for %s - this should have been caught earlier", title)
 		return 0, fmt.Errorf("IMDB ID required but was empty")
-	}
-
-	for _, cached := range filteredRecords {
-		record := &StreamRecord{
-			ContentType: cached.ContentType,
-			ID:          cached.ID,
-			Season:      cached.Season,
-			Episode:     cached.Episode,
-			MetaInfo:    cached.MetaInfo,
-			Torrent:     cached.Torrent,
-			TitleInfo:   cached.TitleInfo,
-			Prowlarr:    s.prowlarr, // Set Prowlarr client for InfoHash fetching
-		}
-		filtered = append(filtered, record)
 	}
 
 	// Persist per-entry prune config if provided in userData (validate and store in metadata)
@@ -587,7 +543,7 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 			storedCount = count
 		}
 	} else {
-		count, err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered)
+		count, err := s.torrentService.PersistResults("movie", finalIMDBID, 0, 0, filtered, consensusYear)
 		if err != nil {
 			log.Warnf("Cache Request: Persist movie failed: %v", err)
 		} else {
@@ -607,17 +563,6 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 	}
 
 	return storedCount, nil
-}
-
-// parseIMDBID converts IMDB ID string to uint
-func parseIMDBID(imdbID string) uint {
-	// Remove "tt" prefix if present
-	imdbID = strings.TrimPrefix(imdbID, "tt")
-
-	// Parse as uint
-	var result uint
-	fmt.Sscanf(imdbID, "%d", &result)
-	return result
 }
 
 // storeCacheRequest stores a cache request in the database

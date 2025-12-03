@@ -68,7 +68,8 @@ func ValidateRecordsWithSmartMatching(
 			continue
 		}
 
-		// Priority 2: For series, accept if has parsed season/episode (indicates valid series torrent)
+		// Priority 2: For series, accept if has parsed season/episode AND title matches
+		// This prevents unrelated series torrents from being cached (e.g., "Hawthorne" cached under "DUPE")
 		// Check both TitleInfo and direct Season/Episode fields
 		if contentType == "series" {
 			hasSeasonEpisode := false
@@ -79,10 +80,24 @@ func ValidateRecordsWithSmartMatching(
 			if !hasSeasonEpisode && record.Season > 0 && record.Episode > 0 {
 				hasSeasonEpisode = true
 			}
+			// Require BOTH season/episode info AND title matching to prevent false positives
 			if hasSeasonEpisode {
-				log.Debugf("TorrentValidation: Record %d passed - series with parsed season/episode (S%dE%d)", i, record.Season, record.Episode)
-				validRecords = append(validRecords, record)
-				continue
+				// Check if title matches (required even with season/episode info)
+				titleMatches := false
+				if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+					titleMatches = TitleMatchesTokens(record.TitleInfo.Title, expectedTitle)
+				}
+				if !titleMatches {
+					// Also check torrent title directly
+					titleMatches = TitleMatchesTokens(record.Torrent.Title, expectedTitle)
+				}
+				if titleMatches {
+					log.Debugf("TorrentValidation: Record %d passed - series with parsed season/episode (S%dE%d) and title match", i, record.Season, record.Episode)
+					validRecords = append(validRecords, record)
+					continue
+				} else {
+					log.Debugf("TorrentValidation: Record %d rejected - series has season/episode (S%dE%d) but title doesn't match expected '%s'", i, record.Season, record.Episode, expectedTitle)
+				}
 			}
 		}
 

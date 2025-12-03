@@ -1053,8 +1053,10 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	// Apply year consensus filtering: if year was not provided or differs from consensus, find most common year
 	// and remove records with different years. This helps when multiple movies with same name exist.
 	// Note: metaInfo.FromYear might be set from TMDB, but torrents might have different years
+	// Store consensus year to pass to PersistResults for database storage (metadata year takes priority if available)
+	consensusYear := 0
 	if len(filteredRecords) > 1 {
-		consensusYear := FindYearConsensusFromRecords(filteredRecords)
+		consensusYear = FindYearConsensusFromRecords(filteredRecords)
 		if consensusYear > 0 {
 			// Apply consensus even if metaInfo.FromYear is set, as torrents might have different years
 			originalCount := len(filteredRecords)
@@ -1095,7 +1097,8 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 
 		// Use PersistResults for movies (with InfoHash optimization)
 		// Use extracted IMDB ID if found, otherwise empty string (will use cacheKey as fallback)
-		_, err := ts.torrentService.PersistResults("movie", extractedIMDBID, 0, 0, filtered)
+		// Pass consensus year - metadata year will take priority if available
+		_, err := ts.torrentService.PersistResults("movie", extractedIMDBID, 0, 0, filtered, consensusYear)
 		if err != nil {
 			log.Warnf("TMDB Service: Persist movie failed: %v", err)
 		} else {

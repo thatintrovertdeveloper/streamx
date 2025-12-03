@@ -1,6 +1,21 @@
 package services
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+
+	log "gitlab.com/dx616b/streamx/internal/logging"
+	appmodel "gitlab.com/dx616b/streamx/internal/model"
+	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
+)
+
+// CacheChecker interface for unified cache checking
+// This allows both existence and freshness checks using the same interface
+type CacheChecker interface {
+	GetTorrentResults(cacheKey string) ([]byte, error)
+	GetTorrentCacheAge(cacheKey string) (float64, error)
+}
 
 // BuildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
 // This is a shared utility function used across multiple services to maintain consistency in search query formatting
@@ -19,3 +34,263 @@ func BuildImprovedSearchQuery(title string, year int) string {
 	return query
 }
 
+// ParseTorrentsToCachedRecords parses torrents and converts them to CachedStreamRecord format
+// This unified function is used by both user requests and precaching to ensure consistent parsing
+// It extracts season/episode information from parsed titles and creates properly structured records
+func ParseTorrentsToCachedRecords(
+	torrents []*prowlarr.Torrent,
+	contentType, imdbID, title string,
+) []appmodel.CachedStreamRecord {
+	allRecords := make([]appmodel.CachedStreamRecord, 0, len(torrents))
+
+	for _, torrent := range torrents {
+		if torrent == nil {
+			continue
+		}
+
+		// Parse torrent title using unified parser
+		titleInfo := titleparser.Parse(torrent.Title)
+
+		// Extract season/episode from parsed title info
+		season := 0
+		episode := 0
+		if titleInfo != nil {
+			season = titleInfo.FromSeason
+			episode = titleInfo.Episode
+		}
+
+		// Parse IMDB ID to uint for MetaInfo
+		imdbIDUint := ParseIMDBIDToUint(imdbID)
+
+		// Create MetaInfo with provided title and IMDB ID
+		metaInfo := &appmodel.MetaInfo{
+			Name:   title,
+			IMDBID: imdbIDUint,
+			// FromYear and ToYear will be set from metadata if available
+		}
+
+		// Create CachedStreamRecord
+		cachedRecord := appmodel.CachedStreamRecord{
+			ContentType: contentType,
+			ID:          imdbID,
+			Season:      season,
+			Episode:     episode,
+			MetaInfo:    metaInfo,
+			Torrent:     torrent,
+			TitleInfo:   titleInfo,
+		}
+
+		allRecords = append(allRecords, cachedRecord)
+	}
+
+	return allRecords
+}
+
+// FetchInfoHashInParallel fetches InfoHash for records in parallel
+// This unified function is used by both precaching flows to ensure consistent InfoHash fetching
+// It separates records that already have InfoHash from those that need fetching,
+// fetches missing InfoHash values in parallel with a concurrency limit,
+// and returns only records that have InfoHash (original + fetched)
+func FetchInfoHashInParallel(
+	records []appmodel.CachedStreamRecord,
+	prowlarrClient *prowlarr.Prowlarr,
+	maxConcurrent int,
+) []appmodel.CachedStreamRecord {
+	if len(records) == 0 {
+		return records
+	}
+
+	if maxConcurrent <= 0 {
+		maxConcurrent = 5 // Default concurrency limit
+	}
+
+	// Separate records that already have InfoHash from those that need fetching
+	recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(records))
+	recordsToFetch := make([]*appmodel.CachedStreamRecord, 0, len(records))
+	alreadyHadCount := 0
+
+	for i := range records {
+		if records[i].Torrent != nil && records[i].Torrent.InfoHash != "" {
+			recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+			alreadyHadCount++
+		} else {
+			recordsToFetch = append(recordsToFetch, &records[i])
+		}
+	}
+
+	// If no records need fetching, return early
+	if len(recordsToFetch) == 0 {
+		return recordsWithInfoHash
+	}
+
+	// If no Prowlarr client available, return only records that already have InfoHash
+	if prowlarrClient == nil {
+		log.Warnf("CachingHelpers: No Prowlarr client available for InfoHash fetching - returning %d records that already have InfoHash", len(recordsWithInfoHash))
+		return recordsWithInfoHash
+	}
+
+	log.Infof("CachingHelpers: Fetching InfoHash for %d records in parallel (max %d concurrent, %d already have InfoHash)",
+		len(recordsToFetch), maxConcurrent, len(recordsWithInfoHash))
+
+	// Fetch InfoHash in parallel with concurrency limit
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxConcurrent)
+
+	for _, record := range recordsToFetch {
+		wg.Add(1)
+		go func(r *appmodel.CachedStreamRecord) {
+			defer wg.Done()
+			sem <- struct{}{}        // Acquire semaphore
+			defer func() { <-sem }() // Release semaphore
+
+			if r.Torrent == nil {
+				return
+			}
+
+			enriched, err := prowlarrClient.FetchInfoHash(r.Torrent)
+			if err == nil && enriched.InfoHash != "" {
+				r.Torrent.InfoHash = enriched.InfoHash
+				r.Torrent.MagnetUri = enriched.MagnetUri
+			}
+		}(record)
+	}
+
+	wg.Wait()
+
+	// Collect successfully fetched records
+	for _, record := range recordsToFetch {
+		if record.Torrent != nil && record.Torrent.InfoHash != "" {
+			recordsWithInfoHash = append(recordsWithInfoHash, *record)
+		}
+	}
+
+	fetchedCount := len(recordsWithInfoHash) - alreadyHadCount
+	log.Infof("CachingHelpers: InfoHash fetching completed - %d records have InfoHash (%d already had it, %d fetched successfully)",
+		len(recordsWithInfoHash), alreadyHadCount, fetchedCount)
+
+	return recordsWithInfoHash
+}
+
+// CacheCheckResult represents the result of a cache check operation
+type CacheCheckResult struct {
+	ShouldSkip bool    // Whether to skip caching (cache exists/fresh)
+	Reason     string  // Reason for the decision (for logging)
+	CacheAge   float64 // Cache age in hours (0 if not found or existence check)
+}
+
+// ShouldSkipCache checks if caching should be skipped based on cache existence or freshness
+// This unified function supports both user requests (existence check) and precaching (freshness check)
+//
+// Parameters:
+//   - checker: Interface providing cache checking methods
+//   - cacheKey: The cache key to check
+//   - force: If true, always proceed (skip cache check)
+//   - freshnessHours: If > 0, use freshness check (skip if cache age < freshnessHours)
+//     If 0 or negative, use existence check (skip if cache exists)
+//
+// Returns:
+//   - CacheCheckResult: Contains whether to skip, reason, and cache age
+//   - error: Any error during checking
+func ShouldSkipCache(
+	checker CacheChecker,
+	cacheKey string,
+	force bool,
+	freshnessHours float64,
+) (CacheCheckResult, error) {
+	result := CacheCheckResult{
+		ShouldSkip: false,
+		Reason:     "",
+		CacheAge:   0,
+	}
+
+	// If force refresh, always proceed
+	if force {
+		result.Reason = "force refresh requested"
+		return result, nil
+	}
+
+	// If no checker available, proceed
+	if checker == nil {
+		result.Reason = "cache checker unavailable"
+		return result, nil
+	}
+
+	// Freshness-based check (precache pattern)
+	if freshnessHours > 0 {
+		cacheAge, err := checker.GetTorrentCacheAge(cacheKey)
+		if err != nil {
+			// Cache doesn't exist - proceed
+			result.Reason = "cache not found"
+			return result, nil
+		}
+
+		result.CacheAge = cacheAge
+
+		if cacheAge < freshnessHours {
+			// Cache is fresh - skip
+			days := cacheAge / 24
+			result.ShouldSkip = true
+			if days < 1 {
+				result.Reason = fmt.Sprintf("cache is fresh (%.1f hours old)", cacheAge)
+			} else {
+				result.Reason = fmt.Sprintf("cache is fresh (%.1f days old)", days)
+			}
+			return result, nil
+		}
+
+		// Cache is stale - proceed
+		days := cacheAge / 24
+		result.Reason = fmt.Sprintf("cache is stale (%.1f days old, threshold: %.1f days)", days, freshnessHours/24)
+		return result, nil
+	}
+
+	// Existence-based check (user request pattern)
+	_, err := checker.GetTorrentResults(cacheKey)
+	if err != nil {
+		// Cache doesn't exist - proceed
+		result.Reason = "cache not found"
+		return result, nil
+	}
+
+	// Cache exists - skip
+	result.ShouldSkip = true
+	result.Reason = "cache already exists"
+	return result, nil
+}
+
+// CachedStreamRecordToStreamRecord converts a CachedStreamRecord to a StreamRecord
+// This unified function is used when converting cached records to runtime format for persistence
+// The Prowlarr client is optional and can be set for InfoHash fetching during persistence
+func CachedStreamRecordToStreamRecord(
+	cached appmodel.CachedStreamRecord,
+	prowlarrClient *prowlarr.Prowlarr,
+) *StreamRecord {
+	return &StreamRecord{
+		ContentType:    cached.ContentType,
+		ID:             cached.ID,
+		Season:         cached.Season,
+		Episode:        cached.Episode,
+		BaseURL:        cached.BaseURL,
+		RemoteAddress:  cached.RemoteAddress,
+		MetaInfo:       cached.MetaInfo,
+		TitleInfo:      cached.TitleInfo,
+		Indexer:        cached.Indexer,
+		Torrent:        cached.Torrent,
+		SearchBySeason: cached.SearchBySeason,
+		Prowlarr:       prowlarrClient,
+		UserData:       nil, // UserData not available from cached record
+	}
+}
+
+// CachedStreamRecordsToStreamRecords converts a slice of CachedStreamRecord to StreamRecord
+// This unified function is used when converting cached records to runtime format for persistence
+func CachedStreamRecordsToStreamRecords(
+	cachedRecords []appmodel.CachedStreamRecord,
+	prowlarrClient *prowlarr.Prowlarr,
+) []*StreamRecord {
+	streamRecords := make([]*StreamRecord, 0, len(cachedRecords))
+	for _, cached := range cachedRecords {
+		streamRecords = append(streamRecords, CachedStreamRecordToStreamRecord(cached, prowlarrClient))
+	}
+	return streamRecords
+}

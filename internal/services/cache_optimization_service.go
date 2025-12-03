@@ -860,9 +860,10 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 		// Torrent year comes from parsing torrent titles - these are compared, not derived
 		expectedYear := entry.Year
 
-		// Apply year consensus filtering when year is missing (for both movies and series)
+		// Apply year consensus filtering when year is missing (MOVIES ONLY)
+		// Series can span multiple years, so year consensus doesn't apply to them
 		// Only consider records with InfoHash since those are the ones that will actually be stored
-		if expectedYear == 0 {
+		if expectedYear == 0 && entry.ContentType == "movie" {
 			// Filter to only records with InfoHash
 			recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(records))
 			for _, record := range records {
@@ -875,8 +876,8 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 				// Find year consensus from records with InfoHash
 				consensusYear := FindYearConsensusFromRecords(recordsWithInfoHash)
 				if consensusYear > 0 {
-					log.Infof("Cache Optimization: Found year consensus %d for %s '%s' (%s) from %d records with InfoHash",
-						consensusYear, entry.ContentType, entry.Title, entry.IMDBID, len(recordsWithInfoHash))
+					log.Infof("Cache Optimization: Found year consensus %d for movie '%s' (%s) from %d records with InfoHash",
+						consensusYear, entry.Title, entry.IMDBID, len(recordsWithInfoHash))
 					expectedYear = consensusYear
 
 					// Filter records to only keep those matching the consensus year
@@ -884,13 +885,17 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 					log.Debugf("Cache Optimization: After year consensus filtering, %d records remain (from %d original)",
 						len(records), totalTorrentsBefore)
 				} else {
-					log.Debugf("Cache Optimization: No year consensus found for %s '%s' (%s) - year validation will be skipped",
-						entry.ContentType, entry.Title, entry.IMDBID)
+					log.Debugf("Cache Optimization: No year consensus found for movie '%s' (%s) - year validation will be skipped",
+						entry.Title, entry.IMDBID)
 				}
 			} else {
-				log.Debugf("Cache Optimization: No records with InfoHash for %s '%s' (%s) - year consensus filtering skipped",
-					entry.ContentType, entry.Title, entry.IMDBID)
+				log.Debugf("Cache Optimization: No records with InfoHash for movie '%s' (%s) - year consensus filtering skipped",
+					entry.Title, entry.IMDBID)
 			}
+		} else if expectedYear == 0 && entry.ContentType == "series" {
+			// Series can span multiple years - skip year consensus filtering
+			log.Debugf("Cache Optimization: Skipping year consensus for series '%s' (%s) - series can span multiple years",
+				entry.Title, entry.IMDBID)
 		}
 
 		// Validate torrents against expected movie/show using shared validation (same as precache)

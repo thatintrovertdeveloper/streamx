@@ -175,9 +175,12 @@ func (ts *TorrentService) SourceFromContextWithUserData(c *fiber.Ctx, userData i
 }
 
 // getYearForCaching gets the year for caching - first from MetaInfo, then from Cinemeta, then from title
-func (ts *TorrentService) getYearForCaching(metaInfo *appmodel.MetaInfo, imdbID, contentType, title string) int {
-	// First, try to get year from MetaInfo
+func (ts *TorrentService) getYearForCaching(metaInfo *appmodel.MetaInfo, imdbID, contentType, title string, consensusYear int) int {
+	// Priority 1: Metadata year (most authoritative - from Cinemeta/Trakt/TMDB)
 	if metaInfo != nil && metaInfo.FromYear > 0 {
+		if consensusYear > 0 && consensusYear != metaInfo.FromYear {
+			log.Debugf("TorrentService: Using metadata year %d (consensus year %d differs, metadata takes priority)", metaInfo.FromYear, consensusYear)
+		}
 		return metaInfo.FromYear
 	}
 
@@ -185,12 +188,21 @@ func (ts *TorrentService) getYearForCaching(metaInfo *appmodel.MetaInfo, imdbID,
 	if ts.metadataService != nil && imdbID != "" {
 		meta, err := ts.metadataService.FetchMetaInfo(contentType, imdbID)
 		if err == nil && meta != nil && meta.FromYear > 0 {
+			if consensusYear > 0 && consensusYear != meta.FromYear {
+				log.Debugf("TorrentService: Using Cinemeta year %d (consensus year %d differs, metadata takes priority)", meta.FromYear, consensusYear)
+			}
 			log.Debugf("TorrentService: Got year %d from Cinemeta for %s %s", meta.FromYear, contentType, imdbID)
 			return meta.FromYear
 		}
 	}
 
-	// Final fallback: extract year from title
+	// Priority 2: Consensus year (from torrent titles - used for filtering)
+	if consensusYear > 0 {
+		log.Debugf("TorrentService: Using consensus year %d from torrent titles for %s %s", consensusYear, contentType, imdbID)
+		return consensusYear
+	}
+
+	// Priority 3: Extract year from title (fallback)
 	if title != "" {
 		year := ExtractYearFromTitle(title)
 		if year > 0 {
@@ -304,7 +316,7 @@ func (ts *TorrentService) SearchDirectly(r *StreamRecord) ([]*StreamRecord, erro
 	} else {
 		title = r.ID
 	}
-	year := ts.getYearForCaching(r.MetaInfo, r.ID, r.ContentType, title)
+	year := ts.getYearForCaching(r.MetaInfo, r.ID, r.ContentType, title, 0)
 
 	// If we inferred a year and MetaInfo doesn't have it yet, propagate it so downstream
 	// validation/filtering can also use the year signal.
@@ -565,7 +577,8 @@ func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, erro
 
 // PersistResults stores canonical cached stream records under normalized keys
 // Returns the number of torrents actually stored and any error
-func (ts *TorrentService) PersistResults(contentType, imdbID string, season, episode int, records []*StreamRecord) (int, error) {
+// consensusYear: optional consensus year found from torrent titles (0 if not available)
+func (ts *TorrentService) PersistResults(contentType, imdbID string, season, episode int, records []*StreamRecord, consensusYear int) (int, error) {
 	if ts.database == nil || len(records) == 0 {
 		return 0, nil
 	}
@@ -762,9 +775,11 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	}
 
 	// Filter records by minSeeders first
+	// TitleInfo is optional - records can be stored even if title parsing failed
+	// MetaInfo is required (contains IMDB ID and title from metadata)
 	validRecs := make([]*StreamRecord, 0, len(records))
 	for _, r := range records {
-		if r == nil || r.Torrent == nil || r.TitleInfo == nil || r.MetaInfo == nil {
+		if r == nil || r.Torrent == nil || r.MetaInfo == nil {
 			continue
 		}
 		if entryMinSeeders > 0 && int(r.Torrent.Seeders) < entryMinSeeders {
@@ -929,9 +944,9 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			return 0, err
 		}
 		title := canonical[0].MetaInfo.Name
-		// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
-		// Torrent year is parsed from torrent titles separately and compared during cleanup
-		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title)
+		// Year priority: metadata (from Cinemeta/Trakt/TMDB) > consensus (from torrent titles) > title extraction
+		// Consensus year is passed from caller if found during filtering
+		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title, consensusYear)
 		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, year, data); err != nil {
 			log.Warnf("PersistResults: failed to persist %s: %v", cacheKey, err)
 			return 0, err
@@ -971,7 +986,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	title := canonical[0].MetaInfo.Name
 	// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
 	// Torrent year is parsed from torrent titles separately and compared during cleanup
-	year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title)
+	year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title, 0)
 	err = ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, year, data)
 	if err != nil {
 		return 0, err
@@ -989,7 +1004,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		return 0, nil
 	}
 	if contentType == "movie" {
-		return ts.PersistResults("movie", imdbID, 0, 0, records)
+		return ts.PersistResults("movie", imdbID, 0, 0, records, 0) // No consensus year for PersistResultsByEpisode path
 	}
 
 	// Parse expected IMDB ID for validation
@@ -1290,7 +1305,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		title := fmt.Sprintf("%s S%02dE%02d", seriesTitle, k.s, k.e)
 		// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
 		// Torrent year is parsed from torrent titles separately and compared during cleanup
-		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, "series", title)
+		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, "series", title, 0)
 
 		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, "series", year, data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
