@@ -859,6 +859,7 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 		// Movies/series year comes from metadata/Cinemeta via IMDB ID
 		// Torrent year comes from parsing torrent titles - these are compared, not derived
 		expectedYear := entry.Year
+		consensusYearCalculated := false // Track if we calculated a consensus year that needs to be stored
 
 		// Apply year consensus filtering when year is missing (MOVIES ONLY)
 		// Series can span multiple years, so year consensus doesn't apply to them
@@ -879,6 +880,7 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 					log.Infof("Cache Optimization: Found year consensus %d for movie '%s' (%s) from %d records with InfoHash",
 						consensusYear, entry.Title, entry.IMDBID, len(recordsWithInfoHash))
 					expectedYear = consensusYear
+					consensusYearCalculated = true // Mark that we calculated a consensus year
 
 					// Filter records to only keep those matching the consensus year
 					records = FilterRecordsByYear(records, consensusYear)
@@ -942,6 +944,24 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 				log.Debugf("Cache Optimization: Cleaned %s - removed %d unrelated torrents (kept %d)",
 					entry.Title, removedCount, len(validRecords))
 			}
+		} else if consensusYearCalculated {
+			// No records were filtered, but we calculated a consensus year that needs to be stored
+			// Update the database to store the consensus year so we don't recalculate it next time
+			cleanedData, err := json.Marshal(validRecords)
+			if err != nil {
+				log.Errorf("Cache Optimization: Failed to serialize records for year update %s: %v", entry.CacheKey, err)
+				totalTorrentsAfter += len(records)
+				continue
+			}
+
+			if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, expectedYear, cleanedData); err != nil {
+				log.Errorf("Cache Optimization: Failed to update cache year for %s: %v", entry.CacheKey, err)
+				totalTorrentsAfter += len(records)
+				continue
+			}
+
+			log.Debugf("Cache Optimization: Stored consensus year %d for %s (no records filtered)", expectedYear, entry.Title)
+			totalTorrentsAfter += len(records)
 		} else {
 			totalTorrentsAfter += len(records)
 		}

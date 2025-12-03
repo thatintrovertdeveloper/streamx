@@ -182,7 +182,7 @@ func main() {
 	}
 
 	// Initialize centralized log buffer
-	log.InitializeLogBuffer(1000) // Keep last 1000 log entries
+	log.InitializeLogBuffer(500) // Keep last 500 log entries (reduced from 1000 for lower memory)
 
 	// Initialize addon
 	add := initializeAddon()

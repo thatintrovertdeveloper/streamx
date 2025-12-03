@@ -23,7 +23,7 @@ func NewTMDBCache(client *TMDB) *TMDBCache {
 		return nil
 	}
 
-	cache := freecache.NewCache(100 * 1024 * 1024) // 100MB cache
+	cache := freecache.NewCache(50 * 1024 * 1024) // 50MB cache (reduced from 100MB for lower idle memory)
 
 	return &TMDBCache{
 		client: client,

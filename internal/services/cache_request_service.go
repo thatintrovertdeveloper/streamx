@@ -401,6 +401,17 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 		return 0, fmt.Errorf("no torrents found for %s", title)
 	}
 
+	// Enforce memory limit based on content type
+	originalCount := len(torrents)
+	maxLimit := 2000 // MaxTorrentsPerMovie
+	if contentType == "series" {
+		maxLimit = 5000 // MaxTorrentsPerSeries
+	}
+	if len(torrents) > maxLimit {
+		log.Warnf("Cache Request: %s %s has %d torrents, limiting to %d to prevent memory exhaustion", contentType, title, originalCount, maxLimit)
+		torrents = torrents[:maxLimit]
+	}
+
 	// Parse torrents using unified parsing function (same as precaching for consistency)
 	allRecords := ParseTorrentsToCachedRecords(torrents, contentType, imdbID, title)
 

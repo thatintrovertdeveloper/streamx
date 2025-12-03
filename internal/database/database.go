@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	// Cache size constants
-	minCacheSize = 256
-	maxCacheSize = 4096
+	// Cache size constants - reduced for lower idle memory usage
+	minCacheSize = 128  // Reduced from 256
+	maxCacheSize = 1024 // Reduced from 4096
 	// Memory thresholds for cache sizing (in MB)
-	lowMemoryThreshold  = 1024 // 1GB
-	highMemoryThreshold = 8192 // 8GB
+	lowMemoryThreshold  = 512  // Reduced from 1024 (512MB)
+	highMemoryThreshold = 2048 // Reduced from 8192 (2GB)
 )
 
 type Database struct {
@@ -125,23 +125,45 @@ func NewFromEnv() (*Database, error) {
 }
 
 // getOptimalCacheSize calculates the optimal cache size based on available system memory
+// Uses a more conservative approach to reduce idle memory usage in containers
 func getOptimalCacheSize() int {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 
-	// Get available memory in MB
-	availableMemoryMB := int(m.Sys / 1024 / 1024)
+	// Use Alloc (currently allocated) instead of Sys (total system memory)
+	// This gives a better estimate of actual memory available to the process
+	// In containers, Sys might report host memory, not container limits
+	allocatedMB := int(m.Alloc / 1024 / 1024)
+	
+	// Also check Sys but cap it at a reasonable maximum for container environments
+	sysMB := int(m.Sys / 1024 / 1024)
+	
+	// Use the smaller of allocated memory or capped system memory
+	// Cap system memory at 4GB to prevent huge caches in container environments
+	// where Sys might report host memory
+	maxSysMB := 4096
+	if sysMB > maxSysMB {
+		sysMB = maxSysMB
+	}
+	
+	// Use allocated memory as primary indicator, but don't go below a minimum
+	// If allocated is very low (just started), use a conservative estimate
+	availableMemoryMB := allocatedMB
+	if availableMemoryMB < 100 {
+		// Process just started, use conservative estimate based on Sys (capped)
+		availableMemoryMB = sysMB / 4 // Use 25% of (capped) system memory as estimate
+	}
 
-	// Calculate cache size based on available memory
+	// Calculate cache size based on available memory - more conservative scaling
 	var cacheSize int
 	if availableMemoryMB < lowMemoryThreshold {
 		// Low memory system - use minimum cache
 		cacheSize = minCacheSize
 	} else if availableMemoryMB < highMemoryThreshold {
-		// Medium memory system - scale cache size
+		// Medium memory system - scale cache size (more conservative)
 		cacheSize = minCacheSize + (availableMemoryMB-lowMemoryThreshold)*(maxCacheSize-minCacheSize)/(highMemoryThreshold-lowMemoryThreshold)
 	} else {
-		// High memory system - use maximum cache
+		// High memory system - use maximum cache (but max is now lower)
 		cacheSize = maxCacheSize
 	}
 
@@ -152,7 +174,8 @@ func getOptimalCacheSize() int {
 		cacheSize = maxCacheSize
 	}
 
-	log.Infof("Database: Available memory: %d MB, calculated cache size: %d entries", availableMemoryMB, cacheSize)
+	log.Infof("Database: Memory stats - Alloc: %d MB, Sys: %d MB (capped at %d), calculated cache size: %d entries", 
+		allocatedMB, int(m.Sys/1024/1024), sysMB, cacheSize)
 	return cacheSize
 }
 

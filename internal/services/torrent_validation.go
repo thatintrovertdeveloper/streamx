@@ -62,8 +62,26 @@ func ValidateRecordsWithSmartMatching(
 		}
 
 		// Priority 1: IMDB ID match (most reliable)
+		// For series, also require title match to prevent false positives from incorrect metadata
 		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
-			log.Debugf("TorrentValidation: Record %d passed - IMDB ID match", i)
+			// For series, validate title match even when IMDB ID matches (metadata can be incorrect)
+			if contentType == "series" && expectedTitle != "" {
+				titleMatches := false
+				if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+					titleMatches = TitleMatchesTokens(record.TitleInfo.Title, expectedTitle)
+				}
+				if !titleMatches {
+					// Also check torrent title directly
+					titleMatches = TitleMatchesTokens(record.Torrent.Title, expectedTitle)
+				}
+				if !titleMatches {
+					log.Debugf("TorrentValidation: Record %d rejected - IMDB ID matches but title doesn't match expected '%s' (torrent: '%s')", i, expectedTitle, record.Torrent.Title)
+					continue
+				}
+				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match and title match for series", i)
+			} else {
+				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match", i)
+			}
 			validRecords = append(validRecords, record)
 			continue
 		}
@@ -159,19 +177,66 @@ func TitleMatchesTokens(torrentTitle, expectedTitle string) bool {
 		}
 	}
 
+	// Count original non-year tokens (including short ones) to detect when filtering removed important words
+	originalNonYearTokenCount := 0
+	for _, token := range expectedTokens {
+		if !IsYearToken(token) {
+			originalNonYearTokenCount++
+		}
+	}
+
 	if len(expectedNonYearTokens) == 0 {
 		// If only year tokens, check year match
 		return torrentYear > 0 && expectedYear > 0 && torrentYear == expectedYear
 	}
 
+	// For titles that became very short after filtering (e.g., "La Palma" -> ["palma"]),
+	// require that the original title was also short and use stricter matching
+	if len(expectedNonYearTokens) == 1 && originalNonYearTokenCount <= 2 {
+		// For very short original titles (1-2 words) that become single token after filtering,
+		// require consecutive match to prevent false positives like "La Palma" matching
+		// "Detective Diaries ... The Phantom of La Palma"
+		// Check if the single token appears, but also verify it's not buried in a long title
+		if HasConsecutiveSequence(torrentTokens, expectedNonYearTokens) {
+			// Also check that the torrent title isn't much longer (prevent false positives)
+			filteredTorrentTokens := make([]string, 0, len(torrentTokens))
+			for _, token := range torrentTokens {
+				if !IsYearToken(token) && len(token) > 2 {
+					filteredTorrentTokens = append(filteredTorrentTokens, token)
+				}
+			}
+			// If torrent has many more tokens than expected, it's likely a false positive
+			if len(filteredTorrentTokens) <= originalNonYearTokenCount+3 {
+				return true
+			}
+			// If torrent is much longer, require the token to appear near the beginning
+			// (first 5 tokens) to reduce false positives
+			if len(filteredTorrentTokens) > originalNonYearTokenCount+3 {
+				for i := 0; i < len(filteredTorrentTokens) && i < 5; i++ {
+					if filteredTorrentTokens[i] == expectedNonYearTokens[0] {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		return false
+	}
+
 	// For short titles (2-3 words), require consecutive word sequence match
 	// This prevents "Breaking Bad" from matching "The Bad Guys Breaking In"
+	// For very short titles (2 words), only allow consecutive match to prevent false positives
+	// like "La Palma" matching "Detective Diaries ... The Phantom of La Palma"
 	if len(expectedNonYearTokens) <= 3 {
 		// Check if expected tokens appear consecutively in torrent title
 		if HasConsecutiveSequence(torrentTokens, expectedNonYearTokens) {
 			return true
 		}
-		// Also check if they appear in the same order (not necessarily consecutive)
+		// For 2-word titles, require consecutive match only (too many false positives with ordered match)
+		if len(expectedNonYearTokens) == 2 {
+			return false
+		}
+		// For 3-word titles, also check if they appear in the same order (not necessarily consecutive)
 		if HasOrderedSequence(torrentTokens, expectedNonYearTokens) {
 			return true
 		}
@@ -432,4 +497,3 @@ func FilterRecordsByYear(records []appmodel.CachedStreamRecord, targetYear int) 
 
 	return filtered
 }
-

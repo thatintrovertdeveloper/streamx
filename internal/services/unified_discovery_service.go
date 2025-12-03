@@ -34,7 +34,7 @@ type UnifiedDiscoveryService struct {
 func NewUnifiedDiscoveryService() *UnifiedDiscoveryService {
 	return &UnifiedDiscoveryService{
 		sources: make(map[string]DiscoverySource),
-		cache:   freecache.NewCache(50 * 1024 * 1024), // 50MB cache for discovery results
+		cache:   freecache.NewCache(25 * 1024 * 1024), // 25MB cache for discovery results (reduced from 50MB)
 	}
 }
 

@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,58 @@ import (
 )
 
 // (local IMDB normalizer removed; use utils.NormalizeIMDBID inline where needed)
+
+// Memory management constants
+const (
+	// MaxTorrentsPerSeries is the maximum number of torrents to process for a single series
+	// This prevents memory exhaustion when processing large series with thousands of torrents
+	MaxTorrentsPerSeries = 5000
+	// MaxTorrentsPerMovie is the maximum number of torrents to process for a single movie
+	MaxTorrentsPerMovie = 2000
+	// MaxTorrentsPerEpisode is the maximum number of torrents to process per episode
+	MaxTorrentsPerEpisode = 500
+	// BatchSizeForSeriesProcessing is the number of episodes to process in each batch
+	// This reduces peak memory usage by processing episodes in chunks
+	BatchSizeForSeriesProcessing = 10
+)
+
+// logMemoryUsage logs current memory statistics for monitoring
+func logMemoryUsage(operation string) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	// Convert to MB for readability
+	allocMB := float64(m.Alloc) / 1024 / 1024
+	totalAllocMB := float64(m.TotalAlloc) / 1024 / 1024
+	sysMB := float64(m.Sys) / 1024 / 1024
+	numGC := m.NumGC
+
+	log.Debugf("Memory [%s]: Alloc=%.2f MB, TotalAlloc=%.2f MB, Sys=%.2f MB, NumGC=%d",
+		operation, allocMB, totalAllocMB, sysMB, numGC)
+}
+
+// checkMemoryBeforeLargeOperation checks if there's enough memory for a large operation
+// Returns true if operation should proceed, false if memory is constrained
+func checkMemoryBeforeLargeOperation(operation string, estimatedMB int) bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	// Get available system memory (rough estimate)
+	sysMB := float64(m.Sys) / 1024 / 1024
+	allocMB := float64(m.Alloc) / 1024 / 1024
+	availableMB := sysMB - allocMB
+
+	// Warn if estimated operation would use more than 50% of available memory
+	if float64(estimatedMB) > availableMB*0.5 {
+		log.Warnf("Memory check [%s]: Estimated %d MB operation may exceed 50%% of available memory (%.2f MB available, %.2f MB allocated of %.2f MB total)",
+			operation, estimatedMB, availableMB, allocMB, sysMB)
+		return false
+	}
+
+	log.Debugf("Memory check [%s]: Proceeding with estimated %d MB operation (%.2f MB available)",
+		operation, estimatedMB, availableMB)
+	return true
+}
 
 // TraktService handles all Trakt-related functionality
 type TraktService struct {
@@ -1698,6 +1751,9 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	log.Infof("Trakt Service: Pre-caching torrents for %s (%s)%s", title, imdbID, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
+	// Log memory usage before operation
+	logMemoryUsage(fmt.Sprintf("pre-cache-movie-start-%s", title))
+
 	// Note: Cache freshness check already done above (lines 1449-1460)
 	// If we reach here, cache is either stale (>= 30 days) or doesn't exist, so proceed with search
 
@@ -1722,7 +1778,20 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 		return false
 	}
 
-	log.Debugf("Trakt Service: Found %d torrents for %s, filtering before InfoHash fetch", len(torrents), title)
+	// Enforce memory limit - truncate if too many torrents
+	originalCount := len(torrents)
+	if len(torrents) > MaxTorrentsPerMovie {
+		log.Warnf("Trakt Service: Movie %s has %d torrents, limiting to %d to prevent memory exhaustion", title, originalCount, MaxTorrentsPerMovie)
+		torrents = torrents[:MaxTorrentsPerMovie]
+	}
+
+	log.Debugf("Trakt Service: Found %d torrents for %s (limited from %d), filtering before InfoHash fetch", len(torrents), title, originalCount)
+
+	// Estimate memory usage and check before processing
+	estimatedMB := (len(torrents) * 2) / 1024
+	if !checkMemoryBeforeLargeOperation(fmt.Sprintf("cache-movie-%s", title), estimatedMB) {
+		log.Warnf("Trakt Service: Memory check failed for movie %s, proceeding with caution", title)
+	}
 
 	// OPTIMIZATION: Filter FIRST, then fetch InfoHash only for top torrents
 	// Parse torrents using unified parsing function (same as user requests for consistency)
@@ -1826,8 +1895,12 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 		}
 		if count > 0 {
 			log.Infof("Trakt Service: Successfully cached torrents for %s", title)
+			// Log memory usage after operation
+			logMemoryUsage(fmt.Sprintf("pre-cache-movie-end-%s", title))
 			return true
 		}
+		// Log memory usage even on failure
+		logMemoryUsage(fmt.Sprintf("pre-cache-movie-end-%s", title))
 		return false
 	}
 
@@ -1928,6 +2001,9 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 
 	log.Infof("Trakt Service: Pre-caching entire series %s (%s) - storing all seasons", title, imdbID)
 
+	// Log memory usage before large operation
+	logMemoryUsage(fmt.Sprintf("pre-cache-series-start-%s", title))
+
 	// Use EpisodeDiscoveryService for efficient cached search
 	var allTorrents []*prowlarr.Torrent
 	if ts.episodeDiscoveryService != nil {
@@ -1963,11 +2039,27 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 		return false
 	}
 
-	log.Infof("Trakt Service: Found %d total torrents for series %s, caching per-episode", len(allTorrents), title)
+	// Enforce memory limit - truncate if too many torrents
+	originalCount := len(allTorrents)
+	if len(allTorrents) > MaxTorrentsPerSeries {
+		log.Warnf("Trakt Service: Series %s has %d torrents, limiting to %d to prevent memory exhaustion", title, originalCount, MaxTorrentsPerSeries)
+		allTorrents = allTorrents[:MaxTorrentsPerSeries]
+	}
+
+	log.Infof("Trakt Service: Found %d total torrents for series %s (limited from %d), caching per-episode", len(allTorrents), title, originalCount)
+
+	// Estimate memory usage: ~2KB per torrent × number of torrents
+	estimatedMB := (len(allTorrents) * 2) / 1024
+	if !checkMemoryBeforeLargeOperation(fmt.Sprintf("cache-series-%s", title), estimatedMB) {
+		log.Warnf("Trakt Service: Memory check failed for series %s, proceeding with caution", title)
+	}
 
 	// Cache ALL torrents under a single series cache key - filtering will be done on-demand
 	// cacheKey already defined above for cache check
 	success := ts.cacheAllSeriesTorrents(allTorrents, imdbID, title, year)
+
+	// Log memory usage after operation
+	logMemoryUsage(fmt.Sprintf("pre-cache-series-end-%s", title))
 
 	if success {
 		log.Infof("Trakt Service: Successfully cached %d torrents for entire series %s", len(allTorrents), title)
@@ -2005,7 +2097,13 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		}
 
 		episodeKey := fmt.Sprintf("S%02dE%02d", season, episode)
-		episodeGroups[episodeKey] = append(episodeGroups[episodeKey], record)
+		// Limit torrents per episode to prevent memory exhaustion
+		if len(episodeGroups[episodeKey]) < MaxTorrentsPerEpisode {
+			episodeGroups[episodeKey] = append(episodeGroups[episodeKey], record)
+		} else if len(episodeGroups[episodeKey]) == MaxTorrentsPerEpisode {
+			// Log once per episode when limit is reached
+			log.Debugf("Trakt Service: Episode %s for %s reached limit of %d torrents, skipping additional torrents", episodeKey, title, MaxTorrentsPerEpisode)
+		}
 	}
 
 	if skippedSeasonPacks > 0 {
@@ -2022,93 +2120,127 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 
 	// Apply user-defined filtering for each episode instead of hardcoded top 10 limit
 	// Records are already grouped by episode, unified pipeline will create single group per episode
+	// Process episodes in batches to reduce peak memory usage
 	episodeFilteredGroups := make(map[string][]appmodel.CachedStreamRecord)
 	totalFiltered := 0
 	episodesWithRecords := 0
-	for episodeKey, episodeRecords := range episodeGroups {
-		// Apply smart validation: IMDB match (most reliable) + less strict title matching
-		// Same pattern as on-demand for consistency
-		validRecords := ValidateRecordsWithSmartMatching(episodeRecords, title, imdbID, "series", year)
 
-		if len(validRecords) == 0 {
-			log.Debugf("Trakt Service: %s - no valid records after validation (%d input)", episodeKey, len(episodeRecords))
-			continue
-		}
+	// Convert map to slice for batch processing
+	episodeKeys := make([]string, 0, len(episodeGroups))
+	for key := range episodeGroups {
+		episodeKeys = append(episodeKeys, key)
+	}
 
-		// Extract season/episode from first record for ContentID
-		season := validRecords[0].Season
-		episode := validRecords[0].Episode
-		if season == 0 && validRecords[0].TitleInfo != nil {
-			season = validRecords[0].TitleInfo.FromSeason
+	// Process episodes in batches
+	totalEpisodes := len(episodeKeys)
+	processedEpisodes := 0
+	for i := 0; i < totalEpisodes; i += BatchSizeForSeriesProcessing {
+		end := i + BatchSizeForSeriesProcessing
+		if end > totalEpisodes {
+			end = totalEpisodes
 		}
-		if episode == 0 && validRecords[0].TitleInfo != nil {
-			episode = validRecords[0].TitleInfo.Episode
-		}
+		batch := episodeKeys[i:end]
 
-		options := PreCachingOptions()
-		options.ContentType = "series"
-		if imdbID != "" && season > 0 && episode > 0 {
-			options.ContentID = fmt.Sprintf("%s_%d_%d", imdbID, season, episode)
-		} else {
-			options.ContentID = imdbID
-		}
-		options.LogFiltering = true
+		log.Debugf("Trakt Service: Processing batch %d-%d of %d episodes for %s", i+1, end, totalEpisodes, title)
 
-		// Ensure options.TopN uses the same value that PersistResultsByEpisode will use
-		// This ensures consistency between filtering and persistence
-		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
-		if ts.torrentService != nil && ts.torrentService.cacheService != nil {
-			// Get the pruneTopN that PersistResultsByEpisode will use
-			top, _, _ := ts.torrentService.cacheService.getPruneConfigForCacheKey(cacheKey)
-			if top > 0 {
-				options.TopN = top
-				log.Debugf("Trakt Service: Using pruneTopN=%d from CacheService for %s %s (to match PersistResultsByEpisode)", top, episodeKey, title)
+		// Process each episode in the batch
+		for _, episodeKey := range batch {
+			episodeRecords := episodeGroups[episodeKey]
+			// Apply smart validation: IMDB match (most reliable) + less strict title matching
+			// Same pattern as on-demand for consistency
+			validRecords := ValidateRecordsWithSmartMatching(episodeRecords, title, imdbID, "series", year)
+
+			if len(validRecords) == 0 {
+				log.Debugf("Trakt Service: %s - no valid records after validation (%d input)", episodeKey, len(episodeRecords))
+				continue
 			}
-		}
 
-		// Use unified pipeline (records are already grouped by episode, pipeline will create single group)
-		var filtered []appmodel.CachedStreamRecord
-		if ts.filteringPipeline != nil {
-			filtered, _ = ts.filteringPipeline.ProcessCachedStreamRecords(validRecords, options)
+			// Extract season/episode from first record for ContentID
+			season := validRecords[0].Season
+			episode := validRecords[0].Episode
+			if season == 0 && validRecords[0].TitleInfo != nil {
+				season = validRecords[0].TitleInfo.FromSeason
+			}
+			if episode == 0 && validRecords[0].TitleInfo != nil {
+				episode = validRecords[0].TitleInfo.Episode
+			}
 
-			// If all filtered out, apply fallback for pre-cache
-			if len(filtered) == 0 && len(validRecords) > 0 {
-				// Get pruneTopN from user settings for fallback
-				topN := 5 // Default fallback
-				if ts.userData != nil {
-					if v := ts.userData.GetPruneTopN(); v != "" {
-						if n, err := strconv.Atoi(v); err == nil && n > 0 {
-							topN = n
+			options := PreCachingOptions()
+			options.ContentType = "series"
+			if imdbID != "" && season > 0 && episode > 0 {
+				options.ContentID = fmt.Sprintf("%s_%d_%d", imdbID, season, episode)
+			} else {
+				options.ContentID = imdbID
+			}
+			options.LogFiltering = true
+
+			// Ensure options.TopN uses the same value that PersistResultsByEpisode will use
+			// This ensures consistency between filtering and persistence
+			cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
+			if ts.torrentService != nil && ts.torrentService.cacheService != nil {
+				// Get the pruneTopN that PersistResultsByEpisode will use
+				top, _, _ := ts.torrentService.cacheService.getPruneConfigForCacheKey(cacheKey)
+				if top > 0 {
+					options.TopN = top
+					log.Debugf("Trakt Service: Using pruneTopN=%d from CacheService for %s %s (to match PersistResultsByEpisode)", top, episodeKey, title)
+				}
+			}
+
+			// Use unified pipeline (records are already grouped by episode, pipeline will create single group)
+			var filtered []appmodel.CachedStreamRecord
+			if ts.filteringPipeline != nil {
+				filtered, _ = ts.filteringPipeline.ProcessCachedStreamRecords(validRecords, options)
+
+				// If all filtered out, apply fallback for pre-cache
+				if len(filtered) == 0 && len(validRecords) > 0 {
+					// Get pruneTopN from user settings for fallback
+					topN := 5 // Default fallback
+					if ts.userData != nil {
+						if v := ts.userData.GetPruneTopN(); v != "" {
+							if n, err := strconv.Atoi(v); err == nil && n > 0 {
+								topN = n
+							}
 						}
 					}
-				}
-				log.Debugf("Trakt Service: %s - all records filtered out, using fallback (top %d)", episodeKey, topN)
-				// Get top N by seeders as fallback
-				sort.Slice(validRecords, func(i, j int) bool {
-					if validRecords[i].Torrent != nil && validRecords[j].Torrent != nil {
-						return validRecords[i].Torrent.Seeders > validRecords[j].Torrent.Seeders
+					log.Debugf("Trakt Service: %s - all records filtered out, using fallback (top %d)", episodeKey, topN)
+					// Get top N by seeders as fallback
+					sort.Slice(validRecords, func(i, j int) bool {
+						if validRecords[i].Torrent != nil && validRecords[j].Torrent != nil {
+							return validRecords[i].Torrent.Seeders > validRecords[j].Torrent.Seeders
+						}
+						return false
+					})
+					if len(validRecords) < topN {
+						topN = len(validRecords)
 					}
-					return false
-				})
-				if len(validRecords) < topN {
-					topN = len(validRecords)
+					filtered = validRecords[:topN]
+					log.Debugf("Trakt Service: %s fallback returned %d records", episodeKey, len(filtered))
 				}
-				filtered = validRecords[:topN]
-				log.Debugf("Trakt Service: %s fallback returned %d records", episodeKey, len(filtered))
+			} else {
+				// No pipeline available, use all valid records
+				filtered = validRecords
+				log.Debugf("Trakt Service: %s - no pipeline available, using all %d valid records", episodeKey, len(filtered))
 			}
-		} else {
-			// No pipeline available, use all valid records
-			filtered = validRecords
-			log.Debugf("Trakt Service: %s - no pipeline available, using all %d valid records", episodeKey, len(filtered))
+
+			episodeFilteredGroups[episodeKey] = filtered
+			totalFiltered += len(filtered)
+			if len(filtered) > 0 {
+				episodesWithRecords++
+			}
+			if len(episodeRecords) > len(filtered) {
+				log.Debugf("Trakt Service: %s filtered %d → %d torrents", episodeKey, len(episodeRecords), len(filtered))
+			}
+			processedEpisodes++
 		}
 
-		episodeFilteredGroups[episodeKey] = filtered
-		totalFiltered += len(filtered)
-		if len(filtered) > 0 {
-			episodesWithRecords++
-		}
-		if len(episodeRecords) > len(filtered) {
-			log.Debugf("Trakt Service: %s filtered %d → %d torrents", episodeKey, len(episodeRecords), len(filtered))
+		// Log batch completion and allow GC to clean up intermediate data
+		log.Debugf("Trakt Service: Completed batch %d-%d for %s (%d episodes processed, %d total)",
+			i+1, end, title, processedEpisodes, totalEpisodes)
+
+		// Clear processed episode data from map to free memory (keep only filtered results)
+		// Note: episodeFilteredGroups already contains the filtered results, so we can clear the original
+		for _, episodeKey := range batch {
+			delete(episodeGroups, episodeKey)
 		}
 	}
 
