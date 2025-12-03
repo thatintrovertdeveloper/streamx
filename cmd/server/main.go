@@ -214,6 +214,11 @@ func main() {
 		cacheUIHandler.SetPrecacheService(add.GetPrecacheService())
 		log.Debug("Server: Wired precache service to cache UI handler")
 	}
+	// Set user data immediately if available (critical for series pipeline after restart)
+	if defaultUserData := add.GetDefaultUserData(); defaultUserData != nil {
+		cacheUIHandler.SetUserData(defaultUserData)
+		log.Infof("Server: Set default user data on CacheUIHandler immediately after creation")
+	}
 
 	// After applying YAML, log final consolidated configuration status so only
 	// the final state (env + YAML) is reported to avoid contradictions.
@@ -754,6 +759,15 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 		// request-time filtering reads the same runtime default as CacheService.
 		// No global providers needed - user config is the single source of truth
 		log.Infof("Applied Search configuration from YAML")
+	} else {
+		// If no search section exists, still initialize with defaults and include cache section if available
+		// This ensures pipelines are created and cache settings are loaded
+		emptySearchWithCache := map[string]interface{}{}
+		if cache, ok := yamlCfg["cache"].(map[string]interface{}); ok {
+			emptySearchWithCache["cache"] = cache
+		}
+		add.SetDefaultSearchSettings(emptySearchWithCache)
+		log.Infof("Initialized search settings with defaults (no search section, cache section included if available)")
 	}
 
 	log.Debugf("Finished applying YAML configuration (source=%s)", origin)

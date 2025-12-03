@@ -198,11 +198,36 @@ func (fp *FilteringPipeline) ProcessTorrents(
 }
 
 // ProcessCachedStreamRecords processes CachedStreamRecord slices (used by cache operations)
+// This is the unified pipeline that handles both movies and series based on contentType
 func (fp *FilteringPipeline) ProcessCachedStreamRecords(
 	records []appmodel.CachedStreamRecord,
 	options FilteringOptions,
 ) ([]appmodel.CachedStreamRecord, FilteringResult) {
-	log.Debugf("FilteringPipeline.ProcessCachedStreamRecords: processing %d records", len(records))
+	log.Debugf("FilteringPipeline.ProcessCachedStreamRecords: processing %d records (contentType: %s)", len(records), options.ContentType)
+
+	// Ensure contentType is set
+	if options.ContentType == "" {
+		log.Warn("FilteringPipeline: contentType not set, defaulting to 'movie'")
+		options.ContentType = "movie"
+	}
+
+	// For series: group by episode first, then process each episode group
+	if options.ContentType == "series" {
+		return fp.processSeriesRecords(records, options)
+	}
+
+	// For movies: process directly
+	return fp.processMovieRecords(records, options)
+}
+
+// processMovieRecords processes movie records directly (no episode grouping needed)
+func (fp *FilteringPipeline) processMovieRecords(
+	records []appmodel.CachedStreamRecord,
+	options FilteringOptions,
+) ([]appmodel.CachedStreamRecord, FilteringResult) {
+	// Ensure contentType is set to movie
+	options.ContentType = "movie"
+
 	// Convert to FilterRecord interface
 	filterRecords := make([]FilterRecord, 0, len(records))
 	for i := range records {
@@ -221,6 +246,106 @@ func (fp *FilteringPipeline) ProcessCachedStreamRecords(
 	}
 
 	return finalRecords, result
+}
+
+// processSeriesRecords processes series records by grouping by episode first
+func (fp *FilteringPipeline) processSeriesRecords(
+	records []appmodel.CachedStreamRecord,
+	options FilteringOptions,
+) ([]appmodel.CachedStreamRecord, FilteringResult) {
+	// Ensure contentType is set to series
+	options.ContentType = "series"
+
+	// Extract expected IMDB ID from ContentID
+	expectedIMDBID := ExtractExpectedIMDBID(options.ContentID, records)
+
+	// Group records by episode
+	episodeGroups, skippedCount, filteredByIMDBIDCount := GroupRecordsByEpisode(
+		records, expectedIMDBID, options.LogFiltering)
+
+	// Log statistics
+	if filteredByIMDBIDCount > 0 {
+		log.Infof("FilteringPipeline: Filtered out %d torrents with incorrect IMDB ID", filteredByIMDBIDCount)
+	}
+
+	// Log warning if all records were skipped
+	if skippedCount == len(records) && len(records) > 0 {
+		log.Warnf("FilteringPipeline: ALL %d series records were skipped due to missing season/episode info! Records need Season/Episode or TitleInfo.FromSeason/Episode to be set.", len(records))
+	}
+
+	// If no episode groups, return empty result
+	if len(episodeGroups) == 0 {
+		log.Warnf("FilteringPipeline: No episode groups created - all %d records were skipped", len(records))
+		return []appmodel.CachedStreamRecord{}, FilteringResult{
+			OriginalCount:        len(records),
+			FilteredCount:        0,
+			FinalCount:           0,
+			AppliedUserFiltering: true,
+			AppliedFallback:      false,
+		}
+	}
+
+	// Process each episode group separately to get best torrents per episode
+	var allFilteredRecords []appmodel.CachedStreamRecord
+	var totalOriginalCount int
+	var totalFilteredCount int
+
+	for episodeKey, episodeGroup := range episodeGroups {
+		if len(episodeGroup.Records) == 0 {
+			log.Warnf("FilteringPipeline: Empty episode group for %s, skipping", episodeKey)
+			continue
+		}
+
+		// Build series ContentID format: "tt1234567_season_episode" for proper scoring
+		imdbID := expectedIMDBID
+		if imdbID == "" && len(episodeGroup.Records) > 0 {
+			imdbID = episodeGroup.Records[0].ID
+		}
+
+		options.ContentID = BuildSeriesContentID(imdbID, episodeGroup.Season, episodeGroup.Episode)
+		// Keep contentType as series for proper scoring
+		options.ContentType = "series"
+		totalOriginalCount += len(episodeGroup.Records)
+
+		// Process this episode group - convert to FilterRecord and process
+		filterRecords := make([]FilterRecord, 0, len(episodeGroup.Records))
+		for i := range episodeGroup.Records {
+			filterRecords = append(filterRecords, &cacheRecordAdapter{&episodeGroup.Records[i]})
+		}
+
+		episodeResult := fp.ProcessTorrents(filterRecords, options)
+
+		// Convert back to CachedStreamRecord
+		episodeFiltered := make([]appmodel.CachedStreamRecord, 0, len(episodeResult.FilteredRecords))
+		for _, record := range episodeResult.FilteredRecords {
+			if adapter, ok := record.(*cacheRecordAdapter); ok {
+				episodeFiltered = append(episodeFiltered, *adapter.r)
+			}
+		}
+
+		totalFilteredCount += episodeResult.FilteredCount
+		allFilteredRecords = append(allFilteredRecords, episodeFiltered...)
+
+		if options.LogFiltering {
+			log.Debugf("FilteringPipeline: %s processed %d → %d records (S%02dE%02d)",
+				episodeKey, len(episodeGroup.Records), len(episodeFiltered), episodeGroup.Season, episodeGroup.Episode)
+		}
+	}
+
+	finalResult := FilteringResult{
+		OriginalCount:        totalOriginalCount,
+		FilteredCount:        totalFilteredCount,
+		FinalCount:           len(allFilteredRecords),
+		AppliedUserFiltering: true,
+		AppliedFallback:      false,
+	}
+
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline: Series final result - %d episodes, %d records (original: %d, filtered: %d, final: %d)",
+			len(episodeGroups), len(allFilteredRecords), totalOriginalCount, totalFilteredCount, len(allFilteredRecords))
+	}
+
+	return allFilteredRecords, finalResult
 }
 
 // getTopN returns the top N value to use, considering user config and options

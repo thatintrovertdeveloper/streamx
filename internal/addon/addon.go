@@ -983,26 +983,41 @@ func (add *Addon) GetTransmissionService() *services.TransmissionService {
 
 // SetDefaultSearchSettings sets default search settings from YAML config
 func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) {
-	if searchConfig == nil {
-		return
+	// Create YAML config structure from the search section (or empty if nil)
+	yamlConfig := cfgfile.Config{}
+
+	// Extract cache section if embedded in search config (it's merged there by applyYAMLConfiguration)
+	var cacheConfig map[string]interface{}
+	if cacheConfigFound, ok := searchConfig["cache"].(map[string]interface{}); ok {
+		cacheConfig = cacheConfigFound
+		// Remove cache from search config since it should be at top level
+		searchConfigCopy := make(map[string]interface{})
+		for k, v := range searchConfig {
+			if k != "cache" {
+				searchConfigCopy[k] = v
+			}
+		}
+		searchConfig = searchConfigCopy
 	}
 
-	// Create YAML config structure from the search section
-	yamlConfig := cfgfile.Config{
-		"search": searchConfig,
+	// Build yamlConfig with search and cache at top level (as FromYAMLConfig expects)
+	if len(searchConfig) > 0 {
+		yamlConfig["search"] = searchConfig
 	}
-
-	// Also include cache section if available (for pruneTopN, minScore, etc.)
-	if cacheConfig, ok := searchConfig["cache"].(map[string]interface{}); ok {
+	if len(cacheConfig) > 0 {
 		yamlConfig["cache"] = cacheConfig
 	}
 
-	// Create default user data from YAML config
+	// Create default user data from YAML config (will use defaults if config is empty)
 	defaults := NewUserDataFromYAML(yamlConfig)
 
 	// Store as default user data (this could be used by services that need default search settings)
 	add.defaultUserData = defaults
-	log.Infof("Addon: Default search settings loaded from YAML config")
+	if len(searchConfig) > 0 {
+		log.Infof("Addon: Default search settings loaded from YAML config")
+	} else {
+		log.Infof("Addon: Default search settings initialized with defaults (no search config in YAML)")
+	}
 
 	// Update TraktService with the new user data if it exists
 	if add.traktService != nil {
@@ -1037,6 +1052,12 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 			add.episodeDiscoveryService.SetUserConfig(add.defaultUserData.GetUserConfig())
 			log.Infof("Addon: Updated EpisodeDiscoveryService with YAML user data")
 		}
+	}
+
+	// Set user data directly on addon's cacheRequestService if it exists (critical for background caching)
+	if add.cacheRequestService != nil && add.defaultUserData != nil {
+		add.cacheRequestService.SetUserData(add.defaultUserData)
+		log.Infof("Addon: Set default user data on addon's CacheRequestService for background caching")
 	}
 
 	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering
@@ -1651,6 +1672,18 @@ func (add *Addon) cacheStreamRecords(cacheKey string, records []*streamRecord) {
 	if contentType == "series" && add.cacheRequestService != nil {
 		// Fire-and-forget: ProcessCacheRequest runs asynchronously
 		go func() {
+			// Ensure user data is set right before use (critical for pipeline creation)
+			// This ensures user data is available even if config was reloaded or service was reset
+			if add.cacheRequestService != nil {
+				// Get user data - create defaults if not available
+				userData := add.defaultUserData
+				if userData == nil {
+					log.Warnf("Cache: defaultUserData is nil, creating defaults for background cache request")
+					userData = NewUserDataWithDefaults()
+					add.defaultUserData = userData // Store for future use
+				}
+				add.cacheRequestService.SetUserData(userData)
+			}
 			_, err := add.cacheRequestService.ProcessCacheRequest(services.CacheRequest{
 				IMDBID:      imdbID,
 				Title:       title,
@@ -1809,6 +1842,12 @@ func New(opts ...Option) *Addon {
 	// Note: CacheService settings (pruneTopN, CacheMinSeeders, filtering pipeline) are set
 	// by SetDefaultSearchSettings() during configuration, not here. This function only
 	// propagates the Prowlarr client to services.
+
+	// Set user data directly on cacheRequestService if available (critical for series pipeline)
+	if addon.cacheRequestService != nil && addon.defaultUserData != nil {
+		addon.cacheRequestService.SetUserData(addon.defaultUserData)
+		log.Infof("Addon: Set default user data directly on CacheRequestService for filtering pipelines")
+	}
 
 	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering
 	if addon.defaultUserData != nil && addon.cacheUISetUserData != nil {
@@ -2761,7 +2800,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 
 		// Try cached InfoHash first (fast)
-		if cachedInfoHash, err := add.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+		if cachedInfoHash, err := add.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
 			r.Torrent.InfoHash = cachedInfoHash
 			log.Debugf("Pipeline: Using cached InfoHash for torrent %d", idx+1)
 			return true
@@ -2774,7 +2813,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			if err == nil && enrichedTorrent.InfoHash != "" {
 				r.Torrent.InfoHash = enrichedTorrent.InfoHash
 				// Cache for future use
-				add.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+				add.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
 				log.Debugf("Pipeline: Fetched and cached InfoHash for torrent %d", idx+1)
 				return true
 			}

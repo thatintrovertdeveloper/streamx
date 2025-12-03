@@ -42,8 +42,7 @@ type TraktService struct {
 	workerPool               *utils.WorkerPool
 	userData                 UserDataInterface
 	filteringService         *FilteringService
-	moviePipeline            *MovieFilteringPipeline
-	seriesPipeline           *SeriesFilteringPipeline
+	filteringPipeline        *FilteringPipeline
 	torrentService           *TorrentService
 }
 
@@ -484,8 +483,7 @@ func NewTraktService(traktClient *trakt.Trakt, traktCache *database.TraktCache, 
 		cinemetaClient:           cinemetaClient,
 		workerPool:               workerPool,
 		filteringService:         GetFilteringService(),
-		moviePipeline:            nil, // Will be set when user data is available
-		seriesPipeline:           nil, // Will be set when user data is available
+		filteringPipeline:        nil, // Will be set when user data is available
 		torrentService:           nil, // Will be set via SetTorrentService
 	}
 }
@@ -519,12 +517,10 @@ func (ts *TraktService) setUserDataInternal(ud UserDataInterface) {
 			// Create a wrapper adapter
 			pipelineUserData = &UserDataToPipelineAdapter{ud}
 		}
-		// Create movie and series pipelines
-		ts.moviePipeline = NewMovieFilteringPipeline(pipelineUserData)
-		ts.seriesPipeline = NewSeriesFilteringPipeline(pipelineUserData)
+		// Create unified filtering pipeline
+		ts.filteringPipeline = NewFilteringPipeline(pipelineUserData)
 	} else {
-		ts.moviePipeline = nil
-		ts.seriesPipeline = nil
+		ts.filteringPipeline = nil
 	}
 }
 
@@ -1710,7 +1706,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	// Search for torrents using Prowlarr with improved search terms
 	// Include IMDB ID and year for better precision
-	searchQuery := ts.buildImprovedSearchQuery(title, year)
+	searchQuery := BuildImprovedSearchQuery(title, year)
 	if year > 0 {
 		log.Infof("Trakt Service: Searching Prowlarr for '%s' with year %d in query: '%s'", title, year, searchQuery)
 	} else {
@@ -1752,7 +1748,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	// Apply user-defined filtering (same pattern as on-demand for consistency)
 	// First validate records, then apply filtering pipeline
-	validRecords := ts.validateRecordsWithSmartMatching(allRecords, title, imdbID, "movie", year)
+	validRecords := ValidateRecordsWithSmartMatching(allRecords, title, imdbID, "movie", year)
 
 	if len(validRecords) == 0 {
 		log.Warnf("Trakt Service: No valid records after validation for %s (%d input records)", title, len(allRecords))
@@ -1779,16 +1775,17 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 		}
 	}
 
-	if ts.moviePipeline == nil {
+	options.ContentType = "movie"
+	if ts.filteringPipeline == nil {
 		// Use the same topN from options if available, otherwise default to 5
 		fallbackTopN := 5
 		if options.TopN > 0 {
 			fallbackTopN = options.TopN
 		}
-		log.Debugf("Trakt Service: No movie pipeline available, using fallback filtering (top %d)", fallbackTopN)
+		log.Debugf("Trakt Service: No filtering pipeline available, using fallback filtering (top %d)", fallbackTopN)
 		filteredRecords = ts.fallbackTopRecords(validRecords, fallbackTopN)
 	} else {
-		filteredRecords, result = ts.moviePipeline.ProcessCachedStreamRecords(validRecords, options)
+		filteredRecords, result = ts.filteringPipeline.ProcessCachedStreamRecords(validRecords, options)
 		log.Debugf("Trakt Service: Movie pipeline processed %d → %d records for %s (filtered: %d, final: %d)",
 			len(validRecords), len(filteredRecords), title, result.FilteredCount, result.FinalCount)
 
@@ -1809,10 +1806,10 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
 	// and remove records with different years. This helps when multiple movies with same name exist.
 	if year == 0 && len(filteredRecords) > 1 {
-		consensusYear := findYearConsensusFromRecords(filteredRecords)
+		consensusYear := FindYearConsensusFromRecords(filteredRecords)
 		if consensusYear > 0 {
 			originalCount := len(filteredRecords)
-			filteredRecords = filterRecordsByYear(filteredRecords, consensusYear)
+			filteredRecords = FilterRecordsByYear(filteredRecords, consensusYear)
 			if len(filteredRecords) < originalCount {
 				log.Infof("Trakt Service: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
 					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
@@ -2014,7 +2011,7 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 		// so we don't check for a single series cache key here
 
 		// Use improved search query with year (if available) for better precision
-		searchQuery := ts.buildImprovedSearchQuery(title, year)
+		searchQuery := BuildImprovedSearchQuery(title, year)
 
 		// Search all indexers at once (single API call instead of N calls)
 		allSeriesTorrents, err := ts.prowlarrClient.SearchSeriesTorrentsAllIndexers(searchQuery)
@@ -2110,58 +2107,55 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 		torrentsAfterGrouping, len(episodeGroups), title, skippedSeasonPacks)
 
 	// Apply user-defined filtering for each episode instead of hardcoded top 10 limit
-	// For pre-cache, use base pipeline directly since we're already grouped by episode
-	// (SeriesFilteringPipeline would re-group unnecessarily)
+	// Records are already grouped by episode, unified pipeline will create single group per episode
 	episodeFilteredGroups := make(map[string][]appmodel.CachedStreamRecord)
 	totalFiltered := 0
 	episodesWithRecords := 0
 	for episodeKey, episodeRecords := range episodeGroups {
 		// Apply smart validation: IMDB match (most reliable) + less strict title matching
 		// Same pattern as on-demand for consistency
-		validRecords := ts.validateRecordsWithSmartMatching(episodeRecords, title, imdbID, "series", year)
+		validRecords := ValidateRecordsWithSmartMatching(episodeRecords, title, imdbID, "series", year)
 
 		if len(validRecords) == 0 {
 			log.Debugf("Trakt Service: %s - no valid records after validation (%d input)", episodeKey, len(episodeRecords))
 			continue
 		}
 
-		// Use base pipeline directly (not series pipeline) since records are already grouped by episode
+		// Extract season/episode from first record for ContentID
+		season := validRecords[0].Season
+		episode := validRecords[0].Episode
+		if season == 0 && validRecords[0].TitleInfo != nil {
+			season = validRecords[0].TitleInfo.FromSeason
+		}
+		if episode == 0 && validRecords[0].TitleInfo != nil {
+			episode = validRecords[0].TitleInfo.Episode
+		}
+
+		options := PreCachingOptions()
+		options.ContentType = "series"
+		if imdbID != "" && season > 0 && episode > 0 {
+			options.ContentID = fmt.Sprintf("%s_%d_%d", imdbID, season, episode)
+		} else {
+			options.ContentID = imdbID
+		}
+		options.LogFiltering = true
+
+		// Ensure options.TopN uses the same value that PersistResultsByEpisode will use
+		// This ensures consistency between filtering and persistence
+		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
+		if ts.torrentService != nil && ts.torrentService.cacheService != nil {
+			// Get the pruneTopN that PersistResultsByEpisode will use
+			top, _, _ := ts.torrentService.cacheService.getPruneConfigForCacheKey(cacheKey)
+			if top > 0 {
+				options.TopN = top
+				log.Debugf("Trakt Service: Using pruneTopN=%d from CacheService for %s %s (to match PersistResultsByEpisode)", top, episodeKey, title)
+			}
+		}
+
+		// Use unified pipeline (records are already grouped by episode, pipeline will create single group)
 		var filtered []appmodel.CachedStreamRecord
-
-		if ts.seriesPipeline != nil && ts.seriesPipeline.basePipeline != nil {
-			// Extract season/episode from first record for ContentID
-			season := validRecords[0].Season
-			episode := validRecords[0].Episode
-			if season == 0 && validRecords[0].TitleInfo != nil {
-				season = validRecords[0].TitleInfo.FromSeason
-			}
-			if episode == 0 && validRecords[0].TitleInfo != nil {
-				episode = validRecords[0].TitleInfo.Episode
-			}
-
-			options := PreCachingOptions()
-			options.ContentType = "series"
-			if imdbID != "" && season > 0 && episode > 0 {
-				options.ContentID = fmt.Sprintf("%s_%d_%d", imdbID, season, episode)
-			} else {
-				options.ContentID = imdbID
-			}
-			options.LogFiltering = true
-
-			// Ensure options.TopN uses the same value that PersistResultsByEpisode will use
-			// This ensures consistency between filtering and persistence
-			cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, season, episode)
-			if ts.torrentService != nil && ts.torrentService.cacheService != nil {
-				// Get the pruneTopN that PersistResultsByEpisode will use
-				top, _, _ := ts.torrentService.cacheService.getPruneConfigForCacheKey(cacheKey)
-				if top > 0 {
-					options.TopN = top
-					log.Debugf("Trakt Service: Using pruneTopN=%d from CacheService for %s %s (to match PersistResultsByEpisode)", top, episodeKey, title)
-				}
-			}
-
-			// Use base pipeline directly (skip episode grouping in SeriesFilteringPipeline)
-			filtered, _ = ts.seriesPipeline.basePipeline.ProcessCachedStreamRecords(validRecords, options)
+		if ts.filteringPipeline != nil {
+			filtered, _ = ts.filteringPipeline.ProcessCachedStreamRecords(validRecords, options)
 
 			// If all filtered out, apply fallback for pre-cache
 			if len(filtered) == 0 && len(validRecords) > 0 {
@@ -3616,206 +3610,8 @@ func extractImageURL(img interface{}) string {
 	return ""
 }
 
-// buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
-func (ts *TraktService) buildImprovedSearchQuery(title string, year int) string {
-	// Start with the original title
-	query := title
-
-	// Add year if available
-	if year > 0 {
-		query = fmt.Sprintf("%s %d", query, year)
-	}
-
-	// Note: IMDB ID removed from query as it reduces results on most indexers
-	// Most indexers don't support IMDB ID search or handle it poorly
-
-	return query
-}
-
-// validateRecordsWithSmartMatching validates torrents using IMDB match + less strict title matching
-// This prevents irrelevant torrents while being more permissive than strict similarity
-func (ts *TraktService) validateRecordsWithSmartMatching(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string, expectedYear int) []appmodel.CachedStreamRecord {
-	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
-	expectedIMDBInt := ts.parseIMDBIDToUint(expectedIMDBID)
-
-	log.Debugf("Trakt Service: Smart validation for '%s' (IMDB: %s, year: %d, type: %s) - %d records", expectedTitle, expectedIMDBID, expectedYear, contentType, len(records))
-
-	for i, record := range records {
-		if record.Torrent == nil {
-			continue
-		}
-
-		// Extract year from torrent title for comparison
-		torrentYear := ts.extractYearFromTitle(record.Torrent.Title)
-
-		// If expected year is provided, validate it strictly
-		if expectedYear > 0 {
-			// For movies: exact year match required (strict validation)
-			if contentType == "movie" {
-				// If expected year is provided but torrent has no year in title, reject it
-				// This is especially important for unreleased movies (future years)
-				if torrentYear == 0 {
-					log.Debugf("Trakt Service: Record %d rejected - no year found in torrent title (expected: %d, type: %s)", i, expectedYear, contentType)
-					continue
-				}
-
-				// Movies require exact year match
-				if torrentYear != expectedYear {
-					log.Debugf("Trakt Service: Record %d rejected - year mismatch (torrent: %d, expected: %d, type: %s)", i, torrentYear, expectedYear, contentType)
-					continue
-				}
-			} else if contentType == "series" && torrentYear > 0 {
-				// For series: allow torrents from start year onwards (series can span multiple years)
-				// Only reject if torrent year is BEFORE the series start year (with -1 year tolerance for edge cases)
-				if torrentYear < expectedYear-1 {
-					log.Debugf("Trakt Service: Record %d rejected - series torrent year too old (torrent: %d, series start: %d)", i, torrentYear, expectedYear)
-					continue
-				}
-			}
-		}
-
-		// Priority 1: IMDB ID match (most reliable)
-		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
-			log.Debugf("Trakt Service: Record %d passed - IMDB ID match", i)
-			validRecords = append(validRecords, record)
-			continue
-		}
-
-		// Priority 2: For series, accept if has parsed season/episode (indicates valid series torrent)
-		if contentType == "series" {
-			if record.TitleInfo != nil && record.TitleInfo.FromSeason > 0 && record.TitleInfo.Episode > 0 {
-				log.Debugf("Trakt Service: Record %d passed - series with parsed season/episode", i)
-				validRecords = append(validRecords, record)
-				continue
-			}
-		}
-
-		// Priority 3: Token-based title matching (less strict than 70% similarity)
-		// Require at least 50% of relevant tokens to match, or at least 2 tokens
-		if record.TitleInfo != nil && record.TitleInfo.Title != "" {
-			if ts.titleMatchesTokens(record.TitleInfo.Title, expectedTitle) {
-				log.Debugf("Trakt Service: Record %d passed - title token match", i)
-				validRecords = append(validRecords, record)
-				continue
-			}
-		}
-
-		// Also check torrent title directly
-		if ts.titleMatchesTokens(record.Torrent.Title, expectedTitle) {
-			log.Debugf("Trakt Service: Record %d passed - torrent title token match", i)
-			validRecords = append(validRecords, record)
-			continue
-		}
-
-		log.Debugf("Trakt Service: Record %d rejected - no match criteria met", i)
-	}
-
-	log.Debugf("Trakt Service: Smart validation complete - %d/%d records passed", len(validRecords), len(records))
-	return validRecords
-}
-
-// titleMatchesTokens checks if titles match using token-based matching (less strict than similarity)
-// Validates years to avoid false positives (e.g., "Baywatch" TV series vs "Baywatch 2017" movie)
-func (ts *TraktService) titleMatchesTokens(torrentTitle, expectedTitle string) bool {
-	if torrentTitle == "" || expectedTitle == "" {
-		return false
-	}
-
-	// Extract years from both titles first
-	torrentYear := ts.extractYearFromTitle(torrentTitle)
-	expectedYear := ts.extractYearFromTitle(expectedTitle)
-
-	// If both have years, they must match exactly (strict year matching)
-	if torrentYear > 0 && expectedYear > 0 {
-		if torrentYear != expectedYear {
-			log.Debugf("Trakt Service: Year mismatch - torrent: %d, expected: %d - rejecting", torrentYear, expectedYear)
-			return false
-		}
-	}
-
-	torrentTokens := ts.normalizeTokens(torrentTitle)
-	expectedTokens := ts.normalizeTokens(expectedTitle)
-
-	if len(expectedTokens) == 0 {
-		return false
-	}
-
-	// Count matching tokens (excluding year tokens)
-	matchedTokens := 0
-	nonYearTokens := 0
-	torrentSet := make(map[string]bool)
-
-	for _, token := range torrentTokens {
-		// Skip year tokens (4-digit numbers) for token matching
-		if !ts.isYearToken(token) {
-			torrentSet[token] = true
-		}
-	}
-
-	for _, token := range expectedTokens {
-		// Skip year tokens for matching count
-		if ts.isYearToken(token) {
-			continue
-		}
-		nonYearTokens++
-
-		if len(token) > 2 && torrentSet[token] { // Ignore very short tokens
-			matchedTokens++
-		}
-	}
-
-	// If only year tokens, check year match
-	if nonYearTokens == 0 {
-		// Both must have years and they must match (already checked above)
-		return torrentYear > 0 && expectedYear > 0 && torrentYear == expectedYear
-	}
-
-	// Require at least 50% of non-year tokens to match, or at least 2 tokens
-	matchRatio := float64(matchedTokens) / float64(nonYearTokens)
-	return matchRatio >= 0.5 || matchedTokens >= 2
-}
-
-// extractYearFromTitle extracts 4-digit year from title
-func (ts *TraktService) extractYearFromTitle(title string) int {
-	// Look for 4-digit year (1900-2099)
-	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	matches := yearPattern.FindStringSubmatch(title)
-	if len(matches) > 1 {
-		if year, err := strconv.Atoi(matches[1]); err == nil {
-			return year
-		}
-	}
-	return 0
-}
-
-// isYearToken checks if a token is a 4-digit year
-func (ts *TraktService) isYearToken(token string) bool {
-	if len(token) != 4 {
-		return false
-	}
-	if year, err := strconv.Atoi(token); err == nil {
-		return year >= 1900 && year <= 2099
-	}
-	return false
-}
-
-// normalizeTokens splits title into normalized tokens for matching
-func (ts *TraktService) normalizeTokens(title string) []string {
-	// Normalize: lowercase, remove punctuation, split into words
-	normalized := strings.ToLower(title)
-	normalized = regexp.MustCompile(`[^\w\s]`).ReplaceAllString(normalized, " ")
-	normalized = regexp.MustCompile(`\s+`).ReplaceAllString(normalized, " ")
-
-	tokens := strings.Fields(normalized)
-	result := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		token = strings.TrimSpace(token)
-		if len(token) > 0 {
-			result = append(result, token)
-		}
-	}
-	return result
-}
+// Note: All validation functions have been moved to torrent_validation.go for DRY compliance
+// Use ValidateRecordsWithSmartMatching(), TitleMatchesTokens(), ExtractYearFromTitle(), etc.
 
 // fallbackTopRecords provides a fallback when user filtering removes all records
 func (ts *TraktService) fallbackTopRecords(records []appmodel.CachedStreamRecord, max int) []appmodel.CachedStreamRecord {
@@ -3823,7 +3619,7 @@ func (ts *TraktService) fallbackTopRecords(records []appmodel.CachedStreamRecord
 		return records
 	}
 
-	// Sort by quality score and return top N
+	// Sort by seeders and return top N
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].Torrent != nil && records[j].Torrent != nil {
 			return records[i].Torrent.Seeders > records[j].Torrent.Seeders
@@ -3832,23 +3628,6 @@ func (ts *TraktService) fallbackTopRecords(records []appmodel.CachedStreamRecord
 	})
 
 	return records[:max]
-}
-
-// parseIMDBIDToUint converts IMDB ID string to unsigned integer
-func (ts *TraktService) parseIMDBIDToUint(imdbID string) uint {
-	if imdbID == "" {
-		return 0
-	}
-
-	// Remove "tt" prefix if present
-	imdbID = strings.TrimPrefix(imdbID, "tt")
-
-	// Parse as unsigned integer
-	if id, err := strconv.ParseUint(imdbID, 10, 32); err == nil {
-		return uint(id)
-	}
-
-	return 0
 }
 
 // isValidYearRange validates year filter format (YYYY-YYYY or YYYY)

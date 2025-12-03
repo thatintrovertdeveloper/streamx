@@ -3,10 +3,10 @@ cache:
 downloads:
     autoDeleteCompleted: true
     cleanupIntervalMinutes: "60"
-logLevel: debug
+logLevel: info
 prowlarr:
     apiKey: 65da93ff12bc41ae9572f9a77c5f0492
-    url: http://servarr.router.al:9696
+    url: http://media.router.al:9696
 search:
     excludedQualities: cam,camrip,telesync,tsrip,hdcam,tc,ppvrip,r5,vhsscr
     forcedDiscoverySeasons: "10"

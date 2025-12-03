@@ -429,7 +429,7 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 		}
 
 		if torrent.MagnetUri == "" {
-			log.Errorf("Unexpected magnet uri for %s, %s", torrent.Guid, torrent.Title)
+			log.Warnf("Unexpected magnet uri for %s, %s", torrent.Guid, torrent.Title)
 			return torrent, errors.New("magnet uri is expected but not found")
 		}
 	}

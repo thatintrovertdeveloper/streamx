@@ -3,7 +3,6 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -874,14 +873,14 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 			if len(recordsWithInfoHash) > 0 {
 				// Find year consensus from records with InfoHash
-				consensusYear := findYearConsensusFromRecords(recordsWithInfoHash)
+				consensusYear := FindYearConsensusFromRecords(recordsWithInfoHash)
 				if consensusYear > 0 {
 					log.Infof("Cache Optimization: Found year consensus %d for %s '%s' (%s) from %d records with InfoHash",
 						consensusYear, entry.ContentType, entry.Title, entry.IMDBID, len(recordsWithInfoHash))
 					expectedYear = consensusYear
 
 					// Filter records to only keep those matching the consensus year
-					records = filterRecordsByYear(records, consensusYear)
+					records = FilterRecordsByYear(records, consensusYear)
 					log.Debugf("Cache Optimization: After year consensus filtering, %d records remain (from %d original)",
 						len(records), totalTorrentsBefore)
 				} else {
@@ -894,8 +893,9 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 			}
 		}
 
-		// Validate torrents against expected movie/show
-		validRecords := cos.validateTorrentsAgainstExpected(records, entry.Title, entry.IMDBID, entry.ContentType, expectedYear)
+		// Validate torrents against expected movie/show using shared validation (same as precache)
+		// This ensures consistency - entries that pass precache validation will also pass maintenance
+		validRecords := ValidateRecordsWithSmartMatching(records, entry.Title, entry.IMDBID, entry.ContentType, expectedYear)
 
 		// Log validation results for debugging
 		if expectedYear > 0 && len(validRecords) < len(records) {
@@ -952,323 +952,23 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 		duration, cleanedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
 }
 
-// validateTorrentsAgainstExpected validates torrent records against expected movie/show metadata
-func (cos *CacheOptimizationService) validateTorrentsAgainstExpected(records []appmodel.CachedStreamRecord, expectedTitle, expectedIMDBID, contentType string, expectedYear int) []appmodel.CachedStreamRecord {
-	validRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
-	expectedIMDBInt := cos.parseIMDBIDToUint(expectedIMDBID)
+// Note: validateTorrentsAgainstExpected has been replaced with ValidateRecordsWithSmartMatching()
+// from torrent_validation.go for DRY compliance and consistency with precache validation
 
-	for _, record := range records {
-		if record.Torrent == nil {
-			continue
-		}
+// Note: extractYearFromTitle has been moved to torrent_validation.go for DRY compliance
+// Use ExtractYearFromTitle() from the shared module
 
-		// If torrent has an IMDB ID, it must match the expected IMDB ID
-		// This is the strongest validation signal
-		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 {
-			if record.Torrent.Imdb != expectedIMDBInt {
-				// Torrent has different IMDB ID - definitely not a match
-				continue
-			}
-			// IMDB IDs match - strong signal, but still validate year if available
-			if expectedYear > 0 {
-				torrentYear := cos.getTorrentYear(record)
-				if torrentYear > 0 && !cos.isYearMatch(torrentYear, expectedYear, contentType) {
-					continue // Year mismatch even with IMDB match
-				}
-			}
-			validRecords = append(validRecords, record)
-			continue
-		}
+// Note: getTorrentYear has been removed - year extraction is now handled by ValidateRecordsWithSmartMatching()
+// which uses ExtractYearFromTitle() from torrent_validation.go
 
-		// If expected IMDB ID exists but torrent doesn't have one, be more strict
-		// Validate year if available, or require stronger title matching
-		if expectedIMDBInt != 0 && record.Torrent.Imdb == 0 {
-			// Expected has IMDB but torrent doesn't - validate year strictly
-			if expectedYear > 0 {
-				torrentYear := cos.getTorrentYear(record)
-				if torrentYear > 0 && !cos.isYearMatch(torrentYear, expectedYear, contentType) {
-					continue // Year mismatch
-				}
-			}
-		}
+// Note: isYearMatch has been replaced - year matching is now handled by ValidateRecordsWithSmartMatching()
 
-		// Validate year if expected year is available - this is a hard requirement
-		// For movies: if both years are available and don't match, reject regardless of title similarity
-		// For series: use tolerance but still validate
-		if expectedYear > 0 {
-			torrentYear := cos.getTorrentYear(record)
-			if torrentYear > 0 {
-				if !cos.isYearMatch(torrentYear, expectedYear, contentType) {
-					log.Debugf("Cache Optimization: Rejecting torrent '%s' - year mismatch (torrent: %d, expected: %d, type: %s)",
-						record.Torrent.Title, torrentYear, expectedYear, contentType)
-					continue // Year mismatch, skip this torrent (hard requirement)
-				}
-			} else if contentType == "movie" {
-				// For movies, if expected year is available but torrent has no year, be more strict
-				// Require strong title match or IMDB match
-				if expectedIMDBInt == 0 || record.Torrent.Imdb != expectedIMDBInt {
-					// No IMDB match and no year - require very strong title match
-					// Skip if title similarity is weak
-					if record.TitleInfo == nil || !cos.isTitleSimilar(record.TitleInfo.Title, expectedTitle) {
-						if !cos.isTitleSimilar(record.Torrent.Title, expectedTitle) {
-							continue // Weak match, skip
-						}
-					}
-				}
-			}
-		}
+// Note: parseIMDBIDToUint has been moved to torrent_validation.go for DRY compliance
+// Use ParseIMDBIDToUint() from the shared module
 
-		// For series, check if the torrent title contains the series name
-		if contentType == "series" {
-			if cos.isSeriesTitleInTorrent(record.Torrent.Title, expectedTitle) {
-				validRecords = append(validRecords, record)
-				continue
-			}
-		}
-
-		// Check title similarity (fallback)
-		if record.TitleInfo != nil && record.TitleInfo.Title != "" {
-			if cos.isTitleSimilar(record.TitleInfo.Title, expectedTitle) {
-				validRecords = append(validRecords, record)
-				continue
-			}
-		}
-
-		// Check torrent title similarity (last resort)
-		if cos.isTitleSimilar(record.Torrent.Title, expectedTitle) {
-			validRecords = append(validRecords, record)
-		}
-	}
-
-	return validRecords
-}
-
-// extractYearFromTitle extracts 4-digit year from title
-// Uses improved approach: finds all year matches, filters valid years,
-// skips years at the very beginning, and prefers the first valid year found
-func (cos *CacheOptimizationService) extractYearFromTitle(title string) int {
-	if title == "" {
-		return 0
-	}
-
-	currentYear := time.Now().Year()
-	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-
-	var bestYear *struct {
-		year  int
-		index int
-	}
-
-	// Find all year matches
-	matches := yearPattern.FindAllStringSubmatchIndex(title, -1)
-	for _, match := range matches {
-		if len(match) < 4 {
-			continue
-		}
-
-		yearStr := title[match[2]:match[3]]
-		year, err := strconv.Atoi(yearStr)
-		if err != nil {
-			continue
-		}
-
-		// Filter valid years (1900 to currentYear + 1)
-		if year < 1900 || year > currentYear+1 {
-			continue
-		}
-
-		// Skip years at the very beginning (index 0)
-		// This handles cases like "2001: A Space Odyssey" where year is part of title
-		if match[0] == 0 {
-			continue
-		}
-
-		// Prefer the first year found (earlier position)
-		// First year is usually the actual release year
-		if bestYear == nil || match[0] < bestYear.index {
-			bestYear = &struct {
-				year  int
-				index int
-			}{
-				year:  year,
-				index: match[0],
-			}
-		}
-	}
-
-	if bestYear != nil {
-		return bestYear.year
-	}
-
-	return 0
-}
-
-// getTorrentYear extracts year from a torrent record
-// Checks Torrent.Year, then TitleInfo.Year, then extracts from torrent title
-func (cos *CacheOptimizationService) getTorrentYear(record appmodel.CachedStreamRecord) int {
-	// Use the same year extraction logic as precache filtering
-	// This ensures consistency between precache and cleanup validation
-	if record.Torrent != nil && record.Torrent.Title != "" {
-		return cos.extractYearFromTitle(record.Torrent.Title)
-	}
-
-	return 0
-}
-
-// isYearMatch checks if torrent year matches expected year
-// For movies: exact match required
-// For series: allow ±5 years tolerance (series can span multiple years, have reboots, different regional releases)
-func (cos *CacheOptimizationService) isYearMatch(torrentYear, expectedYear int, contentType string) bool {
-	if torrentYear <= 0 || expectedYear <= 0 {
-		return true // If either is missing, don't filter based on year
-	}
-
-	if contentType == "series" {
-		// For series, allow ±5 years tolerance
-		// Series can span many years, have reboots/remakes, or different regional release dates
-		diff := torrentYear - expectedYear
-		if diff < 0 {
-			diff = -diff
-		}
-		return diff <= 5
-	}
-
-	// For movies, require exact match
-	return torrentYear == expectedYear
-}
-
-// parseIMDBIDToUint converts IMDB ID string to unsigned integer
-func (cos *CacheOptimizationService) parseIMDBIDToUint(imdbID string) uint {
-	if imdbID == "" {
-		return 0
-	}
-
-	// Remove "tt" prefix if present
-	imdbID = strings.TrimPrefix(imdbID, "tt")
-
-	// Parse as unsigned integer
-	if id, err := strconv.ParseUint(imdbID, 10, 32); err == nil {
-		return uint(id)
-	}
-
-	return 0
-}
-
-// isTitleSimilar checks if two titles are similar enough to be considered the same content
-func (cos *CacheOptimizationService) isTitleSimilar(title1, title2 string) bool {
-	if title1 == "" || title2 == "" {
-		return false
-	}
-
-	// Normalize titles
-	norm1 := strings.ToLower(strings.TrimSpace(title1))
-	norm2 := strings.ToLower(strings.TrimSpace(title2))
-
-	// Exact match
-	if norm1 == norm2 {
-		return true
-	}
-
-	// Calculate similarity
-	similarity := cos.calculateTitleSimilarity(norm1, norm2)
-	return similarity >= 0.7 // 70% similarity threshold
-}
-
-// calculateTitleSimilarity calculates similarity between two titles using simple token matching
-func (cos *CacheOptimizationService) calculateTitleSimilarity(title1, title2 string) float64 {
-	// Remove common words that don't affect matching
-	commonWords := map[string]bool{
-		"the": true, "a": true, "an": true, "and": true, "or": true, "but": true,
-		"in": true, "on": true, "at": true, "to": true, "for": true, "of": true,
-		"with": true, "by": true, "from": true, "up": true, "about": true, "into": true,
-	}
-
-	// Tokenize titles
-	tokens1 := cos.tokenizeTitle(title1, commonWords)
-	tokens2 := cos.tokenizeTitle(title2, commonWords)
-
-	if len(tokens1) == 0 && len(tokens2) == 0 {
-		return 1.0
-	}
-	if len(tokens1) == 0 || len(tokens2) == 0 {
-		return 0.0
-	}
-
-	// Calculate Jaccard similarity
-	intersection := 0
-	for token := range tokens1 {
-		if tokens2[token] {
-			intersection++
-		}
-	}
-
-	union := len(tokens1) + len(tokens2) - intersection
-	if union == 0 {
-		return 0.0
-	}
-
-	return float64(intersection) / float64(union)
-}
-
-// tokenizeTitle tokenizes a title into a set of meaningful words
-func (cos *CacheOptimizationService) tokenizeTitle(title string, commonWords map[string]bool) map[string]bool {
-	tokens := make(map[string]bool)
-
-	// Split by common delimiters
-	words := strings.FieldsFunc(title, func(r rune) bool {
-		return r == ' ' || r == '-' || r == '_' || r == '.' || r == ',' || r == ':' || r == ';'
-	})
-
-	for _, word := range words {
-		word = strings.TrimSpace(word)
-		if len(word) > 1 && !commonWords[word] {
-			tokens[word] = true
-		}
-	}
-
-	return tokens
-}
-
-// isSeriesTitleInTorrent checks if a series title appears in a torrent title
-func (cos *CacheOptimizationService) isSeriesTitleInTorrent(torrentTitle, seriesTitle string) bool {
-	if torrentTitle == "" || seriesTitle == "" {
-		return false
-	}
-
-	// Normalize both titles
-	torrentLower := strings.ToLower(torrentTitle)
-	seriesLower := strings.ToLower(seriesTitle)
-
-	// Check if series title appears in torrent title
-	if strings.Contains(torrentLower, seriesLower) {
-		return true
-	}
-
-	// Check for common variations (remove "the", "a", etc.)
-	commonWords := map[string]bool{
-		"the": true, "a": true, "an": true, "and": true, "or": true, "but": true,
-		"in": true, "on": true, "at": true, "to": true, "for": true, "of": true,
-		"with": true, "by": true, "from": true, "up": true, "about": true, "into": true,
-	}
-	seriesTokens := cos.tokenizeTitle(seriesLower, commonWords)
-
-	// Check if most series tokens appear in torrent title
-	tokenCount := 0
-	matchedTokens := 0
-	for token := range seriesTokens {
-		tokenCount++
-		if strings.Contains(torrentLower, token) {
-			matchedTokens++
-		}
-	}
-
-	// Require at least 70% of meaningful tokens to match
-	if tokenCount > 0 {
-		return float64(matchedTokens)/float64(tokenCount) >= 0.7
-	}
-
-	return false
-}
+// Note: isTitleSimilar, calculateTitleSimilarity, tokenizeTitle, and isSeriesTitleInTorrent
+// have been replaced with TitleMatchesTokens() from torrent_validation.go for DRY compliance.
+// The shared validation function uses more sophisticated token-based matching with word order checking.
 
 // cacheRecordAdapter adapts appmodel.CachedStreamRecord to StreamRecordForSorting
 // NOTE: cacheRecordAdapter is defined in cache_service.go. Do not duplicate here.

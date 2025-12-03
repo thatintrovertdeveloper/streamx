@@ -90,23 +90,104 @@ func normalizeTokens(s string) []string {
 	return strings.Fields(s)
 }
 
-// tokenMatch returns true if at least one token from meta appears in title
+// tokenMatch returns true if tokens from meta appear in title, checking word order for short titles
+// This prevents false matches like "Breaking Bad" matching "The Bad Guys Breaking In"
 func tokenMatch(metaName, title string) bool {
 	metaTokens := normalizeTokens(metaName)
 	titleTokens := normalizeTokens(title)
 	if len(metaTokens) == 0 || len(titleTokens) == 0 {
 		return false
 	}
-	set := make(map[string]struct{}, len(metaTokens))
+
+	// Filter out very short tokens (1-2 chars) as they're not meaningful for matching
+	filteredMetaTokens := make([]string, 0, len(metaTokens))
 	for _, t := range metaTokens {
+		if len(t) > 2 {
+			filteredMetaTokens = append(filteredMetaTokens, t)
+		}
+	}
+
+	if len(filteredMetaTokens) == 0 {
+		return false
+	}
+
+	// For short titles (2-3 words), require consecutive or ordered sequence match
+	if len(filteredMetaTokens) <= 3 {
+		// Check if meta tokens appear consecutively in title
+		if hasConsecutiveSequence(titleTokens, filteredMetaTokens) {
+			return true
+		}
+		// Also check if they appear in the same order (not necessarily consecutive)
+		return hasOrderedSequence(titleTokens, filteredMetaTokens)
+	}
+
+	// For longer titles, use set-based matching (original behavior)
+	set := make(map[string]struct{}, len(filteredMetaTokens))
+	for _, t := range filteredMetaTokens {
 		set[t] = struct{}{}
 	}
 	for _, t := range titleTokens {
-		if _, ok := set[t]; ok {
+		if len(t) > 2 {
+			if _, ok := set[t]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasConsecutiveSequence checks if expected tokens appear consecutively in title tokens
+func hasConsecutiveSequence(titleTokens, expectedTokens []string) bool {
+	if len(expectedTokens) == 0 {
+		return false
+	}
+
+	// Filter title tokens (exclude short tokens)
+	filteredTitleTokens := make([]string, 0, len(titleTokens))
+	for _, token := range titleTokens {
+		if len(token) > 2 {
+			filteredTitleTokens = append(filteredTitleTokens, token)
+		}
+	}
+
+	// Try to find consecutive sequence
+	for i := 0; i <= len(filteredTitleTokens)-len(expectedTokens); i++ {
+		match := true
+		for j := 0; j < len(expectedTokens); j++ {
+			if i+j >= len(filteredTitleTokens) || filteredTitleTokens[i+j] != expectedTokens[j] {
+				match = false
+				break
+			}
+		}
+		if match {
 			return true
 		}
 	}
 	return false
+}
+
+// hasOrderedSequence checks if expected tokens appear in the same order in title tokens
+func hasOrderedSequence(titleTokens, expectedTokens []string) bool {
+	if len(expectedTokens) == 0 {
+		return false
+	}
+
+	// Filter title tokens (exclude short tokens)
+	filteredTitleTokens := make([]string, 0, len(titleTokens))
+	for _, token := range titleTokens {
+		if len(token) > 2 {
+			filteredTitleTokens = append(filteredTitleTokens, token)
+		}
+	}
+
+	// Check if expected tokens appear in order (not necessarily consecutive)
+	expectedIdx := 0
+	for _, titleToken := range filteredTitleTokens {
+		if expectedIdx < len(expectedTokens) && titleToken == expectedTokens[expectedIdx] {
+			expectedIdx++
+		}
+	}
+	return expectedIdx == len(expectedTokens)
 }
 
 // MatchesRequest evaluates whether the torrent record matches the requested series/season/episode

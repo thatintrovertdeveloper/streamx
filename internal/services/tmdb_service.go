@@ -30,8 +30,7 @@ type TMDBService struct {
 	traktService     *TraktService // Reuse TraktService precache methods (which uses user settings)
 	userData         UserDataInterface
 	filteringService *FilteringService
-	moviePipeline    *MovieFilteringPipeline
-	seriesPipeline   *SeriesFilteringPipeline
+	filteringPipeline *FilteringPipeline
 	torrentService   *TorrentService
 }
 
@@ -53,8 +52,7 @@ func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClie
 		prowlarrClient:     prowlarrClient,
 		cacheService:       cacheService,
 		filteringService:   GetFilteringService(),
-		moviePipeline:      nil, // Will be set when user data is available
-		seriesPipeline:     nil, // Will be set when user data is available
+		filteringPipeline: nil, // Will be set when user data is available
 		torrentService:     nil, // Will be set via SetTorrentService
 	}
 }
@@ -92,11 +90,9 @@ func (ts *TMDBService) setUserDataInternal(ud UserDataInterface) {
 			pipelineUserData = &UserDataToPipelineAdapter{ud}
 		}
 		// Create movie and series pipelines
-		ts.moviePipeline = NewMovieFilteringPipeline(pipelineUserData)
-		ts.seriesPipeline = NewSeriesFilteringPipeline(pipelineUserData)
+		ts.filteringPipeline = NewFilteringPipeline(pipelineUserData)
 	} else {
-		ts.moviePipeline = nil
-		ts.seriesPipeline = nil
+		ts.filteringPipeline = nil
 	}
 }
 
@@ -775,7 +771,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 	log.Infof("TMDB Service: Pre-caching entire series %s (%d) - storing all episodes", metaInfo.Name, metaInfo.FromYear)
 
 	// Search for torrents with improved search terms
-	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
+		searchQuery := BuildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
 	// Search all indexers at once (single API call instead of N calls)
@@ -817,7 +813,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 	// Use series-specific filtering pipeline
 	var filteredRecords []appmodel.CachedStreamRecord
 	var result FilteringResult
-	if ts.seriesPipeline != nil {
+	if ts.filteringPipeline != nil {
 		options := PreCachingOptions()
 		options.ContentType = "series"
 		// Use IMDB ID from metaInfo if available (from Cinemeta lookup)
@@ -828,8 +824,8 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		}
 		options.LogFiltering = true
 
-		// Process through series pipeline (it will group by episode internally)
-		filteredRecords, result = ts.seriesPipeline.ProcessCachedStreamRecords(allRecords, options)
+		// Process through unified pipeline (it will group by episode internally)
+		filteredRecords, result = ts.filteringPipeline.ProcessCachedStreamRecords(allRecords, options)
 
 		log.Infof("TMDB Service: Series pipeline processed %d → %d torrents for TV show %s (filtered: %d, final: %d)",
 			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
@@ -966,7 +962,7 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	log.Infof("TMDB Service: Pre-caching torrents for %s (%d)%s", metaInfo.Name, metaInfo.FromYear, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	// Search for torrents with improved search query
-	searchQuery := ts.buildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
+		searchQuery := BuildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
 	// Search all indexers at once (single API call instead of N calls)
@@ -1032,7 +1028,7 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	// Use movie-specific filtering pipeline
 	var filteredRecords []appmodel.CachedStreamRecord
 	var result FilteringResult
-	if ts.moviePipeline != nil {
+	if ts.filteringPipeline != nil {
 		options := PreCachingOptions()
 		options.ContentType = "movie"
 		// Use IMDB ID from metaInfo if available (from Cinemeta lookup)
@@ -1043,8 +1039,8 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 		}
 		options.LogFiltering = true
 
-		// Process through movie pipeline
-		filteredRecords, result = ts.moviePipeline.ProcessCachedStreamRecords(allRecords, options)
+		// Process through unified pipeline
+		filteredRecords, result = ts.filteringPipeline.ProcessCachedStreamRecords(allRecords, options)
 
 		log.Infof("TMDB Service: Movie pipeline processed %d → %d torrents for %s (filtered: %d, final: %d)",
 			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
@@ -1058,11 +1054,11 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	// and remove records with different years. This helps when multiple movies with same name exist.
 	// Note: metaInfo.FromYear might be set from TMDB, but torrents might have different years
 	if len(filteredRecords) > 1 {
-		consensusYear := findYearConsensusFromRecords(filteredRecords)
+		consensusYear := FindYearConsensusFromRecords(filteredRecords)
 		if consensusYear > 0 {
 			// Apply consensus even if metaInfo.FromYear is set, as torrents might have different years
 			originalCount := len(filteredRecords)
-			filteredRecords = filterRecordsByYear(filteredRecords, consensusYear)
+			filteredRecords = FilterRecordsByYear(filteredRecords, consensusYear)
 			if len(filteredRecords) < originalCount {
 				log.Infof("TMDB Service: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
 					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
@@ -1141,18 +1137,3 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 }
 
-// buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
-func (ts *TMDBService) buildImprovedSearchQuery(title string, year int) string {
-	// Start with the original title
-	query := title
-
-	// Add year if available (TMDB always has year)
-	if year > 0 {
-		query = fmt.Sprintf("%s %d", query, year)
-	}
-
-	// Note: IMDB ID removed from query as it reduces results on most indexers
-	// Most indexers don't support IMDB ID search or handle it poorly
-
-	return query
-}

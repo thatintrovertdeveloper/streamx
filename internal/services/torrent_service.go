@@ -192,7 +192,7 @@ func (ts *TorrentService) getYearForCaching(metaInfo *appmodel.MetaInfo, imdbID,
 
 	// Final fallback: extract year from title
 	if title != "" {
-		year := ts.extractYearFromTitle(title)
+		year := ExtractYearFromTitle(title)
 		if year > 0 {
 			log.Debugf("TorrentService: Extracted year %d from title '%s'", year, title)
 			return year
@@ -202,24 +202,8 @@ func (ts *TorrentService) getYearForCaching(metaInfo *appmodel.MetaInfo, imdbID,
 	return 0
 }
 
-// extractYearFromTitle extracts 4-digit year from title using regex
-func (ts *TorrentService) extractYearFromTitle(title string) int {
-	if title == "" {
-		return 0
-	}
-	yearPattern := regexp.MustCompile(`\b(19\d{2}|20\d{2})\b`)
-	matches := yearPattern.FindStringSubmatch(title)
-	if len(matches) > 1 {
-		if year, err := strconv.Atoi(matches[1]); err == nil {
-			currentYear := time.Now().Year()
-			// Validate year is reasonable (1900 to currentYear + 1)
-			if year >= 1900 && year <= currentYear+1 {
-				return year
-			}
-		}
-	}
-	return 0
-}
+// Note: extractYearFromTitle and parseIMDBIDToUint have been moved to torrent_validation.go for DRY compliance
+// Use ExtractYearFromTitle() and ParseIMDBIDToUint() from the shared module
 
 // FetchMetaInfo fetches metadata information for a stream record
 func (ts *TorrentService) FetchMetaInfo(r *StreamRecord) (*StreamRecord, error) {
@@ -328,7 +312,7 @@ func (ts *TorrentService) SearchDirectly(r *StreamRecord) ([]*StreamRecord, erro
 		r.MetaInfo.FromYear = year
 	}
 
-	searchQuery := ts.buildImprovedSearchQuery(title, year)
+	searchQuery := BuildImprovedSearchQuery(title, year)
 
 	// Search all indexers at once (single API call instead of N calls)
 	var err error
@@ -553,7 +537,7 @@ func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, erro
 	var err error
 
 	if r.Torrent.InfoHash == "" {
-		infoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID))
+		infoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString())
 		if err == nil {
 			r.Torrent.InfoHash = infoHash
 			return []*StreamRecord{r}, nil
@@ -571,7 +555,7 @@ func (ts *TorrentService) EnrichInfoHash(r *StreamRecord) ([]*StreamRecord, erro
 		return []*StreamRecord{}, nil
 	}
 
-	err = ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+	err = ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
 	if err != nil {
 		log.Warnf("Failed to cache InfoHash: %v", err)
 	}
@@ -713,7 +697,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			cachedRecordsCount = len(cachedRecords)
 
 			if len(cachedRecords) > 0 {
-				targetYear = findYearConsensusFromRecords(cachedRecords)
+				targetYear = FindYearConsensusFromRecords(cachedRecords)
 			}
 		}
 
@@ -729,13 +713,13 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 				recordYear := 0
 				// Try multiple sources for year (same priority as findYearConsensus)
 				if r.Torrent.Title != "" {
-					recordYear = extractYearFromTitle(r.Torrent.Title)
+					recordYear = ExtractYearFromTitle(r.Torrent.Title)
 				}
 				if recordYear == 0 && r.MetaInfo != nil && r.MetaInfo.FromYear > 0 {
 					recordYear = r.MetaInfo.FromYear
 				}
 				if recordYear == 0 && r.TitleInfo != nil && r.TitleInfo.Title != "" {
-					recordYear = extractYearFromTitle(r.TitleInfo.Title)
+					recordYear = ExtractYearFromTitle(r.TitleInfo.Title)
 				}
 
 				// Keep record if year matches, or if no year could be extracted
@@ -849,7 +833,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			}
 			// Try cached InfoHash first (fast)
 			if ts.database != nil {
-				if cachedInfoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
 					r.Torrent.InfoHash = cachedInfoHash
 					log.Debugf("PersistResults.fetchInfoHash: Found cached InfoHash for GID=%s", r.Torrent.GID)
 					return true
@@ -866,7 +850,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 					r.Torrent.InfoHash = enrichedTorrent.InfoHash
 					// Cache for future use
 					if ts.database != nil {
-						ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+						ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
 					}
 					log.Debugf("PersistResults.fetchInfoHash: Successfully fetched InfoHash from Prowlarr for GID=%s", r.Torrent.GID)
 					return true
@@ -1007,13 +991,29 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 	if contentType == "movie" {
 		return ts.PersistResults("movie", imdbID, 0, 0, records)
 	}
+
+	// Parse expected IMDB ID for validation
+	expectedIMDBInt := ParseIMDBIDToUint(imdbID)
+
 	// Group by (season, episode) using TitleInfo if available; fallback to record.Season/Episode or regex on titles
 	type key struct{ s, e int }
 	groups := make(map[key][]*StreamRecord)
+	filteredCount := 0
 	for _, r := range records {
 		if r == nil || r.Torrent == nil || r.MetaInfo == nil {
 			continue
 		}
+
+		// Validate that torrent belongs to the correct series (IMDB ID match)
+		if expectedIMDBInt > 0 && r.MetaInfo.IMDBID > 0 {
+			if r.MetaInfo.IMDBID != expectedIMDBInt {
+				filteredCount++
+				log.Debugf("PersistResultsByEpisode: Filtering out torrent '%s' - IMDB ID mismatch (expected: tt%d, got: tt%d)",
+					r.Torrent.Title, expectedIMDBInt, r.MetaInfo.IMDBID)
+				continue
+			}
+		}
+
 		s := 0
 		e := 0
 		if r.TitleInfo != nil {
@@ -1036,6 +1036,10 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			e = e2
 		}
 		groups[key{s, e}] = append(groups[key{s, e}], r)
+	}
+
+	if filteredCount > 0 {
+		log.Infof("PersistResultsByEpisode: Filtered out %d torrents with incorrect IMDB ID for %s", filteredCount, imdbID)
 	}
 	// If no grouping info, or all groups are incomplete, do not persist ambiguous series-level results
 	if len(groups) == 0 {
@@ -1064,7 +1068,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		}
 		// Try cached InfoHash first (fast)
 		if ts.database != nil {
-			if cachedInfoHash, err := ts.database.GetInfoHash(string(r.Torrent.GID)); err == nil {
+			if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
 				r.Torrent.InfoHash = cachedInfoHash
 				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Found cached InfoHash for GID=%s", r.Torrent.GID)
 				return true
@@ -1081,7 +1085,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				r.Torrent.InfoHash = enrichedTorrent.InfoHash
 				// Cache for future use
 				if ts.database != nil {
-					ts.database.SetInfoHash(string(r.Torrent.GID), r.Torrent.InfoHash)
+					ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
 				}
 				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Successfully fetched InfoHash from Prowlarr for GID=%s", r.Torrent.GID)
 				return true
@@ -1112,9 +1116,19 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				var existingCanonical []appmodel.CachedStreamRecord
 				if jsonErr := json.Unmarshal(existingData, &existingCanonical); jsonErr == nil && len(existingCanonical) > 0 {
 					merged := make([]*StreamRecord, 0, len(existingCanonical)+len(recs))
+					existingFilteredCount := 0
 					for _, cr := range existingCanonical {
 						if cr.Torrent == nil || cr.MetaInfo == nil || cr.TitleInfo == nil {
 							continue
+						}
+						// Validate that existing cached torrent belongs to the correct series (IMDB ID match)
+						if expectedIMDBInt > 0 && cr.MetaInfo.IMDBID > 0 {
+							if cr.MetaInfo.IMDBID != expectedIMDBInt {
+								existingFilteredCount++
+								log.Debugf("PersistResultsByEpisode: Filtering out existing cached torrent '%s' - IMDB ID mismatch (expected: tt%d, got: tt%d)",
+									cr.Torrent.Title, expectedIMDBInt, cr.MetaInfo.IMDBID)
+								continue
+							}
 						}
 						merged = append(merged, &StreamRecord{
 							ContentType: contentType,
@@ -1126,10 +1140,13 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 							Torrent:     cr.Torrent,
 						})
 					}
+					if existingFilteredCount > 0 {
+						log.Infof("PersistResultsByEpisode: Filtered out %d existing cached torrents with incorrect IMDB ID for %s", existingFilteredCount, cacheKey)
+					}
 					merged = append(merged, recs...)
 					recs = merged
 					log.Debugf("PersistResultsByEpisode: Merged %d existing torrents with %d new torrents for %s",
-						len(existingCanonical), len(recs)-len(existingCanonical), cacheKey)
+						len(existingCanonical)-existingFilteredCount, len(recs)-(len(existingCanonical)-existingFilteredCount), cacheKey)
 				}
 			}
 		}
@@ -1642,20 +1659,4 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 
 	// Create hash for compact signature
 	return fmt.Sprintf("%x", combined)[:16] // Use first 16 chars
-}
-
-// buildImprovedSearchQuery creates a more precise search query including year (IMDB ID removed as it reduces results)
-func (ts *TorrentService) buildImprovedSearchQuery(title string, year int) string {
-	// Start with the original title
-	query := title
-
-	// Add year if available
-	if year > 0 {
-		query = fmt.Sprintf("%s %d", query, year)
-	}
-
-	// Note: IMDB ID removed from query as it reduces results on most indexers
-	// Most indexers don't support IMDB ID search or handle it poorly
-
-	return query
 }
