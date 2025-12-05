@@ -50,7 +50,7 @@ func (cs *CinemetaService) CollectMovies(collection *PrecacheCollection) {
 	log.Info("Cinemeta Service: Collecting movies...")
 
 	// Collect popular movies
-	if movies, err := cs.cinemetaClient.GetCatalogMovies("popular", 100); err == nil {
+	if movies, err := cs.cinemetaClient.GetCatalogMovies("popular", 200); err == nil {
 		for _, movie := range movies {
 			if movie.IMDBID == 0 {
 				continue
@@ -72,7 +72,7 @@ func (cs *CinemetaService) CollectMovies(collection *PrecacheCollection) {
 	}
 
 	// Collect top movies
-	if movies, err := cs.cinemetaClient.GetCatalogMovies("top", 100); err == nil {
+	if movies, err := cs.cinemetaClient.GetCatalogMovies("top", 200); err == nil {
 		for _, movie := range movies {
 			if movie.IMDBID == 0 {
 				continue

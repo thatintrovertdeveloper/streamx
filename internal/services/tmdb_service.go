@@ -134,32 +134,44 @@ func (ts *TMDBService) CollectMovies(collection *PrecacheCollection) {
 	var allMovies []tmdb.TMDBMovie
 
 	// Collect popular movies
-	for page := 1; page <= 5; page++ {
+	for page := 1; page <= 10; page++ {
 		if movies, err := ts.tmdbCache.GetPopularMovies(page); err == nil {
 			allMovies = append(allMovies, movies...)
 		}
 	}
 
-	// Collect movies by genre
+	// Collect top rated movies
+	for page := 1; page <= 5; page++ {
+		if movies, err := ts.tmdbCache.GetTopRatedMovies(page); err == nil {
+			allMovies = append(allMovies, movies...)
+		}
+	}
+
+	// Collect movies by genre (expanded genres)
 	genres := map[string]int{
-		"Action": 28,
-		"Comedy": 35,
-		"Drama":  18,
-		"Horror": 27,
-		"Sci-Fi": 878,
+		"Action":    28,
+		"Comedy":    35,
+		"Drama":     18,
+		"Horror":    27,
+		"Sci-Fi":    878,
+		"Adventure": 12,
+		"Fantasy":   14,
+		"Crime":     80,
+		"Thriller":  53,
+		"Romance":   10749,
 	}
 	for _, genreID := range genres {
-		for page := 1; page <= 2; page++ {
+		for page := 1; page <= 3; page++ {
 			if movies, err := ts.tmdbCache.GetMoviesByGenre(genreID, page); err == nil {
 				allMovies = append(allMovies, movies...)
 			}
 		}
 	}
 
-	// Collect movies by year
+	// Collect movies by year (extended to 5 years)
 	currentYear := time.Now().Year()
-	for year := currentYear; year >= currentYear-2; year-- {
-		for page := 1; page <= 2; page++ {
+	for year := currentYear; year >= currentYear-4; year-- {
+		for page := 1; page <= 3; page++ {
 			if movies, err := ts.tmdbCache.GetMoviesByYear(year, page); err == nil {
 				allMovies = append(allMovies, movies...)
 			}
@@ -189,7 +201,7 @@ func (ts *TMDBService) CollectShows(collection *PrecacheCollection) {
 	var allShows []tmdb.TMDBTVShow
 
 	// Collect popular TV shows
-	for page := 1; page <= 5; page++ {
+	for page := 1; page <= 7; page++ {
 		if shows, err := ts.tmdbCache.GetPopularTVShows(page); err == nil {
 			allShows = append(allShows, shows...)
 		}
@@ -202,9 +214,10 @@ func (ts *TMDBService) CollectShows(collection *PrecacheCollection) {
 		"Drama":  18,
 		"Horror": 9648,
 		"Sci-Fi": 10765,
+		"Thriller": 53,
 	}
 	for _, genreID := range genres {
-		for page := 1; page <= 2; page++ {
+		for page := 1; page <= 3; page++ {
 			if shows, err := ts.tmdbCache.GetTVShowsByGenre(genreID, page); err == nil {
 				allShows = append(allShows, shows...)
 			}

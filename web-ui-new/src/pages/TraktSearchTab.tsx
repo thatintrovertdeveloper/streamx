@@ -34,8 +34,24 @@ export default function TraktSearchTab() {
   }, [searchParams, navigate])
   const [showFilters, setShowFilters] = useState(false)
   
-  // Source selection
-  const [selectedSources, setSelectedSources] = useState<string[]>(['trakt', 'tmdb'])
+  // Fetch available sources from backend
+  const { data: availableSourcesData } = useQuery<{ sources: string[] }>({
+    queryKey: ['available-sources'],
+    queryFn: async () => {
+      const res = await api.get('/api/discover/sources')
+      return res.data as { sources: string[] }
+    },
+    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
+  })
+
+  // Source selection - automatically set based on available sources
+  const availableSources = availableSourcesData?.sources || []
+  const selectedSources = useMemo(() => {
+    // Only include sources that are available and configured
+    return availableSources.filter(source => 
+      source.toLowerCase() === 'trakt' || source.toLowerCase() === 'tmdb'
+    )
+  }, [availableSources])
   
   // Advanced filters
   const [years, setYears] = useState('')
@@ -126,7 +142,7 @@ export default function TraktSearchTab() {
 
   const searchQuery = useQuery<TraktSearchResponse>({
     queryKey: ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings, selectedSources.join(',')],
-    enabled: true, // Always enabled to show popular content by default
+    enabled: selectedSources.length > 0, // Only enable if at least one source is available
     staleTime: 2 * 60 * 1000, // Cache Trakt results for 2 minutes in memory
     gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
     queryFn: async ({ queryKey }): Promise<TraktSearchResponse> => {
@@ -669,45 +685,14 @@ export default function TraktSearchTab() {
         </form>
 
           <div className="filter-controls">
-          <div className="source-selector" style={{ marginRight: '10px', display: 'inline-flex', alignItems: 'center' }}>
-            <label style={{ marginRight: '8px', fontSize: '14px' }}>Sources:</label>
-            <label style={{ marginRight: '12px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={selectedSources.includes('trakt')}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    setSelectedSources([...selectedSources.filter(s => s !== 'trakt'), 'trakt'])
-                  } else {
-                    const newSources = selectedSources.filter(s => s !== 'trakt')
-                    if (newSources.length > 0) {
-                      setSelectedSources(newSources)
-                    }
-                  }
-                }}
-                style={{ marginRight: '4px' }}
-              />
-              Trakt
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={selectedSources.includes('tmdb')}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    setSelectedSources([...selectedSources.filter(s => s !== 'tmdb'), 'tmdb'])
-                  } else {
-                    const newSources = selectedSources.filter(s => s !== 'tmdb')
-                    if (newSources.length > 0) {
-                      setSelectedSources(newSources)
-                    }
-                  }
-                }}
-                style={{ marginRight: '4px' }}
-              />
-              TMDB
-            </label>
-          </div>
+          {selectedSources.length > 0 && (
+            <div className="source-selector" style={{ marginRight: '10px', display: 'inline-flex', alignItems: 'center' }}>
+              <label style={{ marginRight: '8px', fontSize: '14px' }}>Sources:</label>
+              <span style={{ fontSize: '14px', color: '#888' }}>
+                {selectedSources.map(s => s.toUpperCase()).join(', ')}
+              </span>
+            </div>
+          )}
           <button
             className={`btn btn-sm ${showFilters ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setShowFilters(!showFilters)}

@@ -1608,6 +1608,23 @@ func (add *Addon) getCachedStreamRecordsWithEpisodeFallback(contentType, content
 	return nil
 }
 
+// streamRecordToCachedStreamRecord converts a streamRecord to CachedStreamRecord for validation
+func streamRecordToCachedStreamRecord(r *streamRecord) appmodel.CachedStreamRecord {
+	return appmodel.CachedStreamRecord{
+		ContentType:    string(r.ContentType),
+		ID:             r.ID,
+		Season:         r.Season,
+		Episode:        r.Episode,
+		BaseURL:        r.BaseURL,
+		RemoteAddress:  r.RemoteAddress,
+		MetaInfo:       r.MetaInfo,
+		TitleInfo:      r.TitleInfo,
+		Indexer:        r.Indexer,
+		Torrent:        r.Torrent,
+		SearchBySeason: r.SearchBySeason,
+	}
+}
+
 // cacheStreamRecords marshals and persists raw stream records. It deliberately
 // avoids applying runtime filters: cached records represent the unfiltered
 // dataset and filtering is applied at request-time (or during explicit cache
@@ -2494,6 +2511,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	// Track if this is a cached request or on-demand
 	isCachedRequest := len(unfilteredRecords) > 0
 
+	// Store enrichedRecord metadata for validation (if available from on-demand request)
+	var enrichedRecordMetaInfo *appmodel.MetaInfo
+
 	var records []*streamRecord
 	if isCachedRequest {
 		// Cache already contains filtered, sorted, and pruned results - use as-is
@@ -2535,6 +2555,10 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 			// Fetch metadata
 			enrichedRecord, err := add.torrentService.FetchMetaInfo(torrentRecord)
+			if err == nil && enrichedRecord != nil && enrichedRecord.MetaInfo != nil {
+				// Store metadata for validation
+				enrichedRecordMetaInfo = enrichedRecord.MetaInfo
+			}
 			if err != nil {
 				log.Errorf("Pipeline: Failed to fetch metadata: %v", err)
 				unfilteredRecords = []*streamRecord{}
@@ -2610,23 +2634,107 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		records = unfilteredRecords
 	}
 
+	// Validate records to filter out unrelated movies by year and title
+	// This uses the same validation logic as precaching/cache_request for consistency (DRY)
+	// Note: Cached records should already be validated, but we validate defensively in case:
+	// 1. Cache was created before validation was added
+	// 2. Cache was created through HandleGetStreams's cacheStreamRecords (which doesn't validate)
+	// 3. Cache needs revalidation due to data quality issues
+	var validatedRecords []*streamRecord
+	if len(records) > 0 {
+		// Get expected metadata (title, year, IMDB ID) from enrichedRecord, first record, or contentID
+		var expectedTitle string
+		var expectedYear int
+		var expectedIMDBID string
+
+		// Priority 1: Use enrichedRecord metadata if available (most accurate)
+		if enrichedRecordMetaInfo != nil {
+			expectedTitle = enrichedRecordMetaInfo.Name
+			expectedYear = enrichedRecordMetaInfo.FromYear
+			if enrichedRecordMetaInfo.IMDBID > 0 {
+				expectedIMDBID = fmt.Sprintf("tt%d", enrichedRecordMetaInfo.IMDBID)
+			}
+		}
+
+		// Priority 2: Try to get from first record's MetaInfo
+		if expectedTitle == "" && records[0] != nil && records[0].MetaInfo != nil {
+			expectedTitle = records[0].MetaInfo.Name
+			if expectedYear == 0 {
+				expectedYear = records[0].MetaInfo.FromYear
+			}
+			if expectedIMDBID == "" && records[0].MetaInfo.IMDBID > 0 {
+				expectedIMDBID = fmt.Sprintf("tt%d", records[0].MetaInfo.IMDBID)
+			}
+		}
+
+		// Fallback to contentID if IMDB ID not found
+		if expectedIMDBID == "" {
+			expectedIMDBID = contentID
+		}
+
+		// Only validate if we have expected metadata (same pattern as precaching/cache_request)
+		if expectedTitle != "" && expectedIMDBID != "" {
+			// Convert streamRecord to CachedStreamRecord for validation (same format as other services)
+			cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
+			for _, r := range records {
+				if r == nil {
+					continue
+				}
+				cachedRecords = append(cachedRecords, streamRecordToCachedStreamRecord(r))
+			}
+
+			// Use same validation function as precaching/cache_request (DRY)
+			validatedCachedRecords := services.ValidateRecordsWithSmartMatching(
+				cachedRecords, expectedTitle, expectedIMDBID, contentType, expectedYear)
+
+			// Convert back to streamRecord while preserving runtime data
+			validatedRecords = make([]*streamRecord, 0, len(validatedCachedRecords))
+			for _, cached := range validatedCachedRecords {
+				// Find original record to preserve runtime data (Prowlarr, UserData, etc.)
+				for _, orig := range records {
+					if orig != nil && orig.Torrent != nil && cached.Torrent != nil {
+						// Match by torrent title and size
+						if orig.Torrent.Title == cached.Torrent.Title && orig.Torrent.Size == cached.Torrent.Size {
+							validatedRecords = append(validatedRecords, orig)
+							break
+						}
+					}
+				}
+			}
+
+			if len(validatedRecords) < len(records) {
+				log.Infof("Pipeline: Validation filtered out %d unrelated records (expected: %s, year: %d) - %d records remain",
+					len(records)-len(validatedRecords), expectedTitle, expectedYear, len(validatedRecords))
+			} else {
+				log.Debugf("Pipeline: Validation passed - all %d records match expected title and year", len(records))
+			}
+		} else {
+			// No metadata available, skip validation (same behavior as other services)
+			log.Debugf("Pipeline: Skipping validation - missing metadata (title=%s, imdbID=%s)", expectedTitle, expectedIMDBID)
+			validatedRecords = records
+		}
+	} else {
+		validatedRecords = records
+	}
+
 	// Apply filtering based on content type and cache status
 	// Movies: Skip filtering if cached (already filtered during caching)
 	// Series: Always filter for episode matching (cache may contain multiple episodes)
 	var filteredRecords []*streamRecord
 
 	if isCachedRequest && contentType == "movie" {
-		// Movies are already filtered during caching, skip re-filtering
-		log.Infof("Pipeline: Using cached movie results as-is (already filtered during caching) - %d records", len(records))
-		filteredRecords = records
+		// Movies are already filtered during caching, but we still need to validate
+		// Use validated records instead of raw cached records
+		log.Infof("Pipeline: Using validated cached movie results - %d records", len(validatedRecords))
+		filteredRecords = validatedRecords
 	} else {
 		// Apply filtering for on-demand requests or series (need episode matching)
-		log.Infof("Pipeline: Applying filtering to %d records (cached=%v, contentType=%s)", len(records), isCachedRequest, contentType)
+		log.Infof("Pipeline: Applying filtering to %d records (cached=%v, contentType=%s)", len(validatedRecords), isCachedRequest, contentType)
 		filteredRecords = make([]*streamRecord, 0, len(records))
 		fs := services.GetFilteringService()
 		excludeFilter := fs.CreateExcludeFilter(userData)
 
-		for _, record := range records {
+		for _, record := range validatedRecords {
 			// Skip records with missing essential data
 			if record == nil || record.Torrent == nil || record.TitleInfo == nil {
 				log.Warnf("Pipeline: Skipping record with missing data")
@@ -2643,7 +2751,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Filtering completed - %d records passed filters", len(filteredRecords))
 
 		// If no records passed filters, fall back to best unfiltered results using the centralized service
-		if len(filteredRecords) == 0 && len(records) > 0 {
+		if len(filteredRecords) == 0 && len(validatedRecords) > 0 {
 			// Get user's PruneTopN setting for consistent behavior
 			pruneTopN := 5 // Default fallback
 			if v := userData.GetPruneTopN(); v != "" {
@@ -2655,8 +2763,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			}
 
 			// Build adapters slice
-			adapters := make([]services.FilterRecord, 0, len(records))
-			for _, r := range records {
+			adapters := make([]services.FilterRecord, 0, len(validatedRecords))
+			for _, r := range validatedRecords {
 				adapters = append(adapters, &addonFilterAdapter{r})
 			}
 
@@ -3096,6 +3204,8 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			}()
 
 			log.Infof("Pipeline: Storing %d records with InfoHash (target was %d, reduced from %d filtered)", len(recordsToStore), pruneTopN, len(records))
+			// Note: Records are already validated above before filtering, so cacheStreamRecords receives validated records
+			// This ensures cached records are validated (same as precaching/cache_request services)
 			add.cacheStreamRecords(cacheKey, recordsToStore)
 
 			// For series: Also trigger full series pre-cache in background for future requests

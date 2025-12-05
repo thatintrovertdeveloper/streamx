@@ -113,11 +113,29 @@ func tokenMatch(metaName, title string) bool {
 
 	// For short titles (2-3 words), require consecutive or ordered sequence match
 	if len(filteredMetaTokens) <= 3 {
-		// Check if meta tokens appear consecutively in title
+		// For 2-word titles, require strict matching to avoid false positives
+		// (e.g., "After Life" should not match "Life After Life")
+		if len(filteredMetaTokens) == 2 {
+			// Filter title tokens (exclude short tokens)
+			filteredTitleTokens := make([]string, 0, len(titleTokens))
+			for _, token := range titleTokens {
+				if len(token) > 2 {
+					filteredTitleTokens = append(filteredTitleTokens, token)
+				}
+			}
+			// Only accept if meta tokens appear consecutively at the very start of the title
+			// This prevents "After Life" from matching "Life After Life" or "The After Life"
+			if len(filteredTitleTokens) >= 2 {
+				if filteredTitleTokens[0] == filteredMetaTokens[0] && filteredTitleTokens[1] == filteredMetaTokens[1] {
+					return true
+				}
+			}
+			return false
+		}
+		// For 3-word titles, check consecutive first, then ordered
 		if hasConsecutiveSequence(titleTokens, filteredMetaTokens) {
 			return true
 		}
-		// Also check if they appear in the same order (not necessarily consecutive)
 		return hasOrderedSequence(titleTokens, filteredMetaTokens)
 	}
 

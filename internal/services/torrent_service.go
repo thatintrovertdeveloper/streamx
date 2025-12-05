@@ -583,6 +583,16 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		return 0, nil
 	}
 
+	// Count InfoHash availability in incoming records
+	incomingWithInfoHash := 0
+	for _, r := range records {
+		if r != nil && r.Torrent != nil && r.Torrent.InfoHash != "" {
+			incomingWithInfoHash++
+		}
+	}
+	log.Debugf("PersistResults: Received %d records for %s %s (season=%d, episode=%d), %d already have InfoHash",
+		len(records), contentType, imdbID, season, episode, incomingWithInfoHash)
+
 	// Build normalized key
 	var cacheKey string
 	if contentType == "movie" {
@@ -777,6 +787,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	// Filter records by minSeeders first
 	// TitleInfo is optional - records can be stored even if title parsing failed
 	// MetaInfo is required (contains IMDB ID and title from metadata)
+	originalCountBeforeMinSeeders := len(records)
 	validRecs := make([]*StreamRecord, 0, len(records))
 	for _, r := range records {
 		if r == nil || r.Torrent == nil || r.MetaInfo == nil {
@@ -787,6 +798,11 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 			continue
 		}
 		validRecs = append(validRecs, r)
+	}
+
+	if len(validRecs) < originalCountBeforeMinSeeders {
+		log.Infof("PersistResults: MinSeeders filtering (minSeeders=%d) - removed %d records below threshold, keeping %d",
+			entryMinSeeders, originalCountBeforeMinSeeders-len(validRecs), len(validRecs))
 	}
 
 	if len(validRecs) == 0 {

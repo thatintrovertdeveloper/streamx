@@ -62,23 +62,12 @@ func ValidateRecordsWithSmartMatching(
 		}
 
 		// Priority 1: IMDB ID match (most reliable)
-		// For series, also require title match to prevent false positives from incorrect metadata
+		// For series, IMDB ID match is sufficient (don't require strict title match to avoid false rejections)
 		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
-			// For series, validate title match even when IMDB ID matches (metadata can be incorrect)
-			if contentType == "series" && expectedTitle != "" {
-				titleMatches := false
-				if record.TitleInfo != nil && record.TitleInfo.Title != "" {
-					titleMatches = TitleMatchesTokens(record.TitleInfo.Title, expectedTitle)
-				}
-				if !titleMatches {
-					// Also check torrent title directly
-					titleMatches = TitleMatchesTokens(record.Torrent.Title, expectedTitle)
-				}
-				if !titleMatches {
-					log.Debugf("TorrentValidation: Record %d rejected - IMDB ID matches but title doesn't match expected '%s' (torrent: '%s')", i, expectedTitle, record.Torrent.Title)
-					continue
-				}
-				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match and title match for series", i)
+			// For series, IMDB ID match is sufficient - don't require strict title match
+			// Many series torrents have episode titles or formatting that might not match strictly
+			if contentType == "series" {
+				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match for series", i)
 			} else {
 				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match", i)
 			}
@@ -86,7 +75,7 @@ func ValidateRecordsWithSmartMatching(
 			continue
 		}
 
-		// Priority 2: For series, accept if has parsed season/episode AND title matches
+		// Priority 2: For series, accept if has parsed season/episode AND title matches (lenient)
 		// This prevents unrelated series torrents from being cached (e.g., "Hawthorne" cached under "DUPE")
 		// Check both TitleInfo and direct Season/Episode fields
 		if contentType == "series" {
@@ -99,8 +88,9 @@ func ValidateRecordsWithSmartMatching(
 				hasSeasonEpisode = true
 			}
 			// Require BOTH season/episode info AND title matching to prevent false positives
+			// Use lenient title matching for series (not strict) since torrents often have episode titles
 			if hasSeasonEpisode {
-				// Check if title matches (required even with season/episode info)
+				// Check if title matches using lenient matching (allows title to appear anywhere)
 				titleMatches := false
 				if record.TitleInfo != nil && record.TitleInfo.Title != "" {
 					titleMatches = TitleMatchesTokens(record.TitleInfo.Title, expectedTitle)
@@ -119,21 +109,121 @@ func ValidateRecordsWithSmartMatching(
 			}
 		}
 
-		// Priority 3: Token-based title matching (less strict than strict similarity)
-		// Require at least 50% of relevant tokens to match, or at least 2 tokens
-		if record.TitleInfo != nil && record.TitleInfo.Title != "" {
-			if TitleMatchesTokens(record.TitleInfo.Title, expectedTitle) {
-				log.Debugf("TorrentValidation: Record %d passed - title token match", i)
+		// Priority 3: Token-based title matching
+		// For series, use lenient matching (not strict) since torrents often have episode titles or formatting variations
+		// However, add safeguards to prevent false positives
+		if contentType == "series" {
+			// For series, use lenient title matching but require:
+			// 1. Title must match (lenient, allows episode titles)
+			// 2. Title must appear in first 50% of tokens (prevents buried matches)
+			// 3. Minimum token match threshold (prevents single-word false matches)
+			titleMatches := false
+			torrentTitleToCheck := ""
+			if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+				torrentTitleToCheck = record.TitleInfo.Title
+			} else if record.Torrent != nil {
+				torrentTitleToCheck = record.Torrent.Title
+			}
+			
+			if torrentTitleToCheck != "" {
+				// Check basic token match
+				titleMatches = TitleMatchesTokens(torrentTitleToCheck, expectedTitle)
+				
+				if titleMatches {
+					// Additional safeguard: ensure title appears prominently (not buried)
+					// Extract tokens from both titles
+					torrentTokens := NormalizeTokens(torrentTitleToCheck)
+					expectedTokens := NormalizeTokens(expectedTitle)
+					
+					// Filter to non-year tokens
+					expectedNonYearTokens := make([]string, 0, len(expectedTokens))
+					for _, token := range expectedTokens {
+						if !IsYearToken(token) && len(token) > 2 {
+							expectedNonYearTokens = append(expectedNonYearTokens, token)
+						}
+					}
+					
+					// For series, require title to appear in first 50% of tokens (prevents buried matches)
+					// This prevents "Breaking Bad" from matching "The Bad Guys Breaking In" when "Breaking Bad" appears at the end
+					if len(expectedNonYearTokens) > 0 {
+						filteredTorrentTokens := make([]string, 0, len(torrentTokens))
+						for _, token := range torrentTokens {
+							if !IsYearToken(token) && len(token) > 2 {
+								filteredTorrentTokens = append(filteredTorrentTokens, token)
+							}
+						}
+						
+						// Find where expected title appears
+						foundAt := -1
+						for i := 0; i <= len(filteredTorrentTokens)-len(expectedNonYearTokens); i++ {
+							match := true
+							for j := 0; j < len(expectedNonYearTokens); j++ {
+								if i+j >= len(filteredTorrentTokens) || filteredTorrentTokens[i+j] != expectedNonYearTokens[j] {
+									match = false
+									break
+								}
+							}
+							if match {
+								foundAt = i
+								break
+							}
+						}
+						
+						// Require title to appear in first 50% of tokens (or first 10 tokens, whichever is smaller)
+						maxAllowedPosition := len(filteredTorrentTokens) / 2
+						if maxAllowedPosition > 10 {
+							maxAllowedPosition = 10
+						}
+						
+						if foundAt == -1 || foundAt > maxAllowedPosition {
+							// Title not found or found too late - reject
+							log.Debugf("TorrentValidation: Record %d rejected - series title found too late (position: %d, max: %d, torrent: '%s')", i, foundAt, maxAllowedPosition, torrentTitleToCheck)
+							titleMatches = false
+						}
+					}
+				}
+			}
+			
+			if titleMatches {
+				log.Debugf("TorrentValidation: Record %d passed - series title match (lenient with safeguards)", i)
 				validRecords = append(validRecords, record)
 				continue
 			}
-		}
+		} else {
+			// For movies, use regular token matching
+			// However, for very short titles (single word), require IMDB ID match to prevent false positives
+			// This prevents "(MAD)²" from matching "Bridget Jones Mad About the Boy"
+			expectedTokens := NormalizeTokens(expectedTitle)
+			expectedNonYearTokens := make([]string, 0, len(expectedTokens))
+			for _, token := range expectedTokens {
+				if !IsYearToken(token) && len(token) > 2 {
+					expectedNonYearTokens = append(expectedNonYearTokens, token)
+				}
+			}
+			
+			// For single-word movie titles, require IMDB ID match (too ambiguous otherwise)
+			if len(expectedNonYearTokens) == 1 {
+				if record.Torrent.Imdb == 0 || expectedIMDBInt == 0 || record.Torrent.Imdb != expectedIMDBInt {
+					log.Debugf("TorrentValidation: Record %d rejected - single-word movie title requires IMDB ID match (expected: %s, torrent: '%s')", i, expectedTitle, record.Torrent.Title)
+					continue
+				}
+				// IMDB ID matches, allow through (will be caught by Priority 1 check above, but defensive)
+			}
+			
+			if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+				if TitleMatchesTokens(record.TitleInfo.Title, expectedTitle) {
+					log.Debugf("TorrentValidation: Record %d passed - title token match", i)
+					validRecords = append(validRecords, record)
+					continue
+				}
+			}
 
-		// Also check torrent title directly
-		if TitleMatchesTokens(record.Torrent.Title, expectedTitle) {
-			log.Debugf("TorrentValidation: Record %d passed - torrent title token match", i)
-			validRecords = append(validRecords, record)
-			continue
+			// Also check torrent title directly
+			if TitleMatchesTokens(record.Torrent.Title, expectedTitle) {
+				log.Debugf("TorrentValidation: Record %d passed - torrent title token match", i)
+				validRecords = append(validRecords, record)
+				continue
+			}
 		}
 
 		log.Debugf("TorrentValidation: Record %d rejected - no match criteria met", i)
@@ -190,12 +280,12 @@ func TitleMatchesTokens(torrentTitle, expectedTitle string) bool {
 		return torrentYear > 0 && expectedYear > 0 && torrentYear == expectedYear
 	}
 
-	// For titles that became very short after filtering (e.g., "La Palma" -> ["palma"]),
+	// For titles that became very short after filtering (e.g., "La Palma" -> ["palma"], "(MAD)²" -> ["mad"]),
 	// require that the original title was also short and use stricter matching
 	if len(expectedNonYearTokens) == 1 && originalNonYearTokenCount <= 2 {
 		// For very short original titles (1-2 words) that become single token after filtering,
 		// require consecutive match to prevent false positives like "La Palma" matching
-		// "Detective Diaries ... The Phantom of La Palma"
+		// "Detective Diaries ... The Phantom of La Palma" or "(MAD)²" matching "Bridget Jones Mad About the Boy"
 		// Check if the single token appears, but also verify it's not buried in a long title
 		if HasConsecutiveSequence(torrentTokens, expectedNonYearTokens) {
 			// Also check that the torrent title isn't much longer (prevent false positives)
@@ -205,14 +295,26 @@ func TitleMatchesTokens(torrentTitle, expectedTitle string) bool {
 					filteredTorrentTokens = append(filteredTorrentTokens, token)
 				}
 			}
-			// If torrent has many more tokens than expected, it's likely a false positive
-			if len(filteredTorrentTokens) <= originalNonYearTokenCount+3 {
+			// For single-word titles, be very strict: require the torrent to also be very short
+			// This prevents "(MAD)²" from matching "Bridget Jones Mad About the Boy" (8 tokens)
+			// or "When We Went MAD!" (4 tokens)
+			if originalNonYearTokenCount == 1 {
+				// Single-word title: require torrent to have <= 3 tokens (very short titles only)
+				// This allows matches like "MAD (2025)" but rejects "Bridget Jones Mad About the Boy"
+				if len(filteredTorrentTokens) <= 3 {
+					return true
+				}
+				// If torrent is longer, reject it (single-word titles are too ambiguous)
+				return false
+			}
+			// For 2-word titles, allow slightly longer torrents but still be strict
+			if len(filteredTorrentTokens) <= originalNonYearTokenCount+2 {
 				return true
 			}
 			// If torrent is much longer, require the token to appear near the beginning
-			// (first 5 tokens) to reduce false positives
-			if len(filteredTorrentTokens) > originalNonYearTokenCount+3 {
-				for i := 0; i < len(filteredTorrentTokens) && i < 5; i++ {
+			// (first 3 tokens) to reduce false positives
+			if len(filteredTorrentTokens) > originalNonYearTokenCount+2 {
+				for i := 0; i < len(filteredTorrentTokens) && i < 3; i++ {
 					if filteredTorrentTokens[i] == expectedNonYearTokens[0] {
 						return true
 					}
@@ -228,15 +330,29 @@ func TitleMatchesTokens(torrentTitle, expectedTitle string) bool {
 	// For very short titles (2 words), only allow consecutive match to prevent false positives
 	// like "La Palma" matching "Detective Diaries ... The Phantom of La Palma"
 	if len(expectedNonYearTokens) <= 3 {
-		// Check if expected tokens appear consecutively in torrent title
+		// For 2-word titles, require strict matching to avoid false positives
+		// (e.g., "After Life" should not match "Life After Life")
+		if len(expectedNonYearTokens) == 2 {
+			// Filter torrent tokens (exclude year tokens and short tokens)
+			filteredTorrentTokens := make([]string, 0, len(torrentTokens))
+			for _, token := range torrentTokens {
+				if !IsYearToken(token) && len(token) > 2 {
+					filteredTorrentTokens = append(filteredTorrentTokens, token)
+				}
+			}
+			// Only accept if expected tokens appear consecutively at the very start of the title
+			// This prevents "After Life" from matching "Life After Life" or "The After Life"
+			if len(filteredTorrentTokens) >= 2 {
+				if filteredTorrentTokens[0] == expectedNonYearTokens[0] && filteredTorrentTokens[1] == expectedNonYearTokens[1] {
+					return true
+				}
+			}
+			return false
+		}
+		// For 3-word titles, check consecutive first, then ordered
 		if HasConsecutiveSequence(torrentTokens, expectedNonYearTokens) {
 			return true
 		}
-		// For 2-word titles, require consecutive match only (too many false positives with ordered match)
-		if len(expectedNonYearTokens) == 2 {
-			return false
-		}
-		// For 3-word titles, also check if they appear in the same order (not necessarily consecutive)
 		if HasOrderedSequence(torrentTokens, expectedNonYearTokens) {
 			return true
 		}
@@ -268,6 +384,133 @@ func TitleMatchesTokens(torrentTitle, expectedTitle string) bool {
 	// If no ordered sequence, require higher threshold (70% match)
 	matchRatio := float64(matchedTokens) / float64(len(expectedNonYearTokens))
 	return matchRatio >= 0.7 || matchedTokens >= 3
+}
+
+// TitleMatchesTokensStrict checks if titles match using stricter rules for series
+// requireStart: if true, requires expected title to appear at the beginning of torrent title
+// This prevents "90 Day: Hunt For Love" from matching "90 Day Hunt For Love Between the Sheets"
+func TitleMatchesTokensStrict(torrentTitle, expectedTitle string, requireStart bool) bool {
+	if torrentTitle == "" || expectedTitle == "" {
+		return false
+	}
+
+	// Extract years from both titles first
+	torrentYear := ExtractYearFromTitle(torrentTitle)
+	expectedYear := ExtractYearFromTitle(expectedTitle)
+
+	// If both have years, they must match exactly (strict year matching)
+	if torrentYear > 0 && expectedYear > 0 {
+		if torrentYear != expectedYear {
+			return false
+		}
+	}
+
+	torrentTokens := NormalizeTokens(torrentTitle)
+	expectedTokens := NormalizeTokens(expectedTitle)
+
+	if len(expectedTokens) == 0 {
+		return false
+	}
+
+	// Filter out year tokens and very short tokens (1-2 chars)
+	expectedNonYearTokens := make([]string, 0, len(expectedTokens))
+	for _, token := range expectedTokens {
+		if !IsYearToken(token) && len(token) > 2 {
+			expectedNonYearTokens = append(expectedNonYearTokens, token)
+		}
+	}
+
+	filteredTorrentTokens := make([]string, 0, len(torrentTokens))
+	for _, token := range torrentTokens {
+		if !IsYearToken(token) && len(token) > 2 {
+			filteredTorrentTokens = append(filteredTorrentTokens, token)
+		}
+	}
+
+	if len(expectedNonYearTokens) == 0 {
+		// If only year tokens, check year match
+		return torrentYear > 0 && expectedYear > 0 && torrentYear == expectedYear
+	}
+
+	// For strict matching (series), require that expected tokens appear consecutively
+	// and if requireStart is true, they must appear at the beginning
+	if requireStart {
+		// Check if expected tokens appear consecutively at the start of torrent title
+		if len(filteredTorrentTokens) < len(expectedNonYearTokens) {
+			return false
+		}
+		// Check if first N tokens match expected tokens consecutively
+		match := true
+		matchedEndIdx := -1
+		for i := 0; i < len(expectedNonYearTokens); i++ {
+			if i >= len(filteredTorrentTokens) || filteredTorrentTokens[i] != expectedNonYearTokens[i] {
+				match = false
+				break
+			}
+			matchedEndIdx = i
+		}
+		if match {
+			// For series, check if there are significant additional words after the expected title
+			// that might indicate a different series (like "Between the Sheets" in "90 Day Hunt For Love Between the Sheets")
+			// Allow up to 2 additional short/common words (like "the", "of", "and") or quality indicators
+			// but reject if there are 3+ additional significant words
+			remainingTokens := len(filteredTorrentTokens) - (matchedEndIdx + 1)
+			if remainingTokens > 0 {
+				// Count significant words (length > 3) after the expected title
+				significantWordsAfter := 0
+				for i := matchedEndIdx + 1; i < len(filteredTorrentTokens); i++ {
+					token := filteredTorrentTokens[i]
+					// Skip common short words and quality indicators
+					if len(token) > 3 && token != "the" && token != "and" && token != "for" && token != "with" {
+						significantWordsAfter++
+					}
+				}
+				// If there are 2+ significant words after expected title, likely a different series
+				if significantWordsAfter >= 2 {
+					return false
+				}
+			}
+			return true
+		}
+		// Also allow if expected tokens appear consecutively within first few tokens (up to 2 extra tokens before)
+		// This handles cases like "The 90 Day Hunt For Love" matching "90 Day: Hunt For Love"
+		maxStartOffset := 2
+		for offset := 1; offset <= maxStartOffset && offset < len(filteredTorrentTokens); offset++ {
+			if len(filteredTorrentTokens) < offset+len(expectedNonYearTokens) {
+				continue
+			}
+			match := true
+			matchedEndIdx := -1
+			for i := 0; i < len(expectedNonYearTokens); i++ {
+				if filteredTorrentTokens[offset+i] != expectedNonYearTokens[i] {
+					match = false
+					break
+				}
+				matchedEndIdx = offset + i
+			}
+			if match {
+				// Check for significant additional words after expected title
+				remainingTokens := len(filteredTorrentTokens) - (matchedEndIdx + 1)
+				if remainingTokens > 0 {
+					significantWordsAfter := 0
+					for i := matchedEndIdx + 1; i < len(filteredTorrentTokens); i++ {
+						token := filteredTorrentTokens[i]
+						if len(token) > 3 && token != "the" && token != "and" && token != "for" && token != "with" {
+							significantWordsAfter++
+						}
+					}
+					if significantWordsAfter >= 2 {
+						return false
+					}
+				}
+				return true
+			}
+		}
+		return false
+	}
+
+	// If not requiring start, use consecutive sequence matching (still stricter than regular matching)
+	return HasConsecutiveSequence(torrentTokens, expectedNonYearTokens)
 }
 
 // HasConsecutiveSequence checks if expected tokens appear consecutively in torrent tokens

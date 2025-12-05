@@ -902,6 +902,11 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 		// Validate torrents against expected movie/show using shared validation (same as precache)
 		// This ensures consistency - entries that pass precache validation will also pass maintenance
+		// Note: This uses the same ValidateRecordsWithSmartMatching function that includes:
+		// - Stricter validation for single-word titles (requires IMDB ID match)
+		// - Year validation for movies
+		// - Token-based title matching with length restrictions
+		// All validation improvements automatically apply here (DRY principle)
 		validRecords := ValidateRecordsWithSmartMatching(records, entry.Title, entry.IMDBID, entry.ContentType, expectedYear)
 
 		// Log validation results for debugging
