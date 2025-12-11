@@ -493,8 +493,23 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 		}
 	}
 
-	// Process through unified pipeline
-	pruned, result := cos.filteringPipeline.ProcessCachedStreamRecords(entries, options)
+	// Process through unified pipeline (pipeline skips pruning - we'll prune manually since records already have InfoHash)
+	filtered, result := cos.filteringPipeline.ProcessCachedStreamRecords(entries, options)
+	
+	// Prune to topN since these are cached records that already have InfoHash
+	topN := options.TopN
+	if topN <= 0 {
+		topN = 5 // Default fallback
+	}
+	var pruned []appmodel.CachedStreamRecord
+	if topN > 0 && len(filtered) > topN {
+		pruned = filtered[:topN]
+		if options.LogFiltering {
+			log.Debugf("Cache Optimization: Pruned to topN=%d records (from %d filtered)", topN, len(filtered))
+		}
+	} else {
+		pruned = filtered
+	}
 
 	// If no entries pass filtering, delete the cache entry
 	if len(pruned) == 0 {

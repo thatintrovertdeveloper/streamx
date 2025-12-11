@@ -159,18 +159,13 @@ func (fp *FilteringPipeline) ProcessTorrents(
 	// Prevents empty results when top N torrents all fail score threshold
 	records = fp.applyFinalGating(records, options)
 
-	// Step 5: Apply top N limiting (after score filtering)
+	// Step 5: Skip top N limiting - caller will prune after fetching InfoHash
+	// This allows fetching InfoHash only for records that will actually be stored
+	// The caller (TraktService, CacheRequestService, etc.) will fetch InfoHash until topN,
+	// then prune, which is more efficient than pruning first then fetching InfoHash for pruned records
 	topN := fp.getTopN(options)
 	if options.LogFiltering {
-		log.Debugf("FilteringPipeline: Applying topN=%d (after score filtering, %d records remaining)", topN, len(records))
-	}
-	if topN > 0 && len(records) > topN {
-		records = records[:topN]
-		if options.LogFiltering {
-			log.Debugf("FilteringPipeline: Pruned to topN=%d records", len(records))
-		}
-	} else if options.LogFiltering && len(records) > 0 {
-		log.Debugf("FilteringPipeline: Only %d records remaining after filtering (topN=%d requested), keeping all", len(records), topN)
+		log.Debugf("FilteringPipeline: Skipping pruning (caller will prune after InfoHash fetch), %d records remaining (topN=%d)", len(records), topN)
 	}
 
 	// Step 6: Fallback if score filtering removed all results

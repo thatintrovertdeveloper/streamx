@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -408,7 +409,10 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 			return torrent, err
 		}
 
-		if resp.Header().Get("Content-Type") == "application/x-bittorrent" {
+		contentType := resp.Header().Get("Content-Type")
+		
+		if strings.Contains(contentType, "application/x-bittorrent") {
+			// Handle torrent file
 			torFile, err := parseTorrentFile(bytes.NewReader(resp.Body()))
 			if err != nil {
 				log.Errorf("Invalid torrent file for %s with: %v", torrent.Link, err)
@@ -424,12 +428,25 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 			torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
 			log.Debugf("Prowlarr.FetchInfoHash: Extracted InfoHash from torrent file for '%s': %s", torrent.Title, torrent.InfoHash)
 		} else {
+			// Try Location header first (redirect)
 			torrent.MagnetUri = resp.Header().Get("location")
+			
+			// If no Location header and response is HTML, extract magnet link from HTML
+			if torrent.MagnetUri == "" && (contentType == "" || strings.Contains(contentType, "text/html")) {
+				body := string(resp.Body())
+				magnetLink := extractMagnetLinkFromHTML(body)
+				if magnetLink != "" {
+					torrent.MagnetUri = magnetLink
+					log.Debugf("Prowlarr.FetchInfoHash: Extracted magnet link from HTML for '%s'", torrent.Title)
+				}
+			}
 		}
 
+		// If still no magnet URI found, log debug but don't fail (allows graceful degradation)
 		if torrent.MagnetUri == "" {
-			log.Warnf("Unexpected magnet uri for %s, %s", torrent.Guid, torrent.Title)
-			return torrent, errors.New("magnet uri is expected but not found")
+			log.Debugf("Prowlarr.FetchInfoHash: No magnet link found for %s (%s) - InfoHash will be unavailable", torrent.Guid, torrent.Title)
+			// Don't return error - allows system to continue without InfoHash
+			return torrent, nil
 		}
 	}
 
@@ -478,4 +495,15 @@ func normaliseTorrent(tor *Torrent, prowlarURL string) {
 			tor.MagnetUri = ""
 		}
 	}
+}
+
+// extractMagnetLinkFromHTML extracts magnet link from HTML content using regex
+func extractMagnetLinkFromHTML(htmlContent string) string {
+	// Pattern to find magnet links in HTML (handles href="magnet:..." or onclick="...magnet:...")
+	magnetPattern := regexp.MustCompile(`magnet:\?[^\s"'<>]+`)
+	match := magnetPattern.FindString(htmlContent)
+	if match != "" {
+		return match
+	}
+	return ""
 }

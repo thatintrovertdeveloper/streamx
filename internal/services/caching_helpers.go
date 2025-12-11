@@ -91,10 +91,12 @@ func ParseTorrentsToCachedRecords(
 // It separates records that already have InfoHash from those that need fetching,
 // fetches missing InfoHash values in parallel with a concurrency limit,
 // and returns only records that have InfoHash (original + fetched)
+// maxRecords: if > 0, stops fetching when we have this many records with InfoHash
 func FetchInfoHashInParallel(
 	records []appmodel.CachedStreamRecord,
 	prowlarrClient *prowlarr.Prowlarr,
 	maxConcurrent int,
+	maxRecords int, // New parameter: stop when we have this many records with InfoHash
 ) []appmodel.CachedStreamRecord {
 	if len(records) == 0 {
 		return records
@@ -118,6 +120,15 @@ func FetchInfoHashInParallel(
 		}
 	}
 
+	// Check if we already have enough records with InfoHash
+	if maxRecords > 0 && len(recordsWithInfoHash) >= maxRecords {
+		log.Debugf("CachingHelpers: Already have %d records with InfoHash (target: %d), skipping fetch", len(recordsWithInfoHash), maxRecords)
+		if len(recordsWithInfoHash) > maxRecords {
+			return recordsWithInfoHash[:maxRecords]
+		}
+		return recordsWithInfoHash
+	}
+
 	// If no records need fetching, return early
 	if len(recordsToFetch) == 0 {
 		return recordsWithInfoHash
@@ -129,19 +140,42 @@ func FetchInfoHashInParallel(
 		return recordsWithInfoHash
 	}
 
-	log.Infof("CachingHelpers: Fetching InfoHash for %d records in parallel (max %d concurrent, %d already have InfoHash)",
-		len(recordsToFetch), maxConcurrent, len(recordsWithInfoHash))
+	targetCount := maxRecords
+	if targetCount <= 0 {
+		targetCount = len(recordsToFetch) + len(recordsWithInfoHash) // Fetch all if no limit
+	}
 
-	// Fetch InfoHash in parallel with concurrency limit
+	log.Infof("CachingHelpers: Fetching InfoHash for up to %d records in parallel (max %d concurrent, %d already have InfoHash, target: %d total)",
+		len(recordsToFetch), maxConcurrent, len(recordsWithInfoHash), targetCount)
+
+	// Fetch InfoHash in parallel with concurrency limit and early stopping
 	var wg sync.WaitGroup
+	var mu sync.Mutex
 	sem := make(chan struct{}, maxConcurrent)
+	stopFetching := false
 
 	for _, record := range recordsToFetch {
+		// Check if we've reached the target before starting new fetch
+		mu.Lock()
+		if stopFetching || (maxRecords > 0 && len(recordsWithInfoHash) >= maxRecords) {
+			mu.Unlock()
+			break
+		}
+		mu.Unlock()
+
 		wg.Add(1)
 		go func(r *appmodel.CachedStreamRecord) {
 			defer wg.Done()
 			sem <- struct{}{}        // Acquire semaphore
 			defer func() { <-sem }() // Release semaphore
+
+			// Check again after acquiring semaphore (another goroutine might have reached target)
+			mu.Lock()
+			if stopFetching || (maxRecords > 0 && len(recordsWithInfoHash) >= maxRecords) {
+				mu.Unlock()
+				return
+			}
+			mu.Unlock()
 
 			if r.Torrent == nil {
 				return
@@ -149,19 +183,28 @@ func FetchInfoHashInParallel(
 
 			enriched, err := prowlarrClient.FetchInfoHash(r.Torrent)
 			if err == nil && enriched.InfoHash != "" {
-				r.Torrent.InfoHash = enriched.InfoHash
-				r.Torrent.MagnetUri = enriched.MagnetUri
+				mu.Lock()
+				// Check again before adding (another goroutine might have reached target)
+				if !stopFetching && (maxRecords <= 0 || len(recordsWithInfoHash) < maxRecords) {
+					r.Torrent.InfoHash = enriched.InfoHash
+					r.Torrent.MagnetUri = enriched.MagnetUri
+					recordsWithInfoHash = append(recordsWithInfoHash, *r)
+					
+					// Stop if we've reached target
+					if maxRecords > 0 && len(recordsWithInfoHash) >= maxRecords {
+						stopFetching = true
+					}
+				}
+				mu.Unlock()
 			}
 		}(record)
 	}
 
 	wg.Wait()
 
-	// Collect successfully fetched records
-	for _, record := range recordsToFetch {
-		if record.Torrent != nil && record.Torrent.InfoHash != "" {
-			recordsWithInfoHash = append(recordsWithInfoHash, *record)
-		}
+	// Prune to maxRecords if we exceeded it
+	if maxRecords > 0 && len(recordsWithInfoHash) > maxRecords {
+		recordsWithInfoHash = recordsWithInfoHash[:maxRecords]
 	}
 
 	fetchedCount := len(recordsWithInfoHash) - alreadyHadCount

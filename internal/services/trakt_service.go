@@ -1798,6 +1798,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 	}
 
 	options.ContentType = "movie"
+	
 	if ts.filteringPipeline == nil {
 		// Use the same topN from options if available, otherwise default to 5
 		fallbackTopN := 5
@@ -1841,13 +1842,30 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 		}
 	}
 
-	// Pipeline already filtered, sorted, and pruned to topN - use results as-is
+	// Pipeline filtered and sorted, but NOT pruned - fetch InfoHash until we have topN
 	sortedRecords := filteredRecords
+	
+	// Get topN for pruning after InfoHash fetch
+	topN := options.TopN
+	if topN <= 0 && ts.torrentService != nil && ts.torrentService.cacheService != nil {
+		top, _, _ := ts.torrentService.cacheService.getPruneConfigForCacheKey(cacheKey)
+		if top > 0 {
+			topN = top
+		}
+	}
+	if topN <= 0 {
+		topN = 5 // Default fallback
+	}
 
-	// OPTIMIZATION: Fetch InfoHash for records that will be stored (already pruned by pipeline)
-	// Use parallel fetching for pre-cache (background process, can afford more load)
-	log.Infof("Trakt Service: Fetching InfoHash for %d records that will be stored (pipeline already pruned to topN)", len(sortedRecords))
-	recordsWithInfoHash := FetchInfoHashInParallel(sortedRecords, ts.prowlarrClient, 5)
+	// OPTIMIZATION: Fetch InfoHash in parallel, stopping when we have topN records WITH InfoHash
+	log.Infof("Trakt Service: Fetching InfoHash for sorted records (target: %d with InfoHash, %d total available)", topN, len(sortedRecords))
+	recordsWithInfoHash := FetchInfoHashInParallel(sortedRecords, ts.prowlarrClient, 5, topN)
+	
+	// Prune to topN if we have more than needed
+	if len(recordsWithInfoHash) > topN {
+		recordsWithInfoHash = recordsWithInfoHash[:topN]
+		log.Debugf("Trakt Service: Pruned to topN=%d records after InfoHash fetch", topN)
+	}
 
 	// Only store records that have InfoHash
 	records := recordsWithInfoHash
@@ -2218,27 +2236,53 @@ func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imd
 	log.Infof("Trakt Service: Series %s: %d episodes with torrents, %d episodes cached, filtered %d → %d torrents (skipped %d season packs)",
 		title, len(episodeGroups), episodesWithRecords, torrentsAfterGrouping, totalFiltered, skippedSeasonPacks)
 
-	// Pipeline already filtered, sorted, and pruned to topN per episode - use results as-is
+	// Pipeline filtered and sorted per episode, but NOT pruned - fetch InfoHash until we have topN per episode
 	episodeRecordsWithHash := make(map[string][]appmodel.CachedStreamRecord)
+	
+	// Get default topN for episodes
+	defaultEpisodeTopN := 5
+	if ts.torrentService != nil && ts.torrentService.cacheService != nil {
+		defaultEpisodeTopN = ts.torrentService.cacheService.GetDefaultPruneTopN()
+	}
 
 	for episodeKey, episodeRecords := range episodeFilteredGroups {
 		if len(episodeRecords) == 0 {
 			continue
 		}
 
-		// Pipeline already sorted and pruned - use episode records as-is
+		// Pipeline sorted but NOT pruned - fetch InfoHash until we have topN
 		sortedRecords := episodeRecords
+		
+		// Get topN for this episode (from cache key if available, otherwise default)
+		episodeTopN := defaultEpisodeTopN
+		if ts.torrentService != nil && ts.torrentService.cacheService != nil {
+			// Extract season/episode from episodeKey to build cache key
+			parts := strings.Split(episodeKey, "_")
+			if len(parts) >= 3 && strings.HasPrefix(parts[0], "tt") {
+				cacheKey := fmt.Sprintf("series_%s_%s_%s", parts[0], parts[1], parts[2])
+				top, _, _ := ts.torrentService.cacheService.getPruneConfigForCacheKey(cacheKey)
+				if top > 0 {
+					episodeTopN = top
+				}
+			}
+		}
 
-		// Fetch InfoHash for all records (pipeline already pruned to topN)
-		// Use parallel fetching for pre-cache (background process, can afford more load)
-		recordsWithInfoHash := FetchInfoHashInParallel(sortedRecords, ts.prowlarrClient, 5)
+		// Fetch InfoHash in parallel, stopping when we have topN records WITH InfoHash
+		log.Debugf("Trakt Service: Fetching InfoHash for %s (target: %d with InfoHash, %d total available)", episodeKey, episodeTopN, len(sortedRecords))
+		recordsWithInfoHash := FetchInfoHashInParallel(sortedRecords, ts.prowlarrClient, 5, episodeTopN)
+		
+		// Prune to topN if we have more than needed
+		if len(recordsWithInfoHash) > episodeTopN {
+			recordsWithInfoHash = recordsWithInfoHash[:episodeTopN]
+			log.Debugf("Trakt Service: Pruned %s to topN=%d records after InfoHash fetch", episodeKey, episodeTopN)
+		}
 
 		if len(recordsWithInfoHash) > 0 {
 			episodeRecordsWithHash[episodeKey] = recordsWithInfoHash
 		}
 	}
 
-	log.Infof("Trakt Service: InfoHash fetching completed - %d episodes have records with InfoHash (pipeline already pruned to topN)",
+	log.Infof("Trakt Service: InfoHash fetching completed - %d episodes have records with InfoHash (fetched until topN, then pruned)",
 		len(episodeRecordsWithHash))
 
 	// Store each episode using PersistResultsByEpisode (with InfoHash optimization)
