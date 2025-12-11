@@ -533,6 +533,10 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	log.Debug("Cache Optimization: Running unrelated torrent cleanup")
 	cos.CleanupUnrelatedTorrents()
 
+	// Clean up single-word title entries
+	log.Debug("Cache Optimization: Running single-word title cleanup")
+	cos.CleanupSingleWordTitleEntries()
+
 	// PostgreSQL handles WAL automatically
 	log.Info("Cache optimization: PostgreSQL handles WAL management automatically")
 }
@@ -980,6 +984,129 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 	log.Infof("Cache Optimization: Unrelated torrent cleanup completed in %v - cleaned %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
 		duration, cleanedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+}
+
+// CleanupSingleWordTitleEntries removes incorrectly matched torrents for single-word titles (both movies and series)
+// This specifically targets entries like "AIR" that may have matched longer titles like "Masters of the Air"
+// or "(MAD)²" that may have matched "Mad Square"
+func (cos *CacheOptimizationService) CleanupSingleWordTitleEntries() {
+	log.Info("Cache Optimization: Starting cleanup of single-word title entries (movies and series)")
+
+	if cos.database == nil {
+		log.Error("Cache Optimization: Database unavailable for single-word title cleanup")
+		return
+	}
+
+	startTime := time.Now()
+	cleanedCount := 0
+	deletedCount := 0
+	totalTorrentsBefore := 0
+	totalTorrentsAfter := 0
+
+	// Get all series and movie entries from torrent cache (both can have single-word title issues)
+	query := `SELECT cache_key, imdb_id, title, content_type, year, torrents, created_at FROM torrent_cache WHERE scope = 'global' AND content_type IN ('series', 'movie') ORDER BY created_at DESC`
+	rows, err := cos.database.Query(query)
+		if err != nil {
+			log.Errorf("Cache Optimization: Failed to query entries: %v", err)
+			return
+		}
+	defer rows.Close()
+
+	var entriesToCheck []TorrentCacheEntry
+	for rows.Next() {
+		var entry TorrentCacheEntry
+		err := rows.Scan(&entry.CacheKey, &entry.IMDBID, &entry.Title, &entry.ContentType, &entry.Year, &entry.Torrents, &entry.CreatedAt)
+		if err != nil {
+			log.Errorf("Cache Optimization: Failed to scan entry: %v", err)
+			continue
+		}
+
+		// Check if title is a single word (after normalization)
+		expectedTokens := NormalizeTokens(entry.Title)
+		expectedNonYearTokens := make([]string, 0, len(expectedTokens))
+		for _, token := range expectedTokens {
+			if !IsYearToken(token) && len(token) > 2 {
+				expectedNonYearTokens = append(expectedNonYearTokens, token)
+			}
+		}
+		originalNonYearTokenCount := 0
+		for _, token := range expectedTokens {
+			if !IsYearToken(token) {
+				originalNonYearTokenCount++
+			}
+		}
+
+		// Only process single-word titles (1-2 words total)
+		if len(expectedNonYearTokens) == 1 && originalNonYearTokenCount <= 2 {
+			entriesToCheck = append(entriesToCheck, entry)
+		}
+	}
+
+	log.Infof("Cache Optimization: Found %d single-word title entries (series and movies) to validate", len(entriesToCheck))
+
+	for _, entry := range entriesToCheck {
+		// Parse the cached torrents
+		var records []appmodel.CachedStreamRecord
+		var wrapper struct {
+			Records []appmodel.CachedStreamRecord `json:"records"`
+		}
+		if err := json.Unmarshal(entry.Torrents, &wrapper); err == nil && len(wrapper.Records) > 0 {
+			records = wrapper.Records
+		} else {
+			if err := json.Unmarshal(entry.Torrents, &records); err != nil {
+				log.Debugf("Cache Optimization: Failed to parse torrents for %s: %v", entry.CacheKey, err)
+				continue
+			}
+		}
+
+		if len(records) == 0 {
+			continue
+		}
+
+		totalTorrentsBefore += len(records)
+
+		// Validate using ValidateRecordsWithSmartMatching (which now requires IMDB match for single-word titles)
+		validRecords := ValidateRecordsWithSmartMatching(records, entry.Title, entry.IMDBID, entry.ContentType, entry.Year)
+
+		if len(validRecords) != len(records) {
+			cleanedCount++
+			removedCount := len(records) - len(validRecords)
+
+			// If all torrents were removed, delete the cache entry
+			if len(validRecords) == 0 {
+				if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
+					log.Errorf("Cache Optimization: Failed to delete empty cache entry %s: %v", entry.CacheKey, err)
+				} else {
+					deletedCount++
+					log.Infof("Cache Optimization: Deleted single-word title cache entry '%s' (%s) - all %d torrents were incorrectly matched",
+						entry.Title, entry.IMDBID, removedCount)
+				}
+				totalTorrentsAfter += 0
+			} else {
+				// Serialize the cleaned records
+				cleanedData, err := json.Marshal(validRecords)
+				if err != nil {
+					log.Errorf("Cache Optimization: Failed to serialize cleaned torrents for %s: %v", entry.CacheKey, err)
+					continue
+				}
+
+				// Update the cache with cleaned data
+				if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, entry.Year, cleanedData); err != nil {
+					log.Errorf("Cache Optimization: Failed to update cache for %s: %v", entry.CacheKey, err)
+					continue
+				}
+
+				totalTorrentsAfter += len(validRecords)
+				log.Infof("Cache Optimization: Cleaned single-word title '%s' (%s) - removed %d incorrectly matched torrents (kept %d with matching IMDB ID)",
+					entry.Title, entry.IMDBID, removedCount, len(validRecords))
+			}
+		} else {
+			totalTorrentsAfter += len(records)
+		}
+	}
+
+	log.Infof("Cache Optimization: Single-word title cleanup complete - %d entries cleaned, %d entries deleted, %d→%d torrents (removed %d incorrectly matched) in %v",
+		cleanedCount, deletedCount, totalTorrentsBefore, totalTorrentsAfter, totalTorrentsBefore-totalTorrentsAfter, time.Since(startTime))
 }
 
 // Note: validateTorrentsAgainstExpected has been replaced with ValidateRecordsWithSmartMatching()

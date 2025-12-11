@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -14,8 +15,10 @@ import (
 )
 
 const (
-	moviesCategory = "2000"
-	tvCategory     = "5000"
+	moviesCategory      = "2000"
+	moviesOtherCategory = "8000" // Other category needed for indexers like FileMood that don't return categories
+	tvCategory          = "5000"
+	tvOtherCategory     = "8000" // Other category needed for indexers like FileMood that don't return categories
 )
 
 // maskAPIKey masks API keys for logging
@@ -98,13 +101,17 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 
+	cat := url.Values{}
+	cat.Add("categories", moviesCategory)
+	cat.Add("categories", moviesOtherCategory)
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
 		SetQueryParam("query", name).
-		SetQueryParam("categories", moviesCategory).
+		SetQueryParamsFromValues(cat).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", "1000").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -144,13 +151,17 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 	searchQuery := fmt.Sprintf("%s{Season:%02d}", name, season)
 	log.Infof("Prowlarr: Starting season search for '%s' on indexer %s (ID: %d)", searchQuery, indexer.Name, indexer.ID)
 
+	cat := url.Values{}
+	cat.Add("categories", tvCategory)
+	cat.Add("categories", tvOtherCategory)
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
 		SetQueryParam("query", searchQuery).
-		SetQueryParam("categories", tvCategory).
+		SetQueryParamsFromValues(cat).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", "1000").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -190,13 +201,17 @@ func (j *Prowlarr) SearchSeasonTorrents(indexer *Indexer, name string, season in
 func (j *Prowlarr) SearchMoviesTorrentsAllIndexers(name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' across all indexers", name)
 
+	cat := url.Values{}
+	cat.Add("categories", moviesCategory)
+	cat.Add("categories", moviesOtherCategory)
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
 		SetQueryParam("query", name).
-		SetQueryParam("categories", moviesCategory).
+		SetQueryParamsFromValues(cat).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", "1000").
 		// Omit indexerIds to search all enabled indexers
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -235,13 +250,17 @@ func (j *Prowlarr) SearchMoviesTorrentsAllIndexers(name string) ([]*Torrent, err
 func (j *Prowlarr) SearchSeriesTorrentsAllIndexers(name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting series search for '%s' across all indexers", name)
 
+	cat := url.Values{}
+	cat.Add("categories", tvCategory)
+	cat.Add("categories", tvOtherCategory)
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
 		SetQueryParam("query", name).
-		SetQueryParam("categories", tvCategory).
+		SetQueryParamsFromValues(cat).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", "1000").
 		// Omit indexerIds to search all enabled indexers
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -279,13 +298,17 @@ func (j *Prowlarr) SearchSeriesTorrentsAllIndexers(name string) ([]*Torrent, err
 func (j *Prowlarr) SearchMoviesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting movie search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 
+	cat := url.Values{}
+	cat.Add("categories", moviesCategory)
+	cat.Add("categories", moviesOtherCategory)
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
 		SetQueryParam("query", name).
-		SetQueryParam("categories", moviesCategory).
+		SetQueryParamsFromValues(cat).
 		SetQueryParam("type", "movie").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", "1000").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -324,13 +347,17 @@ func (j *Prowlarr) SearchMoviesTorrents(indexer *Indexer, name string) ([]*Torre
 func (j *Prowlarr) SearchSeriesTorrents(indexer *Indexer, name string) ([]*Torrent, error) {
 	log.Infof("Prowlarr: Starting series search for '%s' on indexer %s (ID: %d)", name, indexer.Name, indexer.ID)
 
+	cat := url.Values{}
+	cat.Add("categories", tvCategory)
+	cat.Add("categories", tvOtherCategory)
+
 	result := []*Torrent{}
 	resp, err := j.client.
 		R().
 		SetQueryParam("query", name).
-		SetQueryParam("categories", tvCategory).
+		SetQueryParamsFromValues(cat).
 		SetQueryParam("type", "tvsearch").
-		SetQueryParam("limit", "100").
+		SetQueryParam("limit", "1000").
 		SetQueryParam("indexerIds", strconv.Itoa(indexer.ID)).
 		SetResult(&result).
 		Get("/api/v1/search")
@@ -401,7 +428,7 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 		}
 
 		if torrent.MagnetUri == "" {
-			log.Errorf("Unexpected magnet uri for %s, %s", torrent.Guid, torrent.Title)
+			log.Warnf("Unexpected magnet uri for %s, %s", torrent.Guid, torrent.Title)
 			return torrent, errors.New("magnet uri is expected but not found")
 		}
 	}

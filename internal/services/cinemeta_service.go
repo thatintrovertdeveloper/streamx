@@ -295,36 +295,21 @@ func (cs *CinemetaService) preCacheCinemetaSeriesWithForce(forceRefresh bool) {
 
 	log.Info("Cinemeta Service: Cinemeta TV series pre-caching starting...")
 
-	// Pre-cache popular series (200 series)
-	series, err := cs.cinemetaClient.GetCatalogSeries("popular", 200)
-	if err != nil {
-		log.Errorf("Cinemeta Service: Failed to get Cinemeta popular series: %v", err)
-	} else {
-		cs.preCacheSeriesFromList(series, "Cinemeta popular series", forceRefresh)
-	}
-
-	// Pre-cache top series (200 series)
-	series, err = cs.cinemetaClient.GetCatalogSeries("top", 200)
-	if err != nil {
-		log.Errorf("Cinemeta Service: Failed to get Cinemeta top series: %v", err)
-	} else {
-		cs.preCacheSeriesFromList(series, "Cinemeta top series", forceRefresh)
-	}
-
-	// Pre-cache trending series (200 series)
-	series, err = cs.cinemetaClient.GetCatalogSeries("trending", 200)
-	if err != nil {
-		log.Debugf("Cinemeta Service: Trending series catalog not available (this is normal if endpoint doesn't exist): %v", err)
-	} else {
-		cs.preCacheSeriesFromList(series, "Cinemeta trending series", forceRefresh)
-	}
-
-	// Pre-cache IMDb top series (250 series - IMDb Top 250)
-	series, err = cs.cinemetaClient.GetCatalogSeries("imdb_top", 250)
+	// More selective precaching: focus on top quality series only
+	// Pre-cache IMDb top series (100 series - top quality from IMDb Top 250)
+	series, err := cs.cinemetaClient.GetCatalogSeries("imdb_top", 100) // Reduced from 250 to 100
 	if err != nil {
 		log.Errorf("Cinemeta Service: Failed to get Cinemeta IMDb top series: %v", err)
 	} else {
 		cs.preCacheSeriesFromList(series, "Cinemeta IMDb top series", forceRefresh)
+	}
+
+	// Pre-cache top series (100 series - reduced for better quality)
+	series, err = cs.cinemetaClient.GetCatalogSeries("top", 100) // Reduced from 200 to 100
+	if err != nil {
+		log.Errorf("Cinemeta Service: Failed to get Cinemeta top series: %v", err)
+	} else {
+		cs.preCacheSeriesFromList(series, "Cinemeta top series", forceRefresh)
 	}
 
 	log.Info("Cinemeta Service: Cinemeta TV series pre-caching completed")

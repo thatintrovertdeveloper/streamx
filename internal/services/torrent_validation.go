@@ -63,7 +63,44 @@ func ValidateRecordsWithSmartMatching(
 
 		// Priority 1: IMDB ID match (most reliable)
 		// For series, IMDB ID match is sufficient (don't require strict title match to avoid false rejections)
+		// For movies with single-word titles, also require title match to prevent wrong IMDB IDs
 		if record.Torrent.Imdb != 0 && expectedIMDBInt != 0 && record.Torrent.Imdb == expectedIMDBInt {
+			// For movies with single-word titles, require title validation even with IMDB match
+			// This prevents "Mad Square" from matching "(MAD)²" if torrent has wrong IMDB ID
+			if contentType == "movie" {
+				expectedTokens := NormalizeTokens(expectedTitle)
+				expectedNonYearTokens := make([]string, 0, len(expectedTokens))
+				for _, token := range expectedTokens {
+					if !IsYearToken(token) && len(token) > 2 {
+						expectedNonYearTokens = append(expectedNonYearTokens, token)
+					}
+				}
+				originalNonYearTokenCount := 0
+				for _, token := range expectedTokens {
+					if !IsYearToken(token) {
+						originalNonYearTokenCount++
+					}
+				}
+				
+				// For single-word movie titles, require strict title match even with IMDB match
+				if len(expectedNonYearTokens) == 1 && originalNonYearTokenCount <= 2 {
+					titleMatches := false
+					if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+						titleMatches = TitleMatchesTokens(record.TitleInfo.Title, expectedTitle)
+					}
+					if !titleMatches {
+						titleMatches = TitleMatchesTokens(record.Torrent.Title, expectedTitle)
+					}
+					if !titleMatches {
+						log.Debugf("TorrentValidation: Record %d rejected - single-word movie requires title match even with IMDB match (expected: %s, torrent: '%s')", i, expectedTitle, record.Torrent.Title)
+						continue
+					}
+					log.Debugf("TorrentValidation: Record %d passed - IMDB ID match with strict title match for single-word movie", i)
+					validRecords = append(validRecords, record)
+					continue
+				}
+			}
+			
 			// For series, IMDB ID match is sufficient - don't require strict title match
 			// Many series torrents have episode titles or formatting that might not match strictly
 			if contentType == "series" {
@@ -117,6 +154,32 @@ func ValidateRecordsWithSmartMatching(
 			// 1. Title must match (lenient, allows episode titles)
 			// 2. Title must appear in first 50% of tokens (prevents buried matches)
 			// 3. Minimum token match threshold (prevents single-word false matches)
+
+			// Check if expected title is a single-word title (requires IMDB match to prevent false positives)
+			expectedTokens := NormalizeTokens(expectedTitle)
+			expectedNonYearTokens := make([]string, 0, len(expectedTokens))
+			for _, token := range expectedTokens {
+				if !IsYearToken(token) && len(token) > 2 {
+					expectedNonYearTokens = append(expectedNonYearTokens, token)
+				}
+			}
+			originalNonYearTokenCount := 0
+			for _, token := range expectedTokens {
+				if !IsYearToken(token) {
+					originalNonYearTokenCount++
+				}
+			}
+
+			// For single-word series titles, require IMDB ID match to prevent false positives
+			// This prevents "AIR" from matching "Masters of the Air", "Bel-Air", etc.
+			if len(expectedNonYearTokens) == 1 && originalNonYearTokenCount <= 2 {
+				if record.Torrent.Imdb == 0 || expectedIMDBInt == 0 || record.Torrent.Imdb != expectedIMDBInt {
+					log.Debugf("TorrentValidation: Record %d rejected - single-word series title requires IMDB ID match (expected: %s, torrent: '%s')", i, expectedTitle, record.Torrent.Title)
+					continue
+				}
+				// IMDB ID matches, allow through (will be caught by Priority 1 check above, but defensive)
+			}
+
 			titleMatches := false
 			torrentTitleToCheck := ""
 			if record.TitleInfo != nil && record.TitleInfo.Title != "" {
@@ -131,17 +194,8 @@ func ValidateRecordsWithSmartMatching(
 				
 				if titleMatches {
 					// Additional safeguard: ensure title appears prominently (not buried)
-					// Extract tokens from both titles
+					// Extract tokens from torrent title (expected tokens already computed above)
 					torrentTokens := NormalizeTokens(torrentTitleToCheck)
-					expectedTokens := NormalizeTokens(expectedTitle)
-					
-					// Filter to non-year tokens
-					expectedNonYearTokens := make([]string, 0, len(expectedTokens))
-					for _, token := range expectedTokens {
-						if !IsYearToken(token) && len(token) > 2 {
-							expectedNonYearTokens = append(expectedNonYearTokens, token)
-						}
-					}
 					
 					// For series, require title to appear in first 50% of tokens (prevents buried matches)
 					// This prevents "Breaking Bad" from matching "The Bad Guys Breaking In" when "Breaking Bad" appears at the end
@@ -201,13 +255,29 @@ func ValidateRecordsWithSmartMatching(
 				}
 			}
 			
-			// For single-word movie titles, require IMDB ID match (too ambiguous otherwise)
+			// For single-word movie titles, require IMDB ID match AND strict title match (too ambiguous otherwise)
 			if len(expectedNonYearTokens) == 1 {
+				// First check: IMDB ID must match
 				if record.Torrent.Imdb == 0 || expectedIMDBInt == 0 || record.Torrent.Imdb != expectedIMDBInt {
 					log.Debugf("TorrentValidation: Record %d rejected - single-word movie title requires IMDB ID match (expected: %s, torrent: '%s')", i, expectedTitle, record.Torrent.Title)
 					continue
 				}
-				// IMDB ID matches, allow through (will be caught by Priority 1 check above, but defensive)
+				// Second check: Even with IMDB match, title must also match strictly (prevents wrong IMDB IDs)
+				titleMatches := false
+				if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+					titleMatches = TitleMatchesTokens(record.TitleInfo.Title, expectedTitle)
+				}
+				if !titleMatches {
+					titleMatches = TitleMatchesTokens(record.Torrent.Title, expectedTitle)
+				}
+				if !titleMatches {
+					log.Debugf("TorrentValidation: Record %d rejected - single-word movie title requires strict title match even with IMDB match (expected: %s, torrent: '%s')", i, expectedTitle, record.Torrent.Title)
+					continue
+				}
+				// Both IMDB and title match - allow through
+				log.Debugf("TorrentValidation: Record %d passed - single-word movie title with IMDB and title match", i)
+				validRecords = append(validRecords, record)
+				continue
 			}
 			
 			if record.TitleInfo != nil && record.TitleInfo.Title != "" {
@@ -297,14 +367,15 @@ func TitleMatchesTokens(torrentTitle, expectedTitle string) bool {
 			}
 			// For single-word titles, be very strict: require the torrent to also be very short
 			// This prevents "(MAD)²" from matching "Bridget Jones Mad About the Boy" (8 tokens)
-			// or "When We Went MAD!" (4 tokens)
+			// or "When We Went MAD!" (4 tokens) or "Mad Square" (2 tokens)
 			if originalNonYearTokenCount == 1 {
-				// Single-word title: require torrent to have <= 3 tokens (very short titles only)
-				// This allows matches like "MAD (2025)" but rejects "Bridget Jones Mad About the Boy"
-				if len(filteredTorrentTokens) <= 3 {
+				// Single-word title: require torrent to have exactly 1 token (the expected word)
+				// This allows matches like "MAD" or "MAD (2025)" (year filtered out) but rejects "Mad Square" or "Bridget Jones Mad About the Boy"
+				// The year/quality tokens are already filtered out, so we only check the meaningful word tokens
+				if len(filteredTorrentTokens) == 1 && filteredTorrentTokens[0] == expectedNonYearTokens[0] {
 					return true
 				}
-				// If torrent is longer, reject it (single-word titles are too ambiguous)
+				// If torrent has more than 1 word token, reject it (single-word titles are too ambiguous)
 				return false
 			}
 			// For 2-word titles, allow slightly longer torrents but still be strict

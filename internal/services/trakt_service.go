@@ -1641,25 +1641,15 @@ func (ts *TraktService) preCachePopularShowsWithForce(forceRefresh bool) {
 		return
 	}
 
-	shows, err := ts.traktCache.GetPopularShows(2000) // Top 2000 popular shows (fetches 4000, returns ~2000 after deduplication)
+	// More selective precaching: focus on top quality popular shows only
+	// Get top popular shows (reduced quantity for better quality)
+	shows, err := ts.traktCache.GetPopularShows(150) // Reduced from 2000 to 150 for better quality
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get popular shows: %v", err)
 		return
 	}
 
 	ts.preCacheShowsFromListWithForce(shows, "popular", "popular shows", forceRefresh)
-
-	// Add anticipated shows
-	anticipated, err := ts.traktCache.GetAnticipatedShows(200)
-	if err == nil {
-		ts.preCacheShowsFromListWithForce(anticipated, "anticipated", "anticipated shows", forceRefresh)
-	}
-
-	// Add top rated shows
-	topRated, err := ts.traktCache.GetTopRatedShows(200)
-	if err == nil {
-		ts.preCacheShowsFromListWithForce(topRated, "top-rated", "top rated shows", forceRefresh)
-	}
 
 	// PostgreSQL handles WAL automatically
 	log.Debug("Trakt Service: PostgreSQL handles WAL management automatically")
@@ -1690,36 +1680,15 @@ func (ts *TraktService) preCacheTrendingShowsWithForce(forceRefresh bool) {
 		return
 	}
 
-	shows, err := ts.traktCache.GetTrendingShows(2000) // Top 2000 trending shows (fetches 4000, returns ~2000 after deduplication)
+	// More selective precaching: focus on top quality trending shows only
+	// Get top trending shows (reduced quantity for better quality)
+	shows, err := ts.traktCache.GetTrendingShows(150) // Reduced from 2000 to 150 for better quality
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get trending shows: %v", err)
 		return
 	}
 
 	ts.preCacheShowsFromListWithForce(shows, "trending", "trending shows", forceRefresh)
-
-	mostWatched, err := ts.traktCache.GetMostWatchedShows("weekly", 100)
-	if err == nil {
-		ts.preCacheShowsFromListWithForce(mostWatched, "most_watched", "most watched shows (weekly)", forceRefresh)
-	}
-
-	// Also cache monthly most watched shows
-	mostWatchedMonthly, err := ts.traktCache.GetMostWatchedShows("monthly", 100)
-	if err == nil {
-		ts.preCacheShowsFromListWithForce(mostWatchedMonthly, "most_watched", "most watched shows (monthly)", forceRefresh)
-	}
-
-	// Cache top rated shows
-	topRated, err := ts.traktCache.GetTopRatedShows(200)
-	if err == nil {
-		ts.preCacheShowsFromListWithForce(topRated, "top_rated", "top rated shows", forceRefresh)
-	}
-
-	// Add yearly most watched shows
-	mostWatchedYearly, err := ts.traktCache.GetMostWatchedShows("yearly", 100)
-	if err == nil {
-		ts.preCacheShowsFromListWithForce(mostWatchedYearly, "most_watched", "most watched shows (yearly)", forceRefresh)
-	}
 
 	// PostgreSQL handles WAL automatically
 	log.Debug("Trakt Service: PostgreSQL handles WAL management automatically")
@@ -2985,7 +2954,8 @@ func (ts *TraktService) preCacheGenreShowsWithForce(genre string, forceRefresh b
 		return
 	}
 
-	shows, err := ts.traktCache.GetShowsByGenre(genre, 100)
+	// More selective: reduced quantity per genre for better quality
+	shows, err := ts.traktCache.GetShowsByGenre(genre, 50) // Reduced from 100 to 50 per genre
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get %s shows: %v", genre, err)
 		return
@@ -3051,7 +3021,8 @@ func (ts *TraktService) preCacheTopRatedShowsWithForce(forceRefresh bool) {
 		return
 	}
 
-	shows, err := ts.traktCache.GetTopRatedShows(200)
+	// More selective: focus on top 100 highest rated shows for better quality
+	shows, err := ts.traktCache.GetTopRatedShows(100) // Reduced from 200 to 100 for better quality
 	if err != nil {
 		log.Errorf("Trakt Service: Failed to get top rated shows: %v", err)
 		return
@@ -3085,14 +3056,18 @@ func (ts *TraktService) preCachePopularContentWithForce(forceRefresh bool) {
 	ts.preCacheTrendingMoviesWithForce(forceRefresh)
 	ts.preCacheTopRatedMoviesWithForce(forceRefresh)
 
-	// Pre-cache shows from multiple sources
-	log.Info("Trakt Service: Pre-caching popular shows...")
-	ts.preCachePopularShowsWithForce(forceRefresh)
-	ts.preCacheTrendingShowsWithForce(forceRefresh)
+	// Pre-cache shows from multiple sources (consolidated to avoid duplicates)
+	log.Info("Trakt Service: Pre-caching top rated shows...")
 	ts.preCacheTopRatedShowsWithForce(forceRefresh)
 
-	// Pre-cache popular genres
-	popularGenres := []string{"action", "comedy", "drama", "horror", "science-fiction", "romance", "thriller"}
+	log.Info("Trakt Service: Pre-caching popular shows...")
+	ts.preCachePopularShowsWithForce(forceRefresh)
+
+	log.Info("Trakt Service: Pre-caching trending shows...")
+	ts.preCacheTrendingShowsWithForce(forceRefresh)
+
+	// Pre-cache popular genres (reduced list for better quality)
+	popularGenres := []string{"action", "drama", "comedy", "thriller", "science-fiction", "crime"}
 
 	log.Info("Trakt Service: Pre-caching popular genre movies...")
 	for _, genre := range popularGenres {
