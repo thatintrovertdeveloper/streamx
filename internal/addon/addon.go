@@ -3146,13 +3146,27 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			log.Debugf("Pipeline: Stream %d has InfoHash: %s", i+1, r.Torrent.InfoHash[:16]+"...")
 		}
 
+		// Set FileIndex based on torrent file information
+		// Only set FileIndex when we have reliable information:
+		// - Single-file torrents (Files == 1): use index 0
+		// - Multi-file torrents with known video file: use VideoFileIndex
+		// - Unknown (Files == 0) or multi-file without video file info: omit FileIndex
 		streamItem = StreamItem{
 			Name:          cleanName,
 			Title:         detailedTitle,
 			InfoHash:      r.Torrent.InfoHash,
-			FileIndex:     0,
 			BehaviorHints: behaviorHints,
 		}
+		// Set FileIndex only when we have reliable information
+		if r.Torrent.Files == 1 {
+			// Confirmed single-file torrent
+			streamItem.FileIndex = 0
+		} else if r.Torrent.Files > 1 && r.Torrent.VideoFileIndex >= 0 {
+			// Multi-file torrent with known video file index (from parsed torrent file)
+			streamItem.FileIndex = uint8(r.Torrent.VideoFileIndex)
+		}
+		// If Files == 0 (unknown) or Files > 1 without VideoFileIndex, omit FileIndex
+		// Stremio will auto-detect the correct file from the torrent metadata
 
 		log.Infof("Pipeline: Created stream %d - %s [%s] %s",
 			i+1, r.TitleInfo.Title, utils.FormatResolution(r.TitleInfo.Resolution), utils.BytesConvert(uint64(r.Torrent.Size)))

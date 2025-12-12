@@ -426,6 +426,21 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 			}
 			torrent.MagnetUri = magnet.String()
 			torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
+			
+			// Find video file index for multi-file torrents
+			if len(torFile.Info.Files) > 1 {
+				videoFileIndex := findVideoFileIndex(torFile.Info.Files)
+				if videoFileIndex >= 0 {
+					torrent.VideoFileIndex = videoFileIndex
+					log.Debugf("Prowlarr.FetchInfoHash: Found video file at index %d for '%s' (multi-file torrent with %d files)", videoFileIndex, torrent.Title, len(torFile.Info.Files))
+				} else {
+					log.Debugf("Prowlarr.FetchInfoHash: Could not determine video file index for '%s' (multi-file torrent with %d files)", torrent.Title, len(torFile.Info.Files))
+				}
+			} else if len(torFile.Info.Files) == 1 {
+				// Single file torrent - video file is at index 0
+				torrent.VideoFileIndex = 0
+			}
+			
 			log.Debugf("Prowlarr.FetchInfoHash: Extracted InfoHash from torrent file for '%s': %s", torrent.Title, torrent.InfoHash)
 		} else {
 			// Try Location header first (redirect)
@@ -456,6 +471,15 @@ func (j *Prowlarr) FetchInfoHash(torrent *Torrent) (*Torrent, error) {
 		return torrent, err
 	}
 	torrent.InfoHash = strings.ToLower(magnet.InfoHashStr())
+	
+	// Note: When we only have a magnet link (not a torrent file), we can't determine
+	// the video file index without downloading the torrent metadata. VideoFileIndex
+	// will remain unset, and stremio will need to auto-detect the correct file.
+	// This is expected behavior for magnet links.
+	if torrent.Files > 1 && torrent.VideoFileIndex < 0 {
+		log.Debugf("Prowlarr.FetchInfoHash: Multi-file torrent '%s' (Files=%d) - VideoFileIndex unknown (magnet link only, stremio will auto-detect)", torrent.Title, torrent.Files)
+	}
+	
 	log.Debugf("Prowlarr.FetchInfoHash: Successfully fetched InfoHash for '%s': %s", torrent.Title, torrent.InfoHash)
 
 	return torrent, nil
@@ -495,6 +519,59 @@ func normaliseTorrent(tor *Torrent, prowlarURL string) {
 			tor.MagnetUri = ""
 		}
 	}
+}
+
+// findVideoFileIndex finds the index of the main video file in a multi-file torrent
+// Returns the index of the largest video file, or -1 if no video file is found
+func findVideoFileIndex(files []File) int {
+	if len(files) == 0 {
+		return -1
+	}
+	
+	// Video file extensions (common formats)
+	videoExts := map[string]bool{
+		".mkv": true, ".mp4": true, ".avi": true, ".m4v": true,
+		".mov": true, ".wmv": true, ".flv": true, ".webm": true,
+		".mpg": true, ".mpeg": true, ".ts": true, ".m2ts": true,
+	}
+	
+	largestIndex := -1
+	largestSize := int64(0)
+	
+	for i, file := range files {
+		// Skip padding files
+		if file.Padding {
+			continue
+		}
+		
+		// Check if file has a video extension
+		lowerPath := strings.ToLower(file.Path)
+		isVideo := false
+		for ext := range videoExts {
+			if strings.HasSuffix(lowerPath, ext) {
+				isVideo = true
+				break
+			}
+		}
+		
+		// If it's a video file and larger than current largest, update
+		if isVideo && file.Length > largestSize {
+			largestSize = file.Length
+			largestIndex = i
+		}
+	}
+	
+	// If no video file found by extension, return the largest non-padding file
+	if largestIndex == -1 {
+		for i, file := range files {
+			if !file.Padding && file.Length > largestSize {
+				largestSize = file.Length
+				largestIndex = i
+			}
+		}
+	}
+	
+	return largestIndex
 }
 
 // extractMagnetLinkFromHTML extracts magnet link from HTML content using regex
