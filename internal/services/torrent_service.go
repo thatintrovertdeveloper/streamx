@@ -1221,12 +1221,13 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			}
 		}
 
-		// Sort episode records by quality (best first)
+		// Sort episode records by series quality score (prioritizes episode matching)
 		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
 		for _, r := range validRecs {
 			adapters = append(adapters, &episodeStreamRecordAdapter{r})
 		}
-		sorted := utils.SortByQualityScore(adapters, preferredResolution)
+		// Use SortBySeriesQualityScore for series episodes to prioritize exact episode matches
+		sorted := utils.SortBySeriesQualityScore(adapters, k.s, k.e, preferredResolution)
 
 		// Convert back to StreamRecord slice
 		sortedRecs := make([]*StreamRecord, 0, len(sorted))

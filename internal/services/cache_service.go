@@ -720,6 +720,86 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 		return 0, 0, nil
 	}
 
+	// Detect content type and extract season/episode from cache key
+	// Format: series_tt1234567_season_episode or movie_tt1234567
+	contentType := "movie"
+	requestedSeason := 0
+	requestedEpisode := 0
+	imdbID := "0"
+	
+	parts := strings.Split(cacheKey, "_")
+	if len(parts) >= 2 {
+		contentType = parts[0]
+		imdbID = parts[1]
+		// For series, extract season and episode from cache key
+		if contentType == "series" && len(parts) >= 4 {
+			if s, err := strconv.Atoi(parts[2]); err == nil {
+				requestedSeason = s
+			}
+			if e, err := strconv.Atoi(parts[3]); err == nil {
+				requestedEpisode = e
+			}
+		}
+	}
+
+	// Use FilteringPipeline for consistent filtering (like CacheOptimizationService)
+	if cs.filteringPipeline != nil {
+		// Build ContentID for series (format: imdb:season:episode) or just imdb for movies
+		contentID := imdbID
+		if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+			contentID = fmt.Sprintf("%s:%d:%d", imdbID, requestedSeason, requestedEpisode)
+		}
+
+		// Get per-entry config
+		entryTopN, entryMinScore, _ := cs.getPruneConfigForCacheKey(cacheKey)
+		if entryTopN <= 0 {
+			entryTopN = cs.defaultPruneTopNOrDefault()
+		}
+
+		// Use FilteringPipeline for consistent filtering and sorting
+		options := FilteringOptions{
+			ContentType:        contentType,
+			ContentID:          contentID,
+			TopN:               entryTopN,
+			MinScore:           entryMinScore,
+			ApplyUserFiltering: true,
+			ApplyFallback:      false,
+			LogFiltering:       false,
+		}
+
+		filtered, result := cs.filteringPipeline.ProcessCachedStreamRecords(entries, options)
+
+		// Convert back to CachedStreamRecord
+		pruned := filtered
+
+		if len(pruned) == 0 {
+			log.Debugf("RepruneCacheKey: All records filtered out for %s", cacheKey)
+			return 0, orig, nil
+		}
+
+		out, err := json.Marshal(pruned)
+		if err != nil {
+			return 0, orig, fmt.Errorf("failed to marshal pruned list: %v", err)
+		}
+
+		// Extract metadata from first record
+		title := ""
+		if len(pruned) > 0 {
+			if pruned[0].MetaInfo != nil {
+				title = pruned[0].MetaInfo.Name
+			}
+			// Use detected contentType from cache key
+		}
+
+		if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
+			return 0, orig, fmt.Errorf("failed to persist pruned results: %v", err)
+		}
+
+		log.Debugf("RepruneCacheKey: Pruned %s - %d → %d records (filtered: %d)", cacheKey, orig, len(pruned), result.FilteredCount)
+		return len(pruned), orig, nil
+	}
+
+	// Fallback: Use old logic if FilteringPipeline not available
 	// Get per-entry config
 	entryTopN, entryMinScore, entryMinSeeders := cs.getPruneConfigForCacheKey(cacheKey)
 	if entryTopN <= 0 {
@@ -732,12 +812,18 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 		preferredResolution = cs.filteringPipeline.GetPreferredResolution()
 	}
 
-	// Adapt and sort
+	// Adapt and sort - use series-specific sorting for series episodes
 	typed := make([]utils.StreamRecordForSorting, 0, len(entries))
 	for i := range entries {
 		typed = append(typed, &cacheRecordAdapter{&entries[i]})
 	}
-	sorted := utils.SortByQualityScore(typed, preferredResolution)
+	
+	var sorted []utils.StreamRecordForSorting
+	if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+		sorted = utils.SortBySeriesQualityScore(typed, requestedSeason, requestedEpisode, preferredResolution)
+	} else {
+		sorted = utils.SortByQualityScore(typed, preferredResolution)
+	}
 
 	// Build pruned list
 	pruned := make([]appmodel.CachedStreamRecord, 0, entryTopN)
@@ -747,7 +833,12 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 				continue
 			}
 			if entryMinScore >= 0 {
-				score := utils.CalculateQualityScore(ada, preferredResolution)
+				var score float64
+				if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+					score = utils.CalculateSeriesQualityScore(ada, requestedSeason, requestedEpisode, preferredResolution)
+				} else {
+					score = utils.CalculateQualityScore(ada, preferredResolution)
+				}
 				if score < entryMinScore {
 					continue
 				}
@@ -766,20 +857,10 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 	}
 
 	// Extract metadata
-	imdbID := "0"
 	title := ""
-	contentType := "movie"
 	if len(pruned) > 0 {
-		// Extract base IMDB ID (remove season:episode suffix if present)
-		baseID := pruned[0].ID
-		if strings.Contains(baseID, ":") {
-			parts := strings.Split(baseID, ":")
-			baseID = parts[0]
-		}
-		imdbID = baseID
-		title = pruned[0].MetaInfo.Name
-		if pruned[0].ContentType == "series" {
-			contentType = "series"
+		if pruned[0].MetaInfo != nil {
+			title = pruned[0].MetaInfo.Name
 		}
 	}
 

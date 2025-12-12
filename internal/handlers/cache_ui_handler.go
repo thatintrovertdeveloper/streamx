@@ -22,7 +22,23 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
 )
+
+// cacheRecordAdapter adapts appmodel.CachedStreamRecord to StreamRecordForSorting
+type cacheRecordAdapter struct{ r *appmodel.CachedStreamRecord }
+
+func (c *cacheRecordAdapter) GetTorrent() *prowlarr.Torrent       { return c.r.Torrent }
+func (c *cacheRecordAdapter) GetTitleInfo() *titleparser.MetaInfo { return c.r.TitleInfo }
+func (c *cacheRecordAdapter) GetContentType() string              { return c.r.ContentType }
+func (c *cacheRecordAdapter) GetMetaInfoIMDB() uint {
+	if c.r.MetaInfo == nil {
+		return 0
+	}
+	return c.r.MetaInfo.IMDBID
+}
+func (c *cacheRecordAdapter) GetRequestedSeason() int  { return c.r.Season }
+func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
 
 // CacheUIHandler handles web UI requests for cached content management
 type CacheUIHandler struct {
@@ -35,6 +51,7 @@ type CacheUIHandler struct {
 	tmdbService              *services.TMDBService
 	cinemetaClient           *cinemeta.CineMeta
 	precacheService          *services.PrecacheService
+	userData                 services.UserDataInterface // User configuration for preferred resolution
 }
 
 // SSE clients for cache updates
@@ -155,6 +172,7 @@ func (h *CacheUIHandler) SetPrecacheService(ps *services.PrecacheService) {
 // SetUserData wires the user configuration (single source of truth) into cache-time filtering
 func (h *CacheUIHandler) SetUserData(ud services.UserDataInterface) {
 	if h != nil {
+		h.userData = ud
 		if h.cacheRequestService != nil {
 			h.cacheRequestService.SetUserData(ud)
 		}
@@ -1739,80 +1757,140 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		})
 	}
 
-	// Parse torrents data (supports array or wrapper {records:[]})
-	rawTorrents, err := h.unmarshalTorrentArray(torrentsData)
-	if err != nil {
-		log.Errorf("Cache UI: Failed to parse torrents data: %v", err)
-		return c.Status(500).JSON(fiber.Map{
-			"error":   "Failed to parse torrents data",
-			"details": err.Error(),
-		})
+	// Parse as CachedStreamRecord array for sorting
+	var cachedRecords []appmodel.CachedStreamRecord
+	var wrapper struct {
+		Records []appmodel.CachedStreamRecord `json:"records"`
+	}
+	if err := json.Unmarshal(torrentsData, &wrapper); err == nil && len(wrapper.Records) > 0 {
+		cachedRecords = wrapper.Records
+	} else if err := json.Unmarshal(torrentsData, &cachedRecords); err != nil {
+		// Fallback to interface{} parsing if CachedStreamRecord format fails
+		rawTorrents, parseErr := h.unmarshalTorrentArray(torrentsData)
+		if parseErr != nil {
+			log.Errorf("Cache UI: Failed to parse torrents data: %v", parseErr)
+			return c.Status(500).JSON(fiber.Map{
+				"error":   "Failed to parse torrents data",
+				"details": parseErr.Error(),
+			})
+		}
+		// Convert interface{} to CachedStreamRecord for sorting
+		cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(rawTorrents))
+		for _, raw := range rawTorrents {
+			if data, err := json.Marshal(raw); err == nil {
+				var record appmodel.CachedStreamRecord
+				if err := json.Unmarshal(data, &record); err == nil {
+					cachedRecords = append(cachedRecords, record)
+				}
+			}
+		}
 	}
 
-	// Transform torrents to match frontend expectations
-	var formattedTorrents []fiber.Map
-	for _, rawTorrent := range rawTorrents {
-		if streamRecord, ok := rawTorrent.(map[string]interface{}); ok {
-
-			// Initialize torrent with defaults
-			formattedTorrent := fiber.Map{
-				"title":       "Unknown",
-				"seeders":     0,
-				"size":        0,
-				"indexer":     "Unknown",
-				"quality":     "Unknown",
-				"magnetUrl":   "",
-				"downloadUrl": "",
-				"infoHash":    "",
-			}
-
-			// Extract title from MetaInfo.Name
-			if metaInfo, ok := streamRecord["MetaInfo"].(map[string]interface{}); ok {
-				if name, ok := metaInfo["Name"].(string); ok && name != "" {
-					formattedTorrent["title"] = name
+	// Sort torrents by quality score before formatting
+	if len(cachedRecords) > 0 {
+		// Get preferred resolution from user config (default 1080)
+		preferredResolution := 1080
+		if h.userData != nil {
+			if v := h.userData.GetPreferredResolution(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					preferredResolution = n
 				}
 			}
-
-			// Extract torrent details from Torrent field
-			if torrentInfo, ok := streamRecord["Torrent"].(map[string]interface{}); ok {
-				if seeders, ok := torrentInfo["seeders"].(float64); ok {
-					formattedTorrent["seeders"] = int(seeders)
-				}
-				if size, ok := torrentInfo["size"].(float64); ok {
-					formattedTorrent["size"] = int64(size)
-				}
-				if indexer, ok := torrentInfo["indexer"].(string); ok && indexer != "" {
-					formattedTorrent["indexer"] = indexer
-				}
-				if magnetUrl, ok := torrentInfo["magnetUrl"].(string); ok {
-					formattedTorrent["magnetUrl"] = magnetUrl
-				}
-				if downloadUrl, ok := torrentInfo["downloadUrl"].(string); ok {
-					formattedTorrent["downloadUrl"] = downloadUrl
-				}
-				if infoHash, ok := torrentInfo["infoHash"].(string); ok {
-					formattedTorrent["infoHash"] = infoHash
-				}
-			}
-
-			// Extract quality from TitleInfo field
-			if titleInfo, ok := streamRecord["TitleInfo"].(map[string]interface{}); ok {
-				if resolution, ok := titleInfo["Resolution"].(float64); ok && resolution > 0 {
-					formattedTorrent["quality"] = fmt.Sprintf("%.0fp", resolution)
-				} else if quality, ok := titleInfo["Quality"].(string); ok && quality != "" {
-					formattedTorrent["quality"] = strings.ToUpper(quality)
-				}
-			}
-
-			// Extract indexer name from Indexer field
-			if indexerInfo, ok := streamRecord["Indexer"].(map[string]interface{}); ok {
-				if name, ok := indexerInfo["Name"].(string); ok && name != "" {
-					formattedTorrent["indexer"] = name
-				}
-			}
-
-			formattedTorrents = append(formattedTorrents, formattedTorrent)
 		}
+		
+		// Extract season/episode from cache key for series
+		requestedSeason := 0
+		requestedEpisode := 0
+		parts := strings.Split(item.CacheKey, "_")
+		if len(parts) >= 4 {
+			if s, err := strconv.Atoi(parts[2]); err == nil {
+				requestedSeason = s
+			}
+			if e, err := strconv.Atoi(parts[3]); err == nil {
+				requestedEpisode = e
+			}
+		}
+		
+		// Convert to sortable format and sort
+		sortableRecords := make([]utils.StreamRecordForSorting, 0, len(cachedRecords))
+		for i := range cachedRecords {
+			sortableRecords = append(sortableRecords, &cacheRecordAdapter{&cachedRecords[i]})
+		}
+		
+		// Sort based on content type (episodes should use series sorting)
+		if item.ContentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+			sorted := utils.SortBySeriesQualityScore(sortableRecords, requestedSeason, requestedEpisode, preferredResolution)
+			// Convert back to CachedStreamRecord
+			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
+			for _, s := range sorted {
+				if adapter, ok := s.(*cacheRecordAdapter); ok {
+					cachedRecords = append(cachedRecords, *adapter.r)
+				}
+			}
+		} else {
+			sorted := utils.SortByQualityScore(sortableRecords, preferredResolution)
+			// Convert back to CachedStreamRecord
+			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
+			for _, s := range sorted {
+				if adapter, ok := s.(*cacheRecordAdapter); ok {
+					cachedRecords = append(cachedRecords, *adapter.r)
+				}
+			}
+		}
+	}
+
+	// Transform sorted torrents to match frontend expectations
+	var formattedTorrents []fiber.Map
+	for _, record := range cachedRecords {
+		// Initialize torrent with defaults
+		formattedTorrent := fiber.Map{
+			"title":       "Unknown",
+			"seeders":     0,
+			"size":        0,
+			"indexer":     "Unknown",
+			"quality":     "Unknown",
+			"magnetUrl":   "",
+			"downloadUrl": "",
+			"infoHash":    "",
+		}
+
+		// Extract from CachedStreamRecord
+		if record.MetaInfo != nil && record.MetaInfo.Name != "" {
+			formattedTorrent["title"] = record.MetaInfo.Name
+		}
+
+		if record.Torrent != nil {
+			formattedTorrent["seeders"] = int(record.Torrent.Seeders)
+			formattedTorrent["size"] = int64(record.Torrent.Size)
+			if record.Indexer != nil && record.Indexer.Name != "" {
+				formattedTorrent["indexer"] = record.Indexer.Name
+			} else if record.Torrent.IndexerName != "" {
+				formattedTorrent["indexer"] = record.Torrent.IndexerName
+			}
+			if record.Torrent.MagnetUri != "" {
+				formattedTorrent["magnetUrl"] = record.Torrent.MagnetUri
+			}
+			if record.Torrent.Link != "" {
+				formattedTorrent["downloadUrl"] = record.Torrent.Link
+			}
+			if record.Torrent.InfoHash != "" {
+				formattedTorrent["infoHash"] = record.Torrent.InfoHash
+			}
+		}
+
+		if record.TitleInfo != nil {
+			if record.TitleInfo.Resolution > 0 {
+				formattedTorrent["quality"] = fmt.Sprintf("%.0fp", record.TitleInfo.Resolution)
+			} else if record.TitleInfo.Quality != "" {
+				formattedTorrent["quality"] = strings.ToUpper(record.TitleInfo.Quality)
+			}
+		}
+
+		if record.Indexer != nil && record.Indexer.Name != "" {
+			formattedTorrent["indexer"] = record.Indexer.Name
+		}
+
+		formattedTorrents = append(formattedTorrents, formattedTorrent)
 	}
 
 	return c.JSON(fiber.Map{
@@ -1886,13 +1964,91 @@ func (h *CacheUIHandler) HandleGetCacheItemTorrents(c *fiber.Ctx) error {
 	}
 
 PARSE_TORRENTS:
-	rawTorrents, err := h.unmarshalTorrentArray(torrentsData)
-	if err != nil {
-		log.Errorf("Cache UI: Failed to parse torrents data: %v", err)
-		return c.Status(500).JSON(fiber.Map{
-			"error":   "Failed to parse torrents data",
-			"details": err.Error(),
-		})
+	// Parse as CachedStreamRecord array for sorting
+	var cachedRecords []appmodel.CachedStreamRecord
+	var wrapper struct {
+		Records []appmodel.CachedStreamRecord `json:"records"`
+	}
+	if err := json.Unmarshal(torrentsData, &wrapper); err == nil && len(wrapper.Records) > 0 {
+		cachedRecords = wrapper.Records
+	} else if err := json.Unmarshal(torrentsData, &cachedRecords); err != nil {
+		// Fallback to interface{} parsing if CachedStreamRecord format fails
+		rawTorrents, parseErr := h.unmarshalTorrentArray(torrentsData)
+		if parseErr != nil {
+			log.Errorf("Cache UI: Failed to parse torrents data: %v", parseErr)
+			return c.Status(500).JSON(fiber.Map{
+				"error":   "Failed to parse torrents data",
+				"details": parseErr.Error(),
+			})
+		}
+		// Convert interface{} to CachedStreamRecord for sorting
+		cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(rawTorrents))
+		for _, raw := range rawTorrents {
+			if data, err := json.Marshal(raw); err == nil {
+				var record appmodel.CachedStreamRecord
+				if err := json.Unmarshal(data, &record); err == nil {
+					cachedRecords = append(cachedRecords, record)
+				}
+			}
+		}
+	}
+
+	// Sort torrents by quality score before formatting
+	if len(cachedRecords) > 0 {
+		// Get preferred resolution from user config (default 1080)
+		preferredResolution := 1080
+		if h.userData != nil {
+			if v := h.userData.GetPreferredResolution(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					preferredResolution = n
+				}
+			}
+		}
+		
+		// Determine content type and season/episode for series
+		contentType := item.ContentType
+		requestedSeason := 0
+		requestedEpisode := 0
+		
+		// Extract season/episode from cache key for series
+		if contentType == "series" {
+			parts := strings.Split(item.CacheKey, "_")
+			if len(parts) >= 4 {
+				if s, err := strconv.Atoi(parts[2]); err == nil {
+					requestedSeason = s
+				}
+				if e, err := strconv.Atoi(parts[3]); err == nil {
+					requestedEpisode = e
+				}
+			}
+		}
+		
+		// Convert to sortable format and sort
+		sortableRecords := make([]utils.StreamRecordForSorting, 0, len(cachedRecords))
+		for i := range cachedRecords {
+			sortableRecords = append(sortableRecords, &cacheRecordAdapter{&cachedRecords[i]})
+		}
+		
+		// Sort based on content type
+		if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+			sorted := utils.SortBySeriesQualityScore(sortableRecords, requestedSeason, requestedEpisode, preferredResolution)
+			// Convert back to CachedStreamRecord
+			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
+			for _, s := range sorted {
+				if adapter, ok := s.(*cacheRecordAdapter); ok {
+					cachedRecords = append(cachedRecords, *adapter.r)
+				}
+			}
+		} else {
+			sorted := utils.SortByQualityScore(sortableRecords, preferredResolution)
+			// Convert back to CachedStreamRecord
+			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
+			for _, s := range sorted {
+				if adapter, ok := s.(*cacheRecordAdapter); ok {
+					cachedRecords = append(cachedRecords, *adapter.r)
+				}
+			}
+		}
 	}
 
 	// Optional query filters
@@ -1917,94 +2073,94 @@ PARSE_TORRENTS:
 	minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)
 	maxSizeBytes := uint64(maxSizeGB * 1024 * 1024 * 1024)
 
-	// Transform torrents to a compact format
+	// Transform sorted torrents to a compact format
 	var formattedTorrents []fiber.Map
-	for _, raw := range rawTorrents {
-		if streamRecord, ok := raw.(map[string]interface{}); ok {
-			t := fiber.Map{
-				"title":       "Unknown",
-				"seeders":     0,
-				"size":        0,
-				"indexer":     "Unknown",
-				"quality":     "Unknown",
-				"magnetUrl":   "",
-				"downloadUrl": "",
-				"infoHash":    "",
-				"guid":        "",
-				"canDownload": false,
+	for _, record := range cachedRecords {
+		t := fiber.Map{
+			"title":       "Unknown",
+			"seeders":     0,
+			"size":        0,
+			"indexer":     "Unknown",
+			"quality":     "Unknown",
+			"magnetUrl":   "",
+			"downloadUrl": "",
+			"infoHash":    "",
+			"guid":        "",
+			"canDownload": false,
+		}
+		
+		// Extract from CachedStreamRecord
+		if record.MetaInfo != nil && record.MetaInfo.Name != "" {
+			t["title"] = record.MetaInfo.Name
+		}
+		
+		if record.Torrent != nil {
+			if record.Torrent.GID.ToString() != "" {
+				t["guid"] = record.Torrent.GID.ToString()
 			}
-			if metaInfo, ok := streamRecord["MetaInfo"].(map[string]interface{}); ok {
-				if name, ok := metaInfo["Name"].(string); ok && name != "" {
-					t["title"] = name
-				}
+			t["seeders"] = int(record.Torrent.Seeders)
+			t["size"] = int64(record.Torrent.Size)
+			if record.Indexer != nil && record.Indexer.Name != "" {
+				t["indexer"] = record.Indexer.Name
+			} else if record.Torrent.IndexerName != "" {
+				t["indexer"] = record.Torrent.IndexerName
 			}
-			// Determine if we can send to Transmission (magnet or infohash present)
-			if t["magnetUrl"] != "" || t["infoHash"] != "" {
-				t["canDownload"] = true
+			if record.Torrent.MagnetUri != "" {
+				t["magnetUrl"] = record.Torrent.MagnetUri
 			}
-			if torrentInfo, ok := streamRecord["Torrent"].(map[string]interface{}); ok {
-				if guid, ok := torrentInfo["guid"].(string); ok {
-					t["guid"] = guid
-				}
-				if seeders, ok := torrentInfo["seeders"].(float64); ok {
-					t["seeders"] = int(seeders)
-				}
-				if size, ok := torrentInfo["size"].(float64); ok {
-					t["size"] = int64(size)
-				}
-				if indexer, ok := torrentInfo["indexer"].(string); ok && indexer != "" {
-					t["indexer"] = indexer
-				}
-				if magnetUrl, ok := torrentInfo["magnetUrl"].(string); ok {
-					t["magnetUrl"] = magnetUrl
-				}
-				if downloadUrl, ok := torrentInfo["downloadUrl"].(string); ok {
-					t["downloadUrl"] = downloadUrl
-				}
-				if infoHash, ok := torrentInfo["infoHash"].(string); ok {
-					t["infoHash"] = infoHash
-				}
+			if record.Torrent.Link != "" {
+				t["downloadUrl"] = record.Torrent.Link
 			}
-			// If magnet is missing but infohash exists, synthesize a magnet from DB infohash
-			if t["magnetUrl"] == "" {
-				if ih, _ := t["infoHash"].(string); ih != "" {
-					// Title for DN parameter
-					dn := url.QueryEscape(fmt.Sprintf("%v", t["title"]))
-					t["magnetUrl"] = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", ih, dn)
-				}
+			if record.Torrent.InfoHash != "" {
+				t["infoHash"] = record.Torrent.InfoHash
 			}
-			if titleInfo, ok := streamRecord["TitleInfo"].(map[string]interface{}); ok {
-				if resolution, ok := titleInfo["Resolution"].(float64); ok && resolution > 0 {
-					t["quality"] = fmt.Sprintf("%.0fp", resolution)
-				} else if quality, ok := titleInfo["Quality"].(string); ok && quality != "" {
-					t["quality"] = strings.ToUpper(quality)
-				}
+		}
+		
+		// Determine if we can send to Transmission (magnet or infohash present)
+		if t["magnetUrl"] != "" || t["infoHash"] != "" {
+			t["canDownload"] = true
+		}
+		
+		// If magnet is missing but infohash exists, synthesize a magnet from DB infohash
+		if t["magnetUrl"] == "" {
+			if ih, _ := t["infoHash"].(string); ih != "" {
+				// Title for DN parameter
+				dn := url.QueryEscape(fmt.Sprintf("%v", t["title"]))
+				t["magnetUrl"] = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", ih, dn)
 			}
-			if indexerInfo, ok := streamRecord["Indexer"].(map[string]interface{}); ok {
-				if name, ok := indexerInfo["Name"].(string); ok && name != "" {
-					t["indexer"] = name
-				}
+		}
+		
+		if record.TitleInfo != nil {
+			if record.TitleInfo.Resolution > 0 {
+				t["quality"] = fmt.Sprintf("%.0fp", record.TitleInfo.Resolution)
+			} else if record.TitleInfo.Quality != "" {
+				t["quality"] = strings.ToUpper(record.TitleInfo.Quality)
 			}
-			// Apply filters
-			passes := true
-			if minSeeders > 0 {
-				if s, ok := t["seeders"].(int); ok && s < minSeeders {
-					passes = false
-				}
+		}
+		
+		if record.Indexer != nil && record.Indexer.Name != "" {
+			t["indexer"] = record.Indexer.Name
+		}
+		
+		// Apply filters
+		passes := true
+		if minSeeders > 0 {
+			if s, ok := t["seeders"].(int); ok && s < minSeeders {
+				passes = false
 			}
-			if passes && minSizeGB > 0 {
-				if sz, ok := t["size"].(int64); ok && uint64(sz) < minSizeBytes {
-					passes = false
-				}
+		}
+		if passes && minSizeGB > 0 {
+			if sz, ok := t["size"].(int64); ok && uint64(sz) < minSizeBytes {
+				passes = false
 			}
-			if passes && maxSizeGB > 0 {
-				if sz, ok := t["size"].(int64); ok && uint64(sz) > maxSizeBytes {
-					passes = false
-				}
+		}
+		if passes && maxSizeGB > 0 {
+			if sz, ok := t["size"].(int64); ok && uint64(sz) > maxSizeBytes {
+				passes = false
 			}
-			if passes {
-				formattedTorrents = append(formattedTorrents, t)
-			}
+		}
+		if passes {
+			formattedTorrents = append(formattedTorrents, t)
 		}
 	}
 

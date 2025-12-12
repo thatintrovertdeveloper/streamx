@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -2436,16 +2435,17 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	var userData *UserData
 
 	if userDataRaw == "" {
-		// Base route - use environment configuration if available
+		// Base route - use default configuration (YAML config if available, otherwise defaults)
 		if add.prowlarrClient != nil {
-			log.Infof("Config: Using environment configuration with optimized default settings")
 			// Use defaultUserData if available (has YAML config), otherwise create new defaults
 			if add.defaultUserData != nil {
 				userData = &UserData{
 					userConfig: add.defaultUserData.GetUserConfig().Clone(),
 				}
+				log.Infof("Config: Using YAML configuration (defaultUserData loaded)")
 			} else {
 				userData = NewUserDataWithDefaults()
+				log.Infof("Config: Using default settings (no YAML config found)")
 			}
 		} else {
 			log.Warnf("Config: No environment configuration available, requiring UI setup")
@@ -2934,138 +2934,59 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		return false
 	}
 
-	// Fetch InfoHash until we have pruneTopN records WITH InfoHash (for on-demand requests)
-	// For cached requests, just fetch InfoHash for all records (they're already pruned)
+	// Fetch InfoHash from top to bottom until we have pruneTopN records with InfoHash
+	// Simple sequential approach: go through sorted list, fetch InfoHash, stop when we have enough
 	var recordsWithInfoHash []*streamRecord
 	if !isCachedRequest {
-		// On-demand: fetch InfoHash in parallel, stopping when we have pruneTopN records with InfoHash
+		// On-demand: fetch InfoHash sequentially from top to bottom until we have pruneTopN
 		recordsWithInfoHash = make([]*streamRecord, 0, pruneTopN)
 		
-		// Count how many already have InfoHash
-		alreadyHaveInfoHash := 0
-		for _, r := range records {
-			if r.Torrent != nil && r.Torrent.InfoHash != "" {
-				alreadyHaveInfoHash++
-			}
-		}
+		log.Infof("Pipeline: Fetching InfoHash for sorted records (target: %d with InfoHash, %d total available)", 
+			pruneTopN, len(records))
 		
-		log.Infof("Pipeline: Fetching InfoHash for sorted records (target: %d with InfoHash, %d already have it, %d total available)", 
-			pruneTopN, alreadyHaveInfoHash, len(records))
-		
-		// Fetch InfoHash in parallel until we have pruneTopN records WITH InfoHash
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		sem := make(chan struct{}, pruneTopN) // Max pruneTopN concurrent fetches
-		stopFetching := false
-		
-		// First, add records that already have InfoHash
-		for _, r := range records {
-			if r.Torrent != nil && r.Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, r)
-				if len(recordsWithInfoHash) >= pruneTopN {
-					break
-				}
-			}
-		}
-		
-		// If we already have enough, skip fetching
-		if len(recordsWithInfoHash) >= pruneTopN {
-			log.Debugf("Pipeline: Already have %d records with InfoHash (target: %d), skipping fetch", len(recordsWithInfoHash), pruneTopN)
-		} else {
-			// Fetch InfoHash for remaining records until we have pruneTopN
-			for i := 0; i < len(records); i++ {
-				// Check if we've reached the target before starting new fetch
-				mu.Lock()
-				if stopFetching || len(recordsWithInfoHash) >= pruneTopN {
-					mu.Unlock()
-					break
-				}
-				mu.Unlock()
-				
-				// Skip if already has InfoHash (already added above)
-				if records[i].Torrent != nil && records[i].Torrent.InfoHash != "" {
-					continue
-				}
-				
-				wg.Add(1)
-				go func(record *streamRecord, idx int) {
-					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-					
-					// Check again after acquiring semaphore
-					mu.Lock()
-					if stopFetching || len(recordsWithInfoHash) >= pruneTopN {
-						mu.Unlock()
-						return
-					}
-					mu.Unlock()
-					
-					if fetchInfoHash(record, idx) {
-						mu.Lock()
-						// Check again before adding
-						if !stopFetching && len(recordsWithInfoHash) < pruneTopN {
-							recordsWithInfoHash = append(recordsWithInfoHash, record)
-							if len(recordsWithInfoHash) >= pruneTopN {
-								stopFetching = true
-							}
-						}
-						mu.Unlock()
-					}
-				}(records[i], i)
-			}
-			
-			wg.Wait()
-		}
-		
-		// Prune to pruneTopN if we exceeded it
-		if len(recordsWithInfoHash) > pruneTopN {
-			recordsWithInfoHash = recordsWithInfoHash[:pruneTopN]
-			log.Debugf("Pipeline: Pruned to topN=%d records after InfoHash fetch", pruneTopN)
-		}
-		
-		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
-	} else {
-		// Cached: fetch InfoHash for all records (they're already pruned)
-		recordsWithInfoHash = make([]*streamRecord, 0, len(records))
-		log.Infof("Pipeline: Fetching InfoHash for %d cached records (already pruned)", len(records))
-		
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, pruneTopN) // Max pruneTopN concurrent fetches
-		
-		for i := 0; i < len(records); i++ {
-			// Skip if already has InfoHash
-			if records[i].Torrent != nil && records[i].Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+		// Go through sorted records from top to bottom, fetch InfoHash, stop when we have enough
+		for i := 0; i < len(records) && len(recordsWithInfoHash) < pruneTopN; i++ {
+			r := records[i]
+			if r == nil || r.Torrent == nil {
 				continue
 			}
 			
-			// Fetch InfoHash in parallel
-			wg.Add(1)
-			go func(record *streamRecord, idx int) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				fetchInfoHash(record, idx)
-			}(records[i], i)
+			// Skip if already has InfoHash
+			if r.Torrent.InfoHash != "" {
+				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				continue
+			}
+			
+			// Fetch InfoHash
+			if fetchInfoHash(r, i) {
+				recordsWithInfoHash = append(recordsWithInfoHash, r)
+			}
 		}
 		
-		wg.Wait()
+		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
 		
-		// Collect records that now have InfoHash
+		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
+	} else {
+		// Cached: fetch InfoHash for all records (they're already pruned and sorted)
+		recordsWithInfoHash = make([]*streamRecord, 0, len(records))
+		log.Infof("Pipeline: Fetching InfoHash for %d cached records (already pruned)", len(records))
+		
+		// Simple sequential fetch - go through sorted list, fetch InfoHash
 		for i := 0; i < len(records); i++ {
-			if records[i].Torrent != nil && records[i].Torrent.InfoHash != "" {
-				// Check if not already added
-				alreadyAdded := false
-				for _, existing := range recordsWithInfoHash {
-					if existing == records[i] {
-						alreadyAdded = true
-						break
-					}
-				}
-				if !alreadyAdded {
-					recordsWithInfoHash = append(recordsWithInfoHash, records[i])
-				}
+			r := records[i]
+			if r == nil || r.Torrent == nil {
+				continue
+			}
+			
+			// Skip if already has InfoHash
+			if r.Torrent.InfoHash != "" {
+				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				continue
+			}
+			
+			// Fetch InfoHash
+			if fetchInfoHash(r, i) {
+				recordsWithInfoHash = append(recordsWithInfoHash, r)
 			}
 		}
 		
