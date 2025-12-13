@@ -14,6 +14,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/lib/pq"
 	log "gitlab.com/dx616b/streamx/internal/logging"
+	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
 const (
@@ -800,7 +801,7 @@ func (d *Database) summarizeTorrents(torrents []byte) (count int, bestQuality st
 		}
 	}
 	if bestQ > 0 {
-		bestQuality = fmt.Sprintf("%dp", bestQ)
+		bestQuality = utils.FormatResolution(bestQ)
 	} else if qualityName != "" {
 		bestQuality = qualityName
 	} else {
@@ -838,7 +839,7 @@ func (d *Database) extractSeasonEpisode(cacheKey, title string) (int, int) {
 
 	// Fallback to parsing SxxEyy format from cacheKey or title
 	parse := func(s string) (int, int) {
-		re := regexp.MustCompile(`(?i)S(\d{1,2})E(\d{1,2})`)
+		re := regexp.MustCompile(`(?i)S(\d{1,2})E(\d{1,3})`)
 		if m := re.FindStringSubmatch(s); len(m) == 3 {
 			sn, _ := strconv.Atoi(m[1])
 			ep, _ := strconv.Atoi(m[2])

@@ -246,46 +246,13 @@ export default function DatabaseTab() {
     }
   }
 
-  const handleRefreshEntry = async (cacheKey: string) => {
-    try {
-      // Find the row to get IMDB ID and content type for series-wide refresh
-      const row = combinedRows.find(r => r.key === cacheKey)
-      if (!row) {
-        throw new Error('Entry not found')
-      }
-      
-      // For series, use IMDB-based refresh to refresh all episodes (like precache logic)
-      // For movies, use cache key refresh
-      if (row.content_type === 'series' && row.imdb_id) {
-        // Use IMDB-based refresh for series-wide operation
-        await api.post('/api/cache/refresh', {
-          imdb_id: row.imdb_id,
-          title: row.title,
-          content_type: row.content_type,
-          year: row.year
-        })
-      } else {
-        // For movies or if no IMDB ID, use cache key refresh
-        const encodedKey = encodeURIComponent(cacheKey)
-        await api.post(`/api/cache/refresh/${encodedKey}`)
-      }
-      
-      queryClient.invalidateQueries({ queryKey: ['cache-content'] })
-      queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
-      showNotification('success', 'Entry refresh triggered (runs in background)')
-    } catch (error: any) {
-      showNotification('error', `Failed to refresh entry: ${error.response?.data?.error || error.message}`)
-      throw error
-    }
-  }
-
   const handleRenewEntry = async (row: CombinedRow) => {
     try {
       if (!row.imdb_id) {
         throw new Error('IMDB ID is required for renewing torrents')
       }
       
-      // Use the same logic as bulk renew (handleRenewTorrents) - refresh torrents from indexers
+      // Renew torrents: queries indexers, merges with existing, re-filters/re-sorts, keeps best
       // This uses ProcessCacheRequestForce which handles series-wide caching (all episodes)
       await api.post('/api/cache/refresh', {
         imdb_id: row.imdb_id,
@@ -296,7 +263,7 @@ export default function DatabaseTab() {
       
       queryClient.invalidateQueries({ queryKey: ['cache-content'] })
       queryClient.invalidateQueries({ queryKey: ['cache-stats'] })
-      showNotification('success', `Renewing torrents for ${row.title} (runs in background)`)
+      showNotification('success', `Renewing torrents for ${row.title}: querying indexers, merging with existing, and keeping best (runs in background)`)
     } catch (error: any) {
       showNotification('error', `Failed to renew entry: ${error.response?.data?.error || error.message}`)
       throw error
@@ -396,8 +363,7 @@ export default function DatabaseTab() {
       setWorkingProgress({ current: 0, total: items.length })
       
       let processed = 0
-      // Refresh each selected item individually
-      // This queries indexers for each specific IMDB ID and adds new torrents
+      // Renew each selected item: queries indexers, merges with existing, re-filters/re-sorts, keeps best
       await runWithConcurrency(items, async (item) => {
         if (!item.imdb_id) return
         const row = combinedRows.find(r => r.key === item.key)
@@ -412,12 +378,12 @@ export default function DatabaseTab() {
       })
       
       setWorkingProgress(null)
-      showNotification('success', `Refreshed torrents for ${items.length} items from indexers.`)
+      showNotification('success', `Renewed torrents for ${items.length} items: queried indexers, merged with existing, and kept best.`)
       setSelected({})
       await listQuery.refetch()
     } catch (error) {
       setWorkingProgress(null)
-      showNotification('error', 'Failed to refresh torrents. Please try again.')
+      showNotification('error', 'Failed to renew torrents. Please try again.')
     } finally {
       setWorking(false)
     }
@@ -436,63 +402,6 @@ export default function DatabaseTab() {
     }
   }
 
-  const handleForceRefresh = async () => {
-    if (Object.keys(selected).length === 0) {
-      showNotification('error', 'Please select items to force refresh.')
-      return
-    }
-    
-    try {
-      setWorking(true)
-      const items = Object.values(selected)
-      setWorkingProgress({ current: 0, total: items.length })
-      
-      // Force refresh each selected item using targeted cache key refresh
-      let successCount = 0
-      let errorCount = 0
-      let processed = 0
-      
-      await runWithConcurrency(items, async (item) => {
-        if (item.cache_key) {
-          try {
-            const response = await api.post(`/api/cache/refresh/${encodeURIComponent(item.cache_key)}`)
-            if (response.data?.status === 'success') successCount++; else errorCount++
-          } catch (itemError) {
-            errorCount++
-          }
-        } else if (item.imdb_id) {
-          try {
-            const row = combinedRows.find(r => r.key === item.key)
-            const response = await api.post('/api/cache/refresh', {
-              imdb_id: item.imdb_id,
-              title: item.title,
-              content_type: item.content_type,
-              year: row?.year
-            })
-            if (response.data?.status === 'success') successCount++; else errorCount++
-          } catch (itemError) {
-            errorCount++
-          }
-        }
-        processed++
-        setWorkingProgress({ current: processed, total: items.length })
-      })
-      
-      setWorkingProgress(null)
-      if (successCount > 0) {
-        showNotification('success', `Force refreshed ${successCount} items. ${errorCount > 0 ? `${errorCount} failed.` : ''}`)
-        setSelected({})
-        await listQuery.refetch()
-      } else {
-        showNotification('error', `Failed to refresh all ${errorCount} items.`)
-      }
-    } catch (error) {
-      setWorkingProgress(null)
-      showNotification('error', 'Failed to force refresh items. Please try again.')
-    } finally {
-      setWorking(false)
-    }
-  }
 
   return (
     <div className="dbtab-container">
@@ -567,18 +476,10 @@ export default function DatabaseTab() {
               <button
                 disabled={Object.keys(selected).length === 0 || working}
                 onClick={handleRenewTorrents}
-                title="Add new torrents without removing existing ones"
+                title="Renew torrents: Query indexers for new torrents, merge with existing, re-filter/re-sort, keep best"
                 className={"dbtab-btn btn-blue" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
               >
                 Renew
-              </button>
-              <button
-                disabled={Object.keys(selected).length === 0 || working}
-                onClick={handleForceRefresh}
-                title="Force refresh - bypasses cache and queries indexers again"
-                className={"dbtab-btn btn-amber" + ((Object.keys(selected).length === 0 || working) ? ' disabled' : '')}
-              >
-                Force Refresh
               </button>
             </div>
           </div>
@@ -649,7 +550,6 @@ export default function DatabaseTab() {
               sortKey={sortKey}
               sortDir={sortDir}
               onDelete={handleDeleteEntry}
-              onRefresh={handleRefreshEntry}
               onRenew={handleRenewEntry}
             />
           )}

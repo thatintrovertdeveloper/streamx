@@ -14,12 +14,14 @@ var (
 		720:  "720p",
 		480:  "480p",
 		360:  "360p",
-		0:    "Unknown",
 	}
 )
 
 // FormatResolution formats resolution as a string
 func FormatResolution(resolution int) string {
+	if resolution <= 0 {
+		return ""
+	}
 	if name, ok := resolutionName[resolution]; ok {
 		return name
 	}
@@ -29,7 +31,7 @@ func FormatResolution(resolution int) string {
 // formatTitleWithYear formats a title with year
 func formatTitleWithYear(title string, year int) string {
 	if title == "" {
-		return "Unknown"
+		return ""
 	}
 	if year > 0 {
 		return fmt.Sprintf("%s (%d)", title, year)

@@ -140,6 +140,11 @@ func (cs *CacheService) SetUserCacheMinSeeders(cacheMinSeeders int) {
 }
 
 // SetFilteringPipeline sets the filtering pipeline for consistent filtering behavior
+// GetFilteringPipeline returns the filtering pipeline if available
+func (cs *CacheService) GetFilteringPipeline() *FilteringPipeline {
+	return cs.filteringPipeline
+}
+
 func (cs *CacheService) SetFilteringPipeline(pipeline *FilteringPipeline) {
 	cs.filteringPipeline = pipeline
 	log.Debugf("Cache Service: Set filtering pipeline")

@@ -608,17 +608,36 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		return 0, nil
 	}
 
-	// For movies, merge existing cached torrents (if any) with newly found ones
-	// before applying filtering and pruning, so we don't lose good historical torrents
-	// when indexers are offline or return worse sets.
+	// Get pruneTopN configuration
+	var pruneTopN int
+	if ts.cacheService != nil {
+		top, _, _ := ts.cacheService.getPruneConfigForCacheKey(cacheKey)
+		pruneTopN = top
+	}
+	if pruneTopN <= 0 {
+		pruneTopN = 5 // Default fallback
+		if ts.cacheService != nil {
+			pruneTopN = ts.cacheService.GetDefaultPruneTopN()
+		}
+	}
+
+	// Step 1: Merge topN new torrents (with InfoHash) with existing cached torrents
+	// Records passed to PersistResults are already sorted and have InfoHash for topN
+	validRecs := records // New torrents (already sorted, topN with InfoHash)
+	
 	if contentType == "movie" && ts.database != nil {
 		if existingData, err := ts.database.GetTorrentResults(cacheKey); err == nil && len(existingData) > 0 {
 			var existingCanonical []appmodel.CachedStreamRecord
 			if jsonErr := json.Unmarshal(existingData, &existingCanonical); jsonErr == nil && len(existingCanonical) > 0 {
-				merged := make([]*StreamRecord, 0, len(existingCanonical)+len(records))
+				// Add existing torrents
+				merged := make([]*StreamRecord, 0, len(existingCanonical)+len(validRecs))
+				existingWithInfoHash := 0
 				for _, cr := range existingCanonical {
 					if cr.Torrent == nil || cr.MetaInfo == nil || cr.TitleInfo == nil {
 						continue
+					}
+					if cr.Torrent.InfoHash != "" {
+						existingWithInfoHash++
 					}
 					merged = append(merged, &StreamRecord{
 						ContentType: contentType,
@@ -630,16 +649,19 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 						Torrent:     cr.Torrent,
 					})
 				}
-				merged = append(merged, records...)
+				existingCount := len(merged)
+				merged = append(merged, validRecs...)
 
 				// Deduplicate merged records by InfoHash (preferred) or GID/Guid
-				// This prevents the same torrent from appearing multiple times
-				seen := make(map[string]bool)
-				deduplicated := make([]*StreamRecord, 0, len(merged))
+				// Prefer new records over existing ones by keeping the last occurrence of each key
+				// This ensures newly fetched data takes precedence during cache updates
+				keyToRecord := make(map[string]*StreamRecord)
+				recordsWithoutKey := make([]*StreamRecord, 0)
 				duplicateCount := 0
 
+				// Build map keeping last occurrence of each key (new records come after existing)
 				for _, r := range merged {
-					if r.Torrent == nil {
+					if r == nil || r.Torrent == nil {
 						continue
 					}
 
@@ -648,333 +670,173 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 					if r.Torrent.InfoHash != "" {
 						key = strings.ToLower(r.Torrent.InfoHash)
 					} else if len(r.Torrent.GID) > 0 {
-						// Fallback to GID if InfoHash not available
 						key = r.Torrent.GID.ToString()
 					} else if r.Torrent.Guid != "" {
-						// Fallback to Guid if neither InfoHash nor GID available
 						key = r.Torrent.Guid
 					}
 
 					if key == "" {
-						// No unique identifier available, keep it (shouldn't happen often)
-						deduplicated = append(deduplicated, r)
+						// No key - add to separate list
+						recordsWithoutKey = append(recordsWithoutKey, r)
 						continue
 					}
 
-					if !seen[key] {
-						seen[key] = true
-						deduplicated = append(deduplicated, r)
-					} else {
+					if _, exists := keyToRecord[key]; exists {
+						// Duplicate found - replace with newer record (last occurrence wins)
 						duplicateCount++
+					}
+					// Always update to keep the last occurrence
+					keyToRecord[key] = r
+				}
+
+				// Build deduplicated list in original order (existing first, then new)
+				deduplicated := make([]*StreamRecord, 0, len(keyToRecord)+len(recordsWithoutKey))
+				newRecordsKept := 0
+				existingRecordsKept := 0
+				seenKeys := make(map[string]bool)
+
+				// Add existing records first (only if not replaced by new ones)
+				for i := 0; i < existingCount && i < len(merged); i++ {
+					r := merged[i]
+					if r == nil || r.Torrent == nil {
+						continue
+					}
+					key := ""
+					if r.Torrent.InfoHash != "" {
+						key = strings.ToLower(r.Torrent.InfoHash)
+					} else if len(r.Torrent.GID) > 0 {
+						key = r.Torrent.GID.ToString()
+					} else if r.Torrent.Guid != "" {
+						key = r.Torrent.Guid
+					}
+					if key != "" {
+						// Only add if this is the record we kept (last occurrence)
+						if keptRecord := keyToRecord[key]; keptRecord == r {
+							if !seenKeys[key] {
+								deduplicated = append(deduplicated, r)
+								existingRecordsKept++
+								seenKeys[key] = true
+							}
+						}
 					}
 				}
 
-				records = deduplicated
+				// Add new records (these replace any existing duplicates)
+				for i := existingCount; i < len(merged); i++ {
+					r := merged[i]
+					if r == nil || r.Torrent == nil {
+						continue
+					}
+					key := ""
+					if r.Torrent.InfoHash != "" {
+						key = strings.ToLower(r.Torrent.InfoHash)
+					} else if len(r.Torrent.GID) > 0 {
+						key = r.Torrent.GID.ToString()
+					} else if r.Torrent.Guid != "" {
+						key = r.Torrent.Guid
+					}
+					if key != "" {
+						// Only add if this is the record we kept (last occurrence)
+						if keptRecord := keyToRecord[key]; keptRecord == r {
+							if !seenKeys[key] {
+								deduplicated = append(deduplicated, r)
+								newRecordsKept++
+								seenKeys[key] = true
+							}
+						}
+					}
+				}
+
+				// Add records without keys at the end
+				deduplicated = append(deduplicated, recordsWithoutKey...)
+				for _, r := range recordsWithoutKey {
+					// Determine if it's existing or new by checking position in original merged array
+					for i, orig := range merged {
+						if orig == r {
+							if i < existingCount {
+								existingRecordsKept++
+							} else {
+								newRecordsKept++
+							}
+							break
+						}
+					}
+				}
+
+				validRecs = deduplicated
 				if duplicateCount > 0 {
-					log.Debugf("PersistResults: Removed %d duplicate torrents after merging (deduplicated by InfoHash/GID/Guid)", duplicateCount)
-				}
-				log.Debugf("PersistResults: Merged %d existing torrents with %d new torrents for %s, deduplicated to %d unique torrents",
-					len(existingCanonical), len(merged)-len(existingCanonical), cacheKey, len(records))
-			}
-		}
-	}
-
-	// Apply year filtering for movies when merging with existing cache
-	// Prefer known year from MetaInfo (from Cinemeta/metadata) over consensus from extracted years
-	// This ensures we filter out wrong-year entries from existing cache that may have been stored with incorrect years
-	if contentType == "movie" && len(records) > 1 {
-		// First, check if we have a known year from MetaInfo (from Cinemeta/metadata service)
-		// This is more reliable than extracting from torrent titles
-		knownYear := 0
-		for _, r := range records {
-			if r.MetaInfo != nil && r.MetaInfo.FromYear > 0 {
-				if knownYear == 0 {
-					knownYear = r.MetaInfo.FromYear
-				} else if knownYear != r.MetaInfo.FromYear {
-					// If we have conflicting known years, fall back to consensus
-					knownYear = 0
-					break
-				}
-			}
-		}
-
-		targetYear := knownYear
-		cachedRecordsCount := 0
-		if targetYear == 0 {
-			// No known year available, use consensus from extracted years
-			// Convert to CachedStreamRecord for consensus function - only consider records with InfoHash
-			cachedRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
-			for _, r := range records {
-				if r.Torrent != nil && r.Torrent.InfoHash != "" {
-					cachedRecords = append(cachedRecords, appmodel.CachedStreamRecord{
-						ContentType: r.ContentType,
-						ID:          r.ID,
-						Season:      r.Season,
-						Episode:     r.Episode,
-						MetaInfo:    r.MetaInfo,
-						TitleInfo:   r.TitleInfo,
-						Torrent:     r.Torrent,
-					})
-				}
-			}
-			cachedRecordsCount = len(cachedRecords)
-
-			if len(cachedRecords) > 0 {
-				targetYear = FindYearConsensusFromRecords(cachedRecords)
-			}
-		}
-
-		if targetYear > 0 {
-			originalCount := len(records)
-			// Filter all records by target year (known year or consensus)
-			filteredByYear := make([]*StreamRecord, 0, len(records))
-			for _, r := range records {
-				if r.Torrent == nil {
-					continue
-				}
-
-				recordYear := 0
-				// Try multiple sources for year (same priority as findYearConsensus)
-				if r.Torrent.Title != "" {
-					recordYear = ExtractYearFromTitle(r.Torrent.Title)
-				}
-				if recordYear == 0 && r.MetaInfo != nil && r.MetaInfo.FromYear > 0 {
-					recordYear = r.MetaInfo.FromYear
-				}
-				if recordYear == 0 && r.TitleInfo != nil && r.TitleInfo.Title != "" {
-					recordYear = ExtractYearFromTitle(r.TitleInfo.Title)
-				}
-
-				// Keep record if year matches, or if no year could be extracted
-				if recordYear == 0 || recordYear == targetYear {
-					filteredByYear = append(filteredByYear, r)
-				}
-			}
-			records = filteredByYear
-			if len(records) < originalCount {
-				if knownYear > 0 {
-					log.Infof("PersistResults: Year filtering - using known year %d from metadata, removed %d records with different years, keeping %d",
-						knownYear, originalCount-len(records), len(records))
+					log.Infof("PersistResults: Merged %d existing torrents (%d with InfoHash) with %d new torrents for %s, removed %d duplicates, kept %d existing + %d new = %d total unique",
+						len(existingCanonical), existingWithInfoHash, len(records), cacheKey, duplicateCount, existingRecordsKept, newRecordsKept, len(validRecs))
 				} else {
-					log.Infof("PersistResults: Year consensus filtering - detected year %d from %d records with InfoHash, removed %d records with different years, keeping %d",
-						targetYear, cachedRecordsCount, originalCount-len(records), len(records))
+					log.Infof("PersistResults: Merged %d existing torrents (%d with InfoHash) with %d new torrents for %s, no duplicates, total unique: %d",
+						len(existingCanonical), existingWithInfoHash, len(records), cacheKey, len(validRecs))
 				}
 			}
-		}
-	}
-
-	// Determine per-entry prune config (allow cache-level gating)
-	var entryMinSeeders int
-	var pruneTopN int
-	if ts.cacheService != nil {
-		// Use same cacheKey to resolve per-entry config
-		// NOTE: getPruneConfigForCacheKey returns (top, minScore, minSeeders)
-		top, _, ms := ts.cacheService.getPruneConfigForCacheKey(cacheKey)
-		pruneTopN = top
-		if ms < 0 {
-			entryMinSeeders = ts.cacheService.defaultMinSeeders
 		} else {
-			entryMinSeeders = ms
+			log.Infof("PersistResults: No existing torrents found in cache for %s, using %d new torrents", cacheKey, len(records))
 		}
-	}
-	if pruneTopN <= 0 {
-		pruneTopN = 5 // Default fallback
-		if ts.cacheService != nil {
-			pruneTopN = ts.cacheService.GetDefaultPruneTopN()
-		}
-	}
-
-	// Filter records by minSeeders first
-	// TitleInfo is optional - records can be stored even if title parsing failed
-	// MetaInfo is required (contains IMDB ID and title from metadata)
-	originalCountBeforeMinSeeders := len(records)
-	validRecs := make([]*StreamRecord, 0, len(records))
-	for _, r := range records {
-		if r == nil || r.Torrent == nil || r.MetaInfo == nil {
-			continue
-		}
-		if entryMinSeeders > 0 && int(r.Torrent.Seeders) < entryMinSeeders {
-			// skip entries below min seeders
-			continue
-		}
-		validRecs = append(validRecs, r)
-	}
-
-	if len(validRecs) < originalCountBeforeMinSeeders {
-		log.Infof("PersistResults: MinSeeders filtering (minSeeders=%d) - removed %d records below threshold, keeping %d",
-			entryMinSeeders, originalCountBeforeMinSeeders-len(validRecs), len(validRecs))
 	}
 
 	if len(validRecs) == 0 {
 		return 0, nil
 	}
 
-	// For movies, apply same optimization as series: sort by quality, fetch InfoHash top-to-bottom until pruneTopN
-	if contentType == "movie" {
-		// Get preferred resolution from user config (if available in records)
-		preferredResolution := 1080 // Default
-		if len(validRecs) > 0 && validRecs[0].UserData != nil {
-			if ud, ok := validRecs[0].UserData.(interface{ GetPreferredResolution() string }); ok {
-				if v := ud.GetPreferredResolution(); v != "" {
-					if n, err := strconv.Atoi(v); err == nil && n > 0 {
-						preferredResolution = n
-					}
-				}
+	// Step 2: Re-sort the merged list using user's SortMethod
+	if contentType == "movie" && ts.cacheService != nil {
+		pipeline := ts.cacheService.GetFilteringPipeline()
+		if pipeline != nil {
+			// Convert to FilterRecord for sorting
+			filterRecords := make([]FilterRecord, 0, len(validRecs))
+			for _, r := range validRecs {
+				filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
 			}
-		}
 
-		// Sort movie records by quality (best first)
-		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
-		for _, r := range validRecs {
-			adapters = append(adapters, &streamRecordAdapter{r})
-		}
-		sorted := utils.SortByQualityScore(adapters, preferredResolution)
+			// Re-sort using pipeline (respects user's SortMethod)
+			options := PreCachingOptions()
+			options.ContentID = imdbID
+			options.ContentType = contentType
+			options.LogFiltering = false
 
-		// Convert back to StreamRecord slice
-		sortedRecs := make([]*StreamRecord, 0, len(sorted))
-		for _, adapter := range sorted {
-			if sa, ok := adapter.(*streamRecordAdapter); ok {
-				sortedRecs = append(sortedRecs, sa.r)
-			}
-		}
+			beforeSortCount := len(validRecs)
+			sortedRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, options)
 
-		// OPTIMIZATION: Fetch InfoHash for movies until we have pruneTopN records WITH InfoHash
-		// Process in order (best first) and stop once we have enough
-		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
-
-		// Count how many already have InfoHash before fetching
-		alreadyHaveInfoHash := 0
-		for _, r := range sortedRecs {
-			if r.Torrent != nil && r.Torrent.InfoHash != "" {
-				alreadyHaveInfoHash++
-			}
-		}
-		log.Infof("PersistResults: Starting InfoHash fetch for movie %s - %d records to process, %d already have InfoHash, target: %d",
-			imdbID, len(sortedRecs), alreadyHaveInfoHash, pruneTopN)
-
-		// Helper function to fetch InfoHash for a record
-		fetchInfoHash := func(r *StreamRecord) bool {
-			if r == nil || r.Torrent == nil {
-				log.Debugf("PersistResults.fetchInfoHash: Record or Torrent is nil")
-				return false
-			}
-			// Skip if already has InfoHash
-			if r.Torrent.InfoHash != "" {
-				return true
-			}
-			// Try cached InfoHash first (fast)
-			if ts.database != nil {
-				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
-					r.Torrent.InfoHash = cachedInfoHash
-					log.Debugf("PersistResults.fetchInfoHash: Found cached InfoHash for GID=%s", r.Torrent.GID)
-					return true
-				}
-			}
-			// Fetch from Prowlarr if available
-			prowlarrClient := r.Prowlarr
-			if prowlarrClient == nil {
-				prowlarrClient = ts.prowlarrClient
-			}
-			if prowlarrClient != nil {
-				enrichedTorrent, err := prowlarrClient.FetchInfoHash(r.Torrent)
-				if err == nil && enrichedTorrent.InfoHash != "" {
-					r.Torrent.InfoHash = enrichedTorrent.InfoHash
-					// Cache for future use
-					if ts.database != nil {
-						ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
-					}
-					log.Debugf("PersistResults.fetchInfoHash: Successfully fetched InfoHash from Prowlarr for GID=%s", r.Torrent.GID)
-					return true
-				} else if err != nil {
-					log.Debugf("PersistResults.fetchInfoHash: Prowlarr FetchInfoHash failed for GID=%s: %v", r.Torrent.GID, err)
+			// Convert back to StreamRecord
+			validRecs = make([]*StreamRecord, 0, len(sortedRecords))
+			typeConversionFailures := 0
+			for _, record := range sortedRecords {
+				if adapter, ok := record.(*streamRecordFilterAdapter); ok {
+					validRecs = append(validRecs, adapter.r)
 				} else {
-					log.Debugf("PersistResults.fetchInfoHash: Prowlarr FetchInfoHash returned empty InfoHash for GID=%s", r.Torrent.GID)
+					typeConversionFailures++
 				}
-			} else {
-				log.Debugf("PersistResults.fetchInfoHash: No Prowlarr client available for GID=%s", r.Torrent.GID)
 			}
-			return false
-		}
-
-		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
-			// Skip if already has InfoHash (from normalization or cache)
-			if sortedRecs[i].Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
-				log.Debugf("PersistResults: Record %d/%d already has InfoHash for movie %s", i+1, len(sortedRecs), imdbID)
-				continue
+			if typeConversionFailures > 0 {
+				log.Warnf("PersistResults: Failed to convert %d records back to StreamRecord after re-sorting for %s (type assertion failed)", typeConversionFailures, imdbID)
 			}
-
-			// Fetch InfoHash for this record
-			if fetchInfoHash(sortedRecs[i]) {
-				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
-				log.Debugf("PersistResults: Successfully fetched InfoHash for record %d/%d for movie %s", i+1, len(sortedRecs), imdbID)
-			} else {
-				log.Debugf("PersistResults: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for movie %s",
-					i+1, len(sortedRecs), sortedRecs[i].Torrent.GID, sortedRecs[i].Torrent.Title, imdbID)
+			if len(validRecs) != beforeSortCount {
+				log.Infof("PersistResults: Re-sorted %d records for %s, result: %d records (%d type conversion failures)", 
+					beforeSortCount, imdbID, len(validRecs), typeConversionFailures)
 			}
-			// If fetch failed, continue to next record
-		}
-
-		// Log InfoHash fetch results
-		fetchedCount := len(recordsWithInfoHash) - alreadyHaveInfoHash
-		log.Infof("PersistResults: InfoHash fetch complete for movie %s - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
-			imdbID, len(recordsWithInfoHash), alreadyHaveInfoHash, fetchedCount, len(sortedRecs)-len(recordsWithInfoHash))
-
-		if len(recordsWithInfoHash) == 0 {
-			// Enhanced diagnostic logging
-			prowlarrAvailable := ts.prowlarrClient != nil
-			log.Warnf("PersistResults: No records with InfoHash for movie %s - tried %d records, skipping persistence", imdbID, len(sortedRecs))
-			log.Warnf("PersistResults: Diagnostic - Prowlarr client available: %v, Database available: %v", prowlarrAvailable, ts.database != nil)
-			if len(sortedRecs) > 0 && sortedRecs[0].Torrent != nil {
-				// Check if Prowlarr client is set on records
-				hasProwlarrOnRecord := false
-				if sortedRecs[0].Prowlarr != nil {
-					hasProwlarrOnRecord = true
-				}
-				log.Warnf("PersistResults: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v",
-					sortedRecs[0].Torrent.GID, sortedRecs[0].Torrent.Title, sortedRecs[0].Torrent.InfoHash != "", hasProwlarrOnRecord)
+			if len(validRecs) == 0 {
+				log.Warnf("PersistResults: Re-sorting removed all records for %s (input had %d records, %d type conversion failures)", imdbID, len(sortedRecords), typeConversionFailures)
+				return 0, nil
 			}
-			return 0, nil
+			if len(validRecs) < len(sortedRecords) {
+				log.Warnf("PersistResults: Re-sorting reduced record count from %d to %d for %s (%d type conversion failures)", len(sortedRecords), len(validRecs), imdbID, typeConversionFailures)
+			}
 		}
-
-		// Build canonical records from records WITH InfoHash
-		canonical := make([]appmodel.CachedStreamRecord, 0, len(recordsWithInfoHash))
-		for _, r := range recordsWithInfoHash {
-			canonical = append(canonical, appmodel.CachedStreamRecord{
-				ContentType:    contentType,
-				ID:             imdbID,
-				Season:         season,
-				Episode:        episode,
-				BaseURL:        "",
-				RemoteAddress:  "",
-				MetaInfo:       r.MetaInfo,
-				TitleInfo:      r.TitleInfo,
-				Indexer:        r.Indexer,
-				Torrent:        r.Torrent,
-				SearchBySeason: r.SearchBySeason,
-			})
-		}
-
-		data, err := json.Marshal(canonical)
-		if err != nil {
-			return 0, err
-		}
-		title := canonical[0].MetaInfo.Name
-		// Year priority: metadata (from Cinemeta/Trakt/TMDB) > consensus (from torrent titles) > title extraction
-		// Consensus year is passed from caller if found during filtering
-		year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title, consensusYear)
-		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, year, data); err != nil {
-			log.Warnf("PersistResults: failed to persist %s: %v", cacheKey, err)
-			return 0, err
-		}
-		log.Infof("PersistResults: stored %d torrents with InfoHash under %s (target was %d, had %d total)",
-			len(canonical), cacheKey, pruneTopN, len(sortedRecs))
-
-		// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
-		return len(canonical), nil
 	}
 
-	// For non-movie content (series with season/episode), use original behavior
+	// Step 3: Prune to topN
+	beforePruneCount := len(validRecs)
+	if len(validRecs) > pruneTopN {
+		validRecs = validRecs[:pruneTopN]
+		log.Infof("PersistResults: Pruned from %d to top %d records for %s", beforePruneCount, pruneTopN, imdbID)
+	} else if len(validRecs) < pruneTopN {
+		log.Infof("PersistResults: Only %d records available (less than target %d) for %s", len(validRecs), pruneTopN, imdbID)
+	}
+
+	// Build canonical records from topN best overall (InfoHash already fetched before merging)
 	canonical := make([]appmodel.CachedStreamRecord, 0, len(validRecs))
 	for _, r := range validRecs {
 		cr := appmodel.CachedStreamRecord{
@@ -1002,10 +864,24 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	title := canonical[0].MetaInfo.Name
 	// Year for movies/series comes from metadata/Cinemeta (via IMDB ID), not from torrent titles
 	// Torrent year is parsed from torrent titles separately and compared during cleanup
-	year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title, 0)
+	year := ts.getYearForCaching(canonical[0].MetaInfo, imdbID, contentType, title, consensusYear)
 	err = ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, year, data)
 	if err != nil {
 		return 0, err
+	}
+	// Count how many actually have InfoHash
+	withInfoHashCount := 0
+	for _, cr := range canonical {
+		if cr.Torrent != nil && cr.Torrent.InfoHash != "" {
+			withInfoHashCount++
+		}
+	}
+	if withInfoHashCount < len(canonical) {
+		log.Warnf("PersistResults: stored %d torrents under %s (target was %d), but only %d have InfoHash (missing InfoHash: %d)", 
+			len(canonical), cacheKey, pruneTopN, withInfoHashCount, len(canonical)-withInfoHashCount)
+	} else {
+		log.Infof("PersistResults: stored %d torrents with InfoHash under %s (target was %d)",
+			len(canonical), cacheKey, pruneTopN)
 	}
 
 	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
@@ -1087,50 +963,6 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 	// Track total count of torrents stored across all episodes
 	var totalStored int
 
-	// Helper function to fetch InfoHash for a record
-	fetchInfoHash := func(r *StreamRecord) bool {
-		if r == nil || r.Torrent == nil {
-			log.Debugf("PersistResultsByEpisode.fetchInfoHash: Record or Torrent is nil")
-			return false
-		}
-		// Skip if already has InfoHash
-		if r.Torrent.InfoHash != "" {
-			return true
-		}
-		// Try cached InfoHash first (fast)
-		if ts.database != nil {
-			if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
-				r.Torrent.InfoHash = cachedInfoHash
-				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Found cached InfoHash for GID=%s", r.Torrent.GID)
-				return true
-			}
-		}
-		// Fetch from Prowlarr if available
-		prowlarrClient := r.Prowlarr
-		if prowlarrClient == nil {
-			prowlarrClient = ts.prowlarrClient
-		}
-		if prowlarrClient != nil {
-			enrichedTorrent, err := prowlarrClient.FetchInfoHash(r.Torrent)
-			if err == nil && enrichedTorrent.InfoHash != "" {
-				r.Torrent.InfoHash = enrichedTorrent.InfoHash
-				// Cache for future use
-				if ts.database != nil {
-					ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
-				}
-				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Successfully fetched InfoHash from Prowlarr for GID=%s", r.Torrent.GID)
-				return true
-			} else if err != nil {
-				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Prowlarr FetchInfoHash failed for GID=%s: %v", r.Torrent.GID, err)
-			} else {
-				log.Debugf("PersistResultsByEpisode.fetchInfoHash: Prowlarr FetchInfoHash returned empty InfoHash for GID=%s", r.Torrent.GID)
-			}
-		} else {
-			log.Debugf("PersistResultsByEpisode.fetchInfoHash: No Prowlarr client available for GID=%s", r.Torrent.GID)
-		}
-		return false
-	}
-
 	for k, recs := range groups {
 		// Skip ambiguous groups without explicit season+episode
 		if k.s <= 0 || k.e <= 0 {
@@ -1139,9 +971,105 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 
 		cacheKey := fmt.Sprintf("series_%s_%d_%d", imdbID, k.s, k.e)
 
-		// Merge existing cached torrents for this episode (if any) with newly found ones
-		// before applying filtering/pruning, so historical good torrents are not lost
-		// when indexers are offline or return worse results.
+		// Get pruneTopN configuration (applies per episode)
+		episodePruneTopN := pruneTopN
+		if ts.cacheService != nil {
+			if top, _, _ := ts.cacheService.getPruneConfigForCacheKey(cacheKey); top > 0 {
+				episodePruneTopN = top
+			}
+		}
+
+		// Step 1: Sort new torrents by user preference (before merging with existing)
+		// This ensures we fetch InfoHash for the best new torrents first
+		newRecsSorted := recs
+		if ts.cacheService != nil {
+			pipeline := ts.cacheService.GetFilteringPipeline()
+			if pipeline != nil {
+				// Convert to FilterRecord for pipeline sorting
+				filterRecords := make([]FilterRecord, 0, len(recs))
+				for _, r := range recs {
+					if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
+						continue
+					}
+					filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
+				}
+
+				// Sort new torrents by user's SortMethod (quality, size, seeders, resolution, date)
+				sortOptions := PreCachingOptions()
+				sortOptions.ContentID = BuildSeriesContentID(imdbID, k.s, k.e) // Use proper series ContentID format
+				sortOptions.ContentType = "series"
+				sortOptions.LogFiltering = false // Don't log for sorting-only operation
+
+				sortedFilterRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, sortOptions)
+
+				// Convert back to StreamRecord slice
+				newRecsSorted = make([]*StreamRecord, 0, len(sortedFilterRecords))
+				for _, record := range sortedFilterRecords {
+					if adapter, ok := record.(*streamRecordFilterAdapter); ok {
+						newRecsSorted = append(newRecsSorted, adapter.r)
+					}
+				}
+				log.Debugf("PersistResultsByEpisode: Sorted %d new torrents by user preference for %s S%02dE%02d", len(newRecsSorted), imdbID, k.s, k.e)
+			}
+		}
+
+		// Step 2: Fetch InfoHash for topN new torrents (starting from top, going down)
+		// Use the helper function from CacheRequestService pattern
+		newRecsWithInfoHash := make([]*StreamRecord, 0, episodePruneTopN)
+		processedAlreadyHad := 0
+		processedFetched := 0
+		processedFailed := 0
+
+		fetchInfoHash := func(r *StreamRecord) bool {
+			if r == nil || r.Torrent == nil {
+				return false
+			}
+			if r.Torrent.InfoHash != "" {
+				return true
+			}
+			if ts.database != nil {
+				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
+					r.Torrent.InfoHash = cachedInfoHash
+					return true
+				}
+			}
+			prowlarrClient := r.Prowlarr
+			if prowlarrClient == nil {
+				prowlarrClient = ts.prowlarrClient
+			}
+			if prowlarrClient != nil {
+				enrichedTorrent, err := prowlarrClient.FetchInfoHash(r.Torrent)
+				if err == nil && enrichedTorrent.InfoHash != "" {
+					r.Torrent.InfoHash = enrichedTorrent.InfoHash
+					if ts.database != nil {
+						ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
+					}
+					return true
+				}
+			}
+			return false
+		}
+
+		for i := 0; i < len(newRecsSorted) && len(newRecsWithInfoHash) < episodePruneTopN; i++ {
+			if newRecsSorted[i].Torrent != nil && newRecsSorted[i].Torrent.InfoHash != "" {
+				newRecsWithInfoHash = append(newRecsWithInfoHash, newRecsSorted[i])
+				processedAlreadyHad++
+				continue
+			}
+
+			if fetchInfoHash(newRecsSorted[i]) {
+				newRecsWithInfoHash = append(newRecsWithInfoHash, newRecsSorted[i])
+				processedFetched++
+			} else {
+				processedFailed++
+			}
+		}
+
+		log.Infof("PersistResultsByEpisode: Fetched InfoHash for top %d new torrents for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
+			episodePruneTopN, imdbID, k.s, k.e, len(newRecsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
+
+		// Step 3: Merge topN new torrents (with InfoHash) with existing cached torrents
+		recs = newRecsWithInfoHash // Use only topN new torrents with InfoHash for merging
 		if ts.database != nil {
 			if existingData, err := ts.database.GetTorrentResults(cacheKey); err == nil && len(existingData) > 0 {
 				var existingCanonical []appmodel.CachedStreamRecord
@@ -1174,121 +1102,205 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 					if existingFilteredCount > 0 {
 						log.Infof("PersistResultsByEpisode: Filtered out %d existing cached torrents with incorrect IMDB ID for %s", existingFilteredCount, cacheKey)
 					}
+					existingCount := len(merged)
+					existingWithInfoHash := 0
+					for _, cr := range existingCanonical {
+						if cr.Torrent != nil && cr.Torrent.InfoHash != "" {
+							existingWithInfoHash++
+						}
+					}
 					merged = append(merged, recs...)
-					recs = merged
-					log.Debugf("PersistResultsByEpisode: Merged %d existing torrents with %d new torrents for %s",
-						len(existingCanonical)-existingFilteredCount, len(recs)-(len(existingCanonical)-existingFilteredCount), cacheKey)
+
+					// Deduplicate merged records by InfoHash (preferred) or GID/Guid
+					// Prefer new records over existing ones by keeping the last occurrence of each key
+					// This ensures newly fetched data takes precedence during cache updates
+					keyToRecord := make(map[string]*StreamRecord)
+					recordsWithoutKey := make([]*StreamRecord, 0)
+					duplicateCount := 0
+
+					// Build map keeping last occurrence of each key (new records come after existing)
+					for _, r := range merged {
+						if r == nil || r.Torrent == nil {
+							continue
+						}
+
+						// Use InfoHash as primary key for deduplication (most reliable)
+						key := ""
+						if r.Torrent.InfoHash != "" {
+							key = strings.ToLower(r.Torrent.InfoHash)
+						} else if len(r.Torrent.GID) > 0 {
+							key = r.Torrent.GID.ToString()
+						} else if r.Torrent.Guid != "" {
+							key = r.Torrent.Guid
+						}
+
+						if key == "" {
+							// No key - add to separate list
+							recordsWithoutKey = append(recordsWithoutKey, r)
+							continue
+						}
+
+						if _, exists := keyToRecord[key]; exists {
+							// Duplicate found - replace with newer record (last occurrence wins)
+							duplicateCount++
+						}
+						// Always update to keep the last occurrence
+						keyToRecord[key] = r
+					}
+
+					// Build deduplicated list in original order (existing first, then new)
+					deduplicated := make([]*StreamRecord, 0, len(keyToRecord)+len(recordsWithoutKey))
+					newRecordsKept := 0
+					existingRecordsKept := 0
+					seenKeys := make(map[string]bool)
+
+					// Add existing records first (only if not replaced by new ones)
+					for i := 0; i < existingCount && i < len(merged); i++ {
+						r := merged[i]
+						if r == nil || r.Torrent == nil {
+							continue
+						}
+						key := ""
+						if r.Torrent.InfoHash != "" {
+							key = strings.ToLower(r.Torrent.InfoHash)
+						} else if len(r.Torrent.GID) > 0 {
+							key = r.Torrent.GID.ToString()
+						} else if r.Torrent.Guid != "" {
+							key = r.Torrent.Guid
+						}
+						if key != "" {
+							// Only add if this is the record we kept (last occurrence)
+							if keptRecord := keyToRecord[key]; keptRecord == r {
+								if !seenKeys[key] {
+									deduplicated = append(deduplicated, r)
+									existingRecordsKept++
+									seenKeys[key] = true
+								}
+							}
+						}
+					}
+
+					// Add new records (these replace any existing duplicates)
+					for i := existingCount; i < len(merged); i++ {
+						r := merged[i]
+						if r == nil || r.Torrent == nil {
+							continue
+						}
+						key := ""
+						if r.Torrent.InfoHash != "" {
+							key = strings.ToLower(r.Torrent.InfoHash)
+						} else if len(r.Torrent.GID) > 0 {
+							key = r.Torrent.GID.ToString()
+						} else if r.Torrent.Guid != "" {
+							key = r.Torrent.Guid
+						}
+						if key != "" {
+							// Only add if this is the record we kept (last occurrence)
+							if keptRecord := keyToRecord[key]; keptRecord == r {
+								if !seenKeys[key] {
+									deduplicated = append(deduplicated, r)
+									newRecordsKept++
+									seenKeys[key] = true
+								}
+							}
+						}
+					}
+
+					// Add records without keys at the end
+					deduplicated = append(deduplicated, recordsWithoutKey...)
+					for _, r := range recordsWithoutKey {
+						// Determine if it's existing or new by checking position in original merged array
+						for i, orig := range merged {
+							if orig == r {
+								if i < existingCount {
+									existingRecordsKept++
+								} else {
+									newRecordsKept++
+								}
+								break
+							}
+						}
+					}
+
+					recs = deduplicated
+					if duplicateCount > 0 {
+						log.Infof("PersistResultsByEpisode: Merged %d existing torrents (%d with InfoHash) with %d new torrents for %s S%02dE%02d, removed %d duplicates, kept %d existing + %d new = %d total unique",
+							len(existingCanonical)-existingFilteredCount, existingWithInfoHash, len(newRecsWithInfoHash), imdbID, k.s, k.e, duplicateCount, existingRecordsKept, newRecordsKept, len(recs))
+					} else {
+						log.Infof("PersistResultsByEpisode: Merged %d existing torrents (%d with InfoHash) with %d new torrents for %s S%02dE%02d, no duplicates, total unique: %d",
+							len(existingCanonical)-existingFilteredCount, existingWithInfoHash, len(newRecsWithInfoHash), imdbID, k.s, k.e, len(recs))
+					}
+				} else {
+					log.Infof("PersistResultsByEpisode: No existing torrents found in cache for %s S%02dE%02d, using %d new torrents", cacheKey, k.s, k.e, len(recs))
 				}
 			}
 		}
 
-		// Filter records for this episode (apply minSeeders)
-		validRecs := make([]*StreamRecord, 0, len(recs))
-
-		// Get per-entry minSeeders
-		_, _, entryMinSeeders := 0, -1.0, -1
+		// Step 4: Re-sort the merged list (existing + topN new) using user's SortMethod
+		validRecs := recs
 		if ts.cacheService != nil {
-			_, _, entryMinSeeders = ts.cacheService.getPruneConfigForCacheKey(cacheKey)
-			if entryMinSeeders < 0 {
-				entryMinSeeders = ts.cacheService.defaultMinSeeders
-			}
-		}
+			pipeline := ts.cacheService.GetFilteringPipeline()
+			if pipeline != nil {
+				// Convert to FilterRecord for sorting
+				filterRecords := make([]FilterRecord, 0, len(validRecs))
+				for _, r := range validRecs {
+					if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
+						continue
+					}
+					filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
+				}
 
-		for _, r := range recs {
-			if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
-				continue
-			}
-			// Apply minSeeders gating
-			if entryMinSeeders > 0 && int(r.Torrent.Seeders) < entryMinSeeders {
-				continue
-			}
-			validRecs = append(validRecs, r)
-		}
+				// Re-sort using pipeline (respects user's SortMethod)
+				options := PreCachingOptions()
+				options.ContentID = BuildSeriesContentID(imdbID, k.s, k.e) // Use proper series ContentID format
+				options.ContentType = "series"
+				options.LogFiltering = false
 
-		if len(validRecs) == 0 {
-			continue
-		}
+				beforeSortCount := len(validRecs)
+				sortedRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, options)
 
-		// Get preferred resolution from user config (if available in records)
-		preferredResolution := 1080 // Default
-		if len(validRecs) > 0 && validRecs[0].UserData != nil {
-			if ud, ok := validRecs[0].UserData.(interface{ GetPreferredResolution() string }); ok {
-				if v := ud.GetPreferredResolution(); v != "" {
-					if n, err := strconv.Atoi(v); err == nil && n > 0 {
-						preferredResolution = n
+				// Convert back to StreamRecord
+				validRecs = make([]*StreamRecord, 0, len(sortedRecords))
+				typeConversionFailures := 0
+				for _, record := range sortedRecords {
+					if adapter, ok := record.(*streamRecordFilterAdapter); ok {
+						validRecs = append(validRecs, adapter.r)
+					} else {
+						typeConversionFailures++
 					}
 				}
+				if typeConversionFailures > 0 {
+					log.Warnf("PersistResultsByEpisode: Failed to convert %d records back to StreamRecord after re-sorting for %s S%02dE%02d (type assertion failed)", typeConversionFailures, imdbID, k.s, k.e)
+				}
+				if len(validRecs) != beforeSortCount {
+					log.Infof("PersistResultsByEpisode: Re-sorted %d records for %s S%02dE%02d, result: %d records (%d type conversion failures)", 
+						beforeSortCount, imdbID, k.s, k.e, len(validRecs), typeConversionFailures)
+				}
+				if len(validRecs) == 0 {
+					log.Warnf("PersistResultsByEpisode: Re-sorting removed all records for %s S%02dE%02d (input had %d records, %d type conversion failures)", imdbID, k.s, k.e, len(sortedRecords), typeConversionFailures)
+					continue
+				}
+				if len(validRecs) < len(sortedRecords) {
+					log.Warnf("PersistResultsByEpisode: Re-sorting reduced record count from %d to %d for %s S%02dE%02d (%d type conversion failures)", len(sortedRecords), len(validRecs), imdbID, k.s, k.e, typeConversionFailures)
+				}
 			}
 		}
 
-		// Sort episode records by series quality score (prioritizes episode matching)
-		adapters := make([]utils.StreamRecordForSorting, 0, len(validRecs))
-		for _, r := range validRecs {
-			adapters = append(adapters, &episodeStreamRecordAdapter{r})
-		}
-		// Use SortBySeriesQualityScore for series episodes to prioritize exact episode matches
-		sorted := utils.SortBySeriesQualityScore(adapters, k.s, k.e, preferredResolution)
-
-		// Convert back to StreamRecord slice
-		sortedRecs := make([]*StreamRecord, 0, len(sorted))
-		for _, adapter := range sorted {
-			if sa, ok := adapter.(*episodeStreamRecordAdapter); ok {
-				sortedRecs = append(sortedRecs, sa.r)
-			}
+		// Step 5: Prune to topN
+		// Pipeline already sorted by user preference, so we just take topN
+		beforePruneCount := len(validRecs)
+		if len(validRecs) > episodePruneTopN {
+			validRecs = validRecs[:episodePruneTopN]
+			log.Infof("PersistResultsByEpisode: Pruned from %d to top %d records for %s S%02dE%02d", beforePruneCount, episodePruneTopN, imdbID, k.s, k.e)
+		} else if len(validRecs) < episodePruneTopN {
+			log.Infof("PersistResultsByEpisode: Only %d records available (less than target %d) for %s S%02dE%02d", len(validRecs), episodePruneTopN, imdbID, k.s, k.e)
 		}
 
-		// OPTIMIZATION: Fetch InfoHash for this episode until we have pruneTopN records WITH InfoHash
-		// Process in order (best first) and stop once we have enough
-		recordsWithInfoHash := make([]*StreamRecord, 0, pruneTopN)
-
-		// Count how many already have InfoHash before fetching
-		alreadyHaveInfoHash := 0
-		for _, r := range sortedRecs {
-			if r.Torrent != nil && r.Torrent.InfoHash != "" {
-				alreadyHaveInfoHash++
-			}
-		}
-		log.Infof("PersistResultsByEpisode: Starting InfoHash fetch for %s S%02dE%02d - %d records to process, %d already have InfoHash, target: %d",
-			imdbID, k.s, k.e, len(sortedRecs), alreadyHaveInfoHash, pruneTopN)
-
-		for i := 0; i < len(sortedRecs) && len(recordsWithInfoHash) < pruneTopN; i++ {
-			// Skip if already has InfoHash (from normalization or cache)
-			if sortedRecs[i].Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
-				log.Debugf("PersistResultsByEpisode: Record %d/%d already has InfoHash for %s S%02dE%02d", i+1, len(sortedRecs), imdbID, k.s, k.e)
-				continue
-			}
-
-			// Fetch InfoHash for this record
-			if fetchInfoHash(sortedRecs[i]) {
-				recordsWithInfoHash = append(recordsWithInfoHash, sortedRecs[i])
-				log.Debugf("PersistResultsByEpisode: Successfully fetched InfoHash for record %d/%d for %s S%02dE%02d", i+1, len(sortedRecs), imdbID, k.s, k.e)
-			} else {
-				log.Debugf("PersistResultsByEpisode: Failed to fetch InfoHash for record %d/%d (GID=%s, Title=%s) for %s S%02dE%02d",
-					i+1, len(sortedRecs), sortedRecs[i].Torrent.GID, sortedRecs[i].Torrent.Title, imdbID, k.s, k.e)
-			}
-			// If fetch failed, continue to next record
-		}
-
-		// Log InfoHash fetch results
-		fetchedCount := len(recordsWithInfoHash) - alreadyHaveInfoHash
-		log.Infof("PersistResultsByEpisode: InfoHash fetch complete for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
-			imdbID, k.s, k.e, len(recordsWithInfoHash), alreadyHaveInfoHash, fetchedCount, len(sortedRecs)-len(recordsWithInfoHash))
+		// Build canonical records from topN best overall (InfoHash already fetched earlier for new torrents)
+		recordsWithInfoHash := validRecs
 
 		if len(recordsWithInfoHash) == 0 {
-			// Enhanced diagnostic logging
-			prowlarrAvailable := ts.prowlarrClient != nil
-			log.Warnf("PersistResultsByEpisode: No records with InfoHash for %s S%02dE%02d - tried %d records, skipping persistence", imdbID, k.s, k.e, len(sortedRecs))
-			log.Warnf("PersistResultsByEpisode: Diagnostic - Prowlarr client available: %v, Database available: %v", prowlarrAvailable, ts.database != nil)
-			if len(sortedRecs) > 0 && sortedRecs[0].Torrent != nil {
-				// Check if Prowlarr client is set on records
-				hasProwlarrOnRecord := false
-				if sortedRecs[0].Prowlarr != nil {
-					hasProwlarrOnRecord = true
-				}
-				log.Warnf("PersistResultsByEpisode: Sample record - GID: %s, Title: %s, HasInfoHash: %v, HasProwlarrClient: %v",
-					sortedRecs[0].Torrent.GID, sortedRecs[0].Torrent.Title, sortedRecs[0].Torrent.InfoHash != "", hasProwlarrOnRecord)
-			}
+			log.Warnf("PersistResultsByEpisode: No records to persist for %s S%02dE%02d after filtering and merging", imdbID, k.s, k.e)
 			continue
 		}
 
@@ -1327,8 +1339,8 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, "series", year, data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {
-			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d, had %d total)",
-				len(canonical), cacheKey, pruneTopN, len(sortedRecs))
+			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d)",
+				len(canonical), cacheKey, episodePruneTopN)
 			totalStored += len(canonical)
 		}
 	}
@@ -1347,11 +1359,11 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 func parseSeasonEpisodeFallback(s string) (int, int) {
 	// Patterns: S01E02, 1x02, Season 1 Episode 2, S1 E2, Ep02 S01
 	reList := []string{
-		`(?i)S(\d{1,2})E(\d{1,2})`,
-		`(?i)(\d{1,2})x(\d{1,2})`,
-		`(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,2})`,
-		`(?i)S\s*(\d{1,2})\s*E\s*(\d{1,2})`,
-		`(?i)Ep(?:isode)?\s*(\d{1,2}).*S(?:eason)?\s*(\d{1,2})`,
+		`(?i)S(\d{1,2})E(\d{1,3})`,
+		`(?i)(\d{1,2})x(\d{1,3})`,
+		`(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,3})`,
+		`(?i)S\s*(\d{1,2})\s*E\s*(\d{1,3})`,
+		`(?i)Ep(?:isode)?\s*(\d{1,3}).*S(?:eason)?\s*(\d{1,2})`,
 	}
 	for _, pat := range reList {
 		re := regexp.MustCompile(pat)
@@ -1692,3 +1704,4 @@ func (ts *TorrentService) generateIndexerSignature(indexers []*prowlarr.Indexer)
 	// Create hash for compact signature
 	return fmt.Sprintf("%x", combined)[:16] // Use first 16 chars
 }
+

@@ -14,6 +14,7 @@ import (
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
+	"gitlab.com/dx616b/streamx/internal/titleparser"
 	"gitlab.com/dx616b/streamx/internal/utils"
 )
 
@@ -26,6 +27,39 @@ type CacheRequestService struct {
 	userData          UserDataInterface
 	filteringPipeline *FilteringPipeline
 	tmdbAPIKey        string // TMDB API key for looking up TMDB IDs
+}
+
+// streamRecordFilterAdapter adapts StreamRecord for FilterRecord interface (for FilteringPipeline sorting)
+type streamRecordFilterAdapter struct {
+	r           *StreamRecord
+	contentType string
+}
+
+func (a *streamRecordFilterAdapter) GetTorrent() *prowlarr.Torrent {
+	return a.r.Torrent
+}
+
+func (a *streamRecordFilterAdapter) GetTitleInfo() *titleparser.MetaInfo {
+	return a.r.TitleInfo
+}
+
+func (a *streamRecordFilterAdapter) GetContentType() string {
+	return a.contentType
+}
+
+func (a *streamRecordFilterAdapter) GetMetaInfoIMDB() uint {
+	if a.r.MetaInfo != nil {
+		return a.r.MetaInfo.IMDBID
+	}
+	return 0
+}
+
+func (a *streamRecordFilterAdapter) GetRequestedSeason() int {
+	return a.r.Season
+}
+
+func (a *streamRecordFilterAdapter) GetRequestedEpisode() int {
+	return a.r.Episode
 }
 
 // resolveYearForCaching enforces a best-effort year for validation:
@@ -52,6 +86,74 @@ func (s *CacheRequestService) resolveYearForCaching(imdbID, contentType, title s
 	}
 
 	return 0
+}
+
+// fetchInfoHashForTopN fetches InfoHash for topN records, returning only those with InfoHash
+// This is a reusable helper for fetching InfoHash before merging with existing cache
+func (s *CacheRequestService) fetchInfoHashForTopN(records []*StreamRecord, topN int, prowlarrClient *prowlarr.Prowlarr, db *database.Database) []*StreamRecord {
+	if len(records) == 0 || topN <= 0 {
+		return records
+	}
+
+	recordsWithInfoHash := make([]*StreamRecord, 0, topN)
+	processedAlreadyHad := 0
+	processedFetched := 0
+	processedFailed := 0
+
+	// Helper function to fetch InfoHash for a record
+	fetchInfoHash := func(r *StreamRecord) bool {
+		if r == nil || r.Torrent == nil {
+			return false
+		}
+		// Skip if already has InfoHash
+		if r.Torrent.InfoHash != "" {
+			return true
+		}
+		// Try cached InfoHash first (fast)
+		if db != nil {
+			if cachedInfoHash, err := db.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
+				r.Torrent.InfoHash = cachedInfoHash
+				return true
+			}
+		}
+		// Fetch from Prowlarr if available
+		client := r.Prowlarr
+		if client == nil {
+			client = prowlarrClient
+		}
+		if client != nil {
+			enrichedTorrent, err := client.FetchInfoHash(r.Torrent)
+			if err == nil && enrichedTorrent.InfoHash != "" {
+				r.Torrent.InfoHash = enrichedTorrent.InfoHash
+				// Cache for future use
+				if db != nil {
+					db.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
+				}
+				return true
+			}
+		}
+		return false
+	}
+
+	for i := 0; i < len(records) && len(recordsWithInfoHash) < topN; i++ {
+		if records[i].Torrent != nil && records[i].Torrent.InfoHash != "" {
+			recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+			processedAlreadyHad++
+			continue
+		}
+
+		if fetchInfoHash(records[i]) {
+			recordsWithInfoHash = append(recordsWithInfoHash, records[i])
+			processedFetched++
+		} else {
+			processedFailed++
+		}
+	}
+
+	log.Debugf("Cache Request: fetchInfoHashForTopN - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
+		len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
+
+	return recordsWithInfoHash
 }
 
 // SetUserData sets the global user data (defaults) for caching filters
@@ -503,6 +605,105 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 
 	// Convert back to StreamRecord format for persistence using unified conversion helper
 	filtered := CachedStreamRecordsToStreamRecords(filteredRecords, s.prowlarr)
+
+	// For movies and series with force refresh: sort by user preference, fetch InfoHash for topN, then merge with existing
+	// Flow: sort filtered -> fetch InfoHash for topN -> merge topN with existing -> re-sort merged -> keep topN
+	// For series: this is handled per-episode in PersistResultsByEpisode (group -> sort -> fetch InfoHash -> merge -> re-sort per episode)
+	// For movies: handle here (sort -> fetch InfoHash -> pass to PersistResults -> merge -> re-sort)
+	if contentType == "movie" && force && len(filtered) > 0 {
+		// Get pruneTopN configuration
+		pruneTopN := 5 // Default
+		if s.userData != nil {
+			if v := s.userData.GetPruneTopN(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					pruneTopN = n
+				}
+			}
+		}
+		if s.cacheService != nil {
+			cacheKey := fmt.Sprintf("movie_%s", imdbID)
+			if top, _, _ := s.cacheService.getPruneConfigForCacheKey(cacheKey); top > 0 {
+				pruneTopN = top
+			} else {
+				pruneTopN = s.cacheService.GetDefaultPruneTopN()
+			}
+		}
+
+		// Step 1: Sort filtered torrents by user preference (using FilteringPipeline which respects SortMethod)
+		// Convert to FilterRecord for pipeline sorting
+		filterRecords := make([]FilterRecord, 0, len(filtered))
+		for _, r := range filtered {
+			filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
+		}
+
+		// Use FilteringPipeline to sort by user's SortMethod (quality, size, seeders, resolution, date)
+		if s.filteringPipeline != nil {
+			sortOptions := PreCachingOptions()
+			sortOptions.ContentID = imdbID
+			sortOptions.ContentType = contentType
+			sortOptions.LogFiltering = false // Don't log for sorting-only operation
+			
+			sortedFilterRecords := s.filteringPipeline.ApplyQualityScoringAndSorting(filterRecords, sortOptions)
+			
+			// Convert back to StreamRecord slice
+			sortedNew := make([]*StreamRecord, 0, len(sortedFilterRecords))
+			for _, record := range sortedFilterRecords {
+				if adapter, ok := record.(*streamRecordFilterAdapter); ok {
+					sortedNew = append(sortedNew, adapter.r)
+				}
+			}
+			filtered = sortedNew
+			log.Debugf("Cache Request: Sorted %d filtered torrents by user preference (SortMethod from config)", len(filtered))
+		} else {
+			// Fallback to quality score sorting if pipeline not available
+			preferredResolution := 1080 // Default
+			if s.userData != nil {
+				if v := s.userData.GetPreferredResolution(); v != "" {
+					if n, err := strconv.Atoi(v); err == nil && n > 0 {
+						preferredResolution = n
+					}
+				}
+			}
+			adapters := make([]utils.StreamRecordForSorting, 0, len(filtered))
+			for _, r := range filtered {
+				adapters = append(adapters, &streamRecordAdapter{r})
+			}
+			sorted := utils.SortByQualityScore(adapters, preferredResolution)
+			sortedNew := make([]*StreamRecord, 0, len(sorted))
+			for _, adapter := range sorted {
+				if sa, ok := adapter.(*streamRecordAdapter); ok {
+					sortedNew = append(sortedNew, sa.r)
+				}
+			}
+			filtered = sortedNew
+			log.Debugf("Cache Request: Sorted %d filtered torrents by quality score (fallback, pipeline not available)", len(filtered))
+		}
+
+		// Step 2: Fetch InfoHash for topN new torrents (starting from top, going down)
+		log.Infof("Cache Request: Fetching InfoHash for top %d new torrents (sorted by user preference) before merging for %s", pruneTopN, title)
+		newWithInfoHash := s.fetchInfoHashForTopN(filtered, pruneTopN, s.prowlarr, s.database)
+		
+		// Step 3: Pass only topN new torrents (with InfoHash) to PersistResults for merging with existing
+		// PersistResults will merge with existing, re-sort using user preferences, and keep topN best overall
+		if len(newWithInfoHash) > 0 {
+			filtered = newWithInfoHash
+			// Count how many actually have InfoHash (some might have already had it)
+			withInfoHashCount := 0
+			for _, r := range newWithInfoHash {
+				if r != nil && r.Torrent != nil && r.Torrent.InfoHash != "" {
+					withInfoHashCount++
+				}
+			}
+			log.Infof("Cache Request: Passing %d new torrents to PersistResults (%d with InfoHash, target was %d)", 
+				len(newWithInfoHash), withInfoHashCount, pruneTopN)
+		} else {
+			log.Warnf("Cache Request: Failed to fetch InfoHash for any new torrents for %s, proceeding with all %d filtered torrents", title, len(filtered))
+		}
+	} else if contentType == "series" && force && len(filtered) > 0 {
+		// For series: pass all filtered torrents to PersistResultsByEpisode
+		// PersistResultsByEpisode will handle per-episode: group -> sort -> fetch InfoHash for topN -> merge -> re-sort -> keep topN
+		log.Debugf("Cache Request: For series, passing all %d filtered torrents to PersistResultsByEpisode for per-episode processing", len(filtered))
+	}
 
 	// IMDB ID is required (validated earlier) - use it directly
 	// No fallback to torrent extraction - IMDB ID must be provided in request

@@ -42,8 +42,8 @@ var seriesNonWord = regexp.MustCompile(`[^a-zA-Z0-9]+`)
 
 // Common regexes for season/episode extraction (case-insensitive)
 var (
-	reSxEy               = regexp.MustCompile(`(?i)S(\d{1,2})[ ._-]?E(\d{1,2})`)
-	reSeasonEpisodeWords = regexp.MustCompile(`(?i)season[ ._-]?(\d{1,2})[\s,:;-]+episode[ ._-]?(\d{1,2})`)
+	reSxEy               = regexp.MustCompile(`(?i)S(\d{1,2})[ ._-]?E(\d{1,3})`)
+	reSeasonEpisodeWords = regexp.MustCompile(`(?i)season[ ._-]?(\d{1,2})[\s,:;-]+episode[ ._-]?(\d{1,3})`)
 	reSeasonOnly         = regexp.MustCompile(`(?i)season[ ._-]?(\d{1,2})`)
 )
 

@@ -42,7 +42,7 @@ var (
 		matchAndSetAudio(`(?i)AAC(?:[. ]?2[. ]0)?`, "aac"),
 		parseContainer(`(?i)\b(MKV|AVI|MP4)\b`),
 		parse3D(`(?i)\b((3D))\b`),
-		parseSeasonAndEpisode(`(?i)S(\d{2})-?E(\d{2})`),
+		parseSeasonAndEpisode(`(?i)S(\d{2})-?E(\d{1,3})`),
 		parseMultiSeason(`(?i)S(\d{2})\s*(?:to|-)?\s*S(\d{2})`),
 		parseMultiSeason(`(?i)\bseason\s+(\d{1,2})[\s-]+(\d{1,2})\b`),
 		parseSingleSeason(`(?i)\bs(\d{2})\b`),
@@ -306,7 +306,7 @@ func parseSingleSeason(pattern string) func(string, *MetaInfo) int {
 func parseLanguage(pattern string) func(string, *MetaInfo) int {
 	compiled := regexp.MustCompile(pattern)
 	return func(title string, mi *MetaInfo) int {
-		return findValue(&mi.Quality, title, compiled)
+		return findValue(&mi.Language, title, compiled)
 	}
 }
 

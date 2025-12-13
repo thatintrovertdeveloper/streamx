@@ -343,9 +343,9 @@ func (s *EpisodeDiscoveryService) extractEpisodesFromResults(seriesID string, se
 func (s *EpisodeDiscoveryService) extractEpisodeNumberFromTitle(title string, season int) int {
 	// Common episode patterns
 	patterns := []string{
-		fmt.Sprintf(`(?i)S%02dE(\d{1,2})`, season),                  // S01E01, S01E1
-		fmt.Sprintf(`(?i)Season\s*%d.*Episode\s*(\d{1,2})`, season), // Season 1 Episode 1
-		fmt.Sprintf(`(?i)%d\.(\d{1,2})`, season),                    // 1.1, 1.01
+		fmt.Sprintf(`(?i)S%02dE(\d{1,3})`, season),                  // S01E01, S01E1, S01E010
+		fmt.Sprintf(`(?i)Season\s*%d.*Episode\s*(\d{1,3})`, season), // Season 1 Episode 1
+		fmt.Sprintf(`(?i)%d\.(\d{1,3})`, season),                    // 1.1, 1.01, 1.010
 	}
 
 	for _, pattern := range patterns {
@@ -367,7 +367,7 @@ func (s *EpisodeDiscoveryService) extractQuality(title string) string {
 
 	// Priority order for quality
 	if metaInfo.Resolution > 0 {
-		return fmt.Sprintf("%dp", metaInfo.Resolution)
+		return utils.FormatResolution(metaInfo.Resolution)
 	}
 
 	if metaInfo.Quality != "" {
@@ -1285,7 +1285,7 @@ func (s *EpisodeDiscoveryService) ConvertAmbiguousCacheEntries(seriesID string) 
 
 // parseSeasonEpisodeFromString tries common SxxEyy patterns in a free-form string
 func parseSeasonEpisodeFromString(s string) (int, int) {
-	reList := []string{`(?i)S(\d{1,2})E(\d{1,2})`, `(?i)(\d{1,2})x(\d{1,2})`, `(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,2})`, `(?i)S\s*(\d{1,2})\s*E\s*(\d{1,2})`}
+	reList := []string{`(?i)S(\d{1,2})E(\d{1,3})`, `(?i)(\d{1,2})x(\d{1,3})`, `(?i)Season\s*(\d{1,2}).*Episode\s*(\d{1,3})`, `(?i)S\s*(\d{1,2})\s*E\s*(\d{1,3})`}
 	for _, pat := range reList {
 		re := regexp.MustCompile(pat)
 		if m := re.FindStringSubmatch(s); len(m) >= 3 {

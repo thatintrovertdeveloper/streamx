@@ -130,10 +130,10 @@ export function parseTorrentTitle(fullTitle: string): ParsedTorrentTitle {
 
   // Extract season and episode
   const seasonEpisodePatterns = [
-    /S(\d{1,2})E(\d{1,2})/gi,  // S01E01
-    /S(\d{1,2})\s*E(\d{1,2})/gi, // S01 E01
-    /(\d{1,2})x(\d{1,2})/gi,    // 1x01
-    /Season\s+(\d{1,2})\s+Episode\s+(\d{1,2})/gi, // Season 1 Episode 01
+    /S(\d{1,2})E(\d{1,3})/gi,  // S01E01, S01E010
+    /S(\d{1,2})\s*E(\d{1,3})/gi, // S01 E01, S01 E010
+    /(\d{1,2})x(\d{1,3})/gi,    // 1x01, 1x010
+    /Season\s+(\d{1,2})\s+Episode\s+(\d{1,3})/gi, // Season 1 Episode 01, Season 1 Episode 010
   ]
 
   for (const pattern of seasonEpisodePatterns) {

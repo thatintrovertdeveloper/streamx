@@ -18,7 +18,6 @@ interface DataTableProps {
   sortKey?: 'title' | 'type' | 'torrents' | 'date'
   sortDir?: 'asc' | 'desc'
   onDelete?: (cacheKey: string) => Promise<void>
-  onRefresh?: (cacheKey: string) => Promise<void>
   onRenew?: (row: CombinedRow) => Promise<void>
 }
 
@@ -28,7 +27,6 @@ interface TorrentRowProps {
   onToggleSelection: (row: CombinedRow, checked: boolean) => void
   disableInteractions?: boolean
   onDelete?: (cacheKey: string) => Promise<void>
-  onRefresh?: (cacheKey: string) => Promise<void>
   onRenew?: (row: CombinedRow) => Promise<void>
 }
 
@@ -73,10 +71,10 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
       // Transform raw torrents to match TraktSearchTab format
       // Handle both formats: direct format and Torrent/TitleInfo format
       const formattedTorrents: any[] = rawTorrents.map((t: any) => {
-        const torrentTitle = t.Torrent?.title || t.title || 'Unknown'
+        const torrentTitle = t.Torrent?.title || t.title || ''
         const torrentSeeders = t.Torrent?.seeders || t.seeders || 0
         const torrentSize = t.Torrent?.size || t.size || 0
-        const torrentIndexer = t.Torrent?.indexer || t.indexer || 'Unknown'
+        const torrentIndexer = t.Torrent?.indexer || t.indexer || ''
         const titleInfo = t.TitleInfo || {}
         
         return {
@@ -91,10 +89,10 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
             downloadUrl: t.Torrent?.downloadUrl || t.downloadUrl
           },
           TitleInfo: {
-            Quality: titleInfo.Quality || t.quality || 'Unknown',
+            Quality: titleInfo.Quality || t.quality || '',
             Resolution: titleInfo.Resolution || t.resolution,
-            Codec: titleInfo.Codec || 'Unknown',
-            Audio: titleInfo.Audio || 'Unknown'
+            Codec: titleInfo.Codec || '',
+            Audio: titleInfo.Audio || ''
           }
         }
       })
@@ -209,7 +207,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                 </thead>
                 <tbody>
                   {torrents.map((torrent: any, index: number) => {
-                    let fullTitle = torrent.Torrent?.title || 'Unknown'
+                    let fullTitle = torrent.Torrent?.title || ''
                     
                     // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
                     if (torrent.Torrent?.magnetUrl) {
@@ -227,7 +225,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                     }
                     
                     // Fallback to downloadUrl file parameter
-                    if (torrent.Torrent?.downloadUrl && fullTitle === (torrent.Torrent?.title || 'Unknown')) {
+                    if (torrent.Torrent?.downloadUrl && fullTitle === (torrent.Torrent?.title || '')) {
                       try {
                         const fileMatch = torrent.Torrent.downloadUrl.match(/file=([^&]+)/)
                         if (fileMatch) {
@@ -322,10 +320,14 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                           return
                         }
 
-                        // Delete the torrent
+                        // Delete the torrent - only send infoHash if available (magnetUrl is too long for query string)
                         const params = new URLSearchParams()
-                        if (infoHash) params.append('infoHash', infoHash)
-                        if (magnet) params.append('magnetUrl', magnet)
+                        if (infoHash) {
+                          params.append('infoHash', infoHash)
+                        } else if (magnet) {
+                          // Only use magnetUrl if infoHash is not available
+                          params.append('magnetUrl', magnet)
+                        }
 
                         await api.delete(`/api/cache/item/${encodeURIComponent(cacheKey)}/torrent?${params.toString()}`)
 
@@ -353,7 +355,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
                           {torrent.Torrent?.seeders || 0}
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
-                          {displayResolution ? `${displayResolution}p` : 'Unknown'}
+                          {displayResolution ? `${displayResolution}p` : ''}
                         </td>
                         <td style={{ padding: '10px', textAlign: 'center' }}>
                           {torrent.Torrent?.indexer}
@@ -411,7 +413,7 @@ function EpisodeRow({ episode, isExpanded, onToggle }: EpisodeRowProps) {
   )
 }
 
-function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, onDelete, onRefresh, onRenew }: TorrentRowProps) {
+function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, onDelete, onRenew }: TorrentRowProps) {
   const { showNotification } = useNotifications()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -510,7 +512,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
           const episode = parts.length >= 4 ? parseInt(parts[3] || '0') : 0
 
               // Extract title from either direct format or Torrent.TitleInfo format
-              let torrentTitle = t.Torrent?.title || t.title || 'Unknown'
+              let torrentTitle = t.Torrent?.title || t.title || ''
 
               // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
               if (t.magnetUrl) {
@@ -528,7 +530,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
               }
 
               // Fallback to downloadUrl file parameter
-              if (t.downloadUrl && torrentTitle === (t.Torrent?.title || t.title || 'Unknown')) {
+              if (t.downloadUrl && torrentTitle === (t.Torrent?.title || t.title || '')) {
                 try {
                   const fileMatch = t.downloadUrl.match(/file=([^&]+)/)
                   if (fileMatch) {
@@ -551,7 +553,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
 
               const torrentSeeders = t.Torrent?.seeders || t.seeders || 0
               const torrentSize = t.Torrent?.size || t.size || 0
-              const torrentIndexer = t.Torrent?.indexer || t.indexer || 'Unknown'
+              const torrentIndexer = t.Torrent?.indexer || t.indexer || ''
 
           return {
                 id: `${ep.cache_key}-${index}`,
@@ -559,7 +561,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                 size: torrentSize,
                 seeders: torrentSeeders,
                 leechers: t.Torrent?.Peers || t.leechers || 0,
-                quality: 'Unknown', // Will be parsed below
+                quality: '', // Will be parsed below
                 resolution: null, // Will be parsed below
                 indexer: torrentIndexer,
                 magnetUrl: t.Torrent?.magnetUrl || t.magnetUrl,
@@ -608,7 +610,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
           }
 
           // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
-          const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+          const displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== '')
             ? backendQuality
             : parsed.quality
 
@@ -664,7 +666,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
       // Handle both formats: direct format and Torrent/TitleInfo format
       const formattedTorrents: TorrentDetail[] = rawTorrents.map((t: any, index: number) => {
         // Extract title from either direct format or Torrent.TitleInfo format
-        let torrentTitle = t.Torrent?.title || t.title || 'Unknown'
+        let torrentTitle = t.Torrent?.title || t.title || ''
         
         // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
         // The title field might be shortened, but magnet/downloadUrl has the full title with year/quality
@@ -683,7 +685,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
         }
         
         // Fallback to downloadUrl file parameter
-        if (t.downloadUrl && torrentTitle === (t.Torrent?.title || t.title || 'Unknown')) {
+        if (t.downloadUrl && torrentTitle === (t.Torrent?.title || t.title || '')) {
           try {
             const fileMatch = t.downloadUrl.match(/file=([^&]+)/)
             if (fileMatch) {
@@ -699,11 +701,11 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
         
         const torrentSeeders = t.Torrent?.seeders || t.seeders || 0
         const torrentSize = t.Torrent?.size || t.size || 0
-        const torrentIndexer = t.Torrent?.indexer || t.indexer || 'Unknown'
+        const torrentIndexer = t.Torrent?.indexer || t.indexer || ''
         
         // Extract quality/resolution from TitleInfo if available
         const titleInfo = t.TitleInfo || {}
-        const quality = titleInfo.Quality || t.quality || 'Unknown'
+        const quality = titleInfo.Quality || t.quality || ''
         const resolution = titleInfo.Resolution || t.resolution || null
 
         // Parse year from torrent title
@@ -865,28 +867,6 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                 Delete
               </button>
             )}
-            {onRefresh && row.key && (
-              <button
-                onClick={async (e) => {
-                  e.stopPropagation()
-                  try {
-                    await onRefresh(row.key)
-                  } catch (error: any) {
-                    // Error already handled in handler
-                  }
-                }}
-                className="btn btn-sm btn-warning"
-                style={{ 
-                  fontSize: '13px', 
-                  padding: '6px 12px',
-                  whiteSpace: 'nowrap'
-                }}
-                title="Force Refresh Cache Key"
-                disabled={disableInteractions}
-              >
-                Refresh
-              </button>
-            )}
             {onRenew && row.imdb_id && (
               <button
                 onClick={async (e) => {
@@ -903,7 +883,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                   padding: '6px 12px',
                   whiteSpace: 'nowrap'
                 }}
-                title="Renew Torrents from Indexers"
+                title="Renew torrents: Query indexers for new torrents, merge with existing, re-filter/re-sort, keep best"
                 disabled={disableInteractions}
               >
                 Renew
@@ -1039,7 +1019,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                             }
 
                             // Get full title from torrent
-                            let fullTitle = torrent.title || 'Unknown'
+                            let fullTitle = torrent.title || ''
                             
                             // Try to get full title from magnet URL (dn parameter) or downloadUrl file parameter
                             if (torrent.magnetUrl) {
@@ -1057,7 +1037,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                             }
                             
                             // Fallback to downloadUrl file parameter
-                            if (torrent.downloadUrl && fullTitle === (torrent.title || 'Unknown')) {
+                            if (torrent.downloadUrl && fullTitle === (torrent.title || '')) {
                               try {
                                 const fileMatch = torrent.downloadUrl.match(/file=([^&]+)/)
                                 if (fileMatch) {
@@ -1087,7 +1067,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                               displayTitle = `${fullTitle} (${parsed.year})`
                             }
                             let displayResolution = null
-                            let displayQuality = 'Unknown'
+                            let displayQuality = ''
 
                             // Use torrent quality and resolution info
                             const backendQuality = torrent.quality
@@ -1109,7 +1089,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                             }
                             
                             // Use backend quality only if it's not a resolution pattern, otherwise use parsed quality
-                            displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== 'Unknown')
+                            displayQuality = (backendQuality && !isBackendQualityResolution && backendQuality !== '')
                               ? backendQuality
                               : parsed.quality
                             
@@ -1162,10 +1142,14 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                                   return
                                 }
 
-                                // Delete the torrent
+                                // Delete the torrent - only send infoHash if available (magnetUrl is too long for query string)
                                 const params = new URLSearchParams()
-                                if (infoHash) params.append('infoHash', infoHash)
-                                if (magnet) params.append('magnetUrl', magnet)
+                                if (infoHash) {
+                                  params.append('infoHash', infoHash)
+                                } else if (magnet) {
+                                  // Only use magnetUrl if infoHash is not available
+                                  params.append('magnetUrl', magnet)
+                                }
 
                                 await api.delete(`/api/cache/item/${encodeURIComponent(cacheKey)}/torrent?${params.toString()}`)
 
@@ -1244,7 +1228,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
                                   {displayQuality}
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center', color: getResolutionColor(displayResolution) }}>
-                                  {displayResolution ? `${displayResolution}p` : 'Unknown'}
+                                  {displayResolution ? `${displayResolution}p` : ''}
                                 </td>
                                 <td style={{ padding: '10px', textAlign: 'center' }}>
                                   {torrent.indexer}
@@ -1318,7 +1302,6 @@ export default function DataTable({
   sortKey,
   sortDir,
   onDelete,
-  onRefresh,
   onRenew
 }: DataTableProps) {
   const selectedCount = Object.keys(selected).length
@@ -1484,7 +1467,6 @@ export default function DataTable({
                   onToggleSelection={onToggleSelection}
                   disableInteractions={disableInteractions}
                   onDelete={onDelete}
-                  onRefresh={onRefresh}
                   onRenew={onRenew}
                 />
               ))}

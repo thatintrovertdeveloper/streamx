@@ -75,6 +75,20 @@ func convertSQLToPostgres(query string) string {
 	return result.String()
 }
 
+// formatQualityFromTitleInfo formats quality string from TitleInfo, prioritizing resolution over quality string
+func formatQualityFromTitleInfo(titleInfo *titleparser.MetaInfo) string {
+	if titleInfo == nil {
+		return ""
+	}
+	if titleInfo.Resolution > 0 {
+		return utils.FormatResolution(titleInfo.Resolution)
+	}
+	if titleInfo.Quality != "" {
+		return strings.ToUpper(titleInfo.Quality)
+	}
+	return ""
+}
+
 func publishCacheEvent(eventName string, payload interface{}) {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -1844,11 +1858,11 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 	for _, record := range cachedRecords {
 		// Initialize torrent with defaults
 		formattedTorrent := fiber.Map{
-			"title":       "Unknown",
+			"title":       "",
 			"seeders":     0,
 			"size":        0,
-			"indexer":     "Unknown",
-			"quality":     "Unknown",
+			"indexer":     "",
+			"quality":     "",
 			"magnetUrl":   "",
 			"downloadUrl": "",
 			"infoHash":    "",
@@ -1879,11 +1893,7 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		}
 
 		if record.TitleInfo != nil {
-			if record.TitleInfo.Resolution > 0 {
-				formattedTorrent["quality"] = fmt.Sprintf("%.0fp", record.TitleInfo.Resolution)
-			} else if record.TitleInfo.Quality != "" {
-				formattedTorrent["quality"] = strings.ToUpper(record.TitleInfo.Quality)
-			}
+			formattedTorrent["quality"] = formatQualityFromTitleInfo(record.TitleInfo)
 		}
 
 		if record.Indexer != nil && record.Indexer.Name != "" {
@@ -2077,11 +2087,11 @@ PARSE_TORRENTS:
 	var formattedTorrents []fiber.Map
 	for _, record := range cachedRecords {
 		t := fiber.Map{
-			"title":       "Unknown",
+			"title":       "",
 			"seeders":     0,
 			"size":        0,
-			"indexer":     "Unknown",
-			"quality":     "Unknown",
+			"indexer":     "",
+			"quality":     "",
 			"magnetUrl":   "",
 			"downloadUrl": "",
 			"infoHash":    "",
@@ -2131,11 +2141,7 @@ PARSE_TORRENTS:
 		}
 		
 		if record.TitleInfo != nil {
-			if record.TitleInfo.Resolution > 0 {
-				t["quality"] = fmt.Sprintf("%.0fp", record.TitleInfo.Resolution)
-			} else if record.TitleInfo.Quality != "" {
-				t["quality"] = strings.ToUpper(record.TitleInfo.Quality)
-			}
+			t["quality"] = formatQualityFromTitleInfo(record.TitleInfo)
 		}
 		
 		if record.Indexer != nil && record.Indexer.Name != "" {
@@ -2251,10 +2257,65 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 	var imdbID, title, contentType string
 	err := h.database.QueryRow(convertSQLToPostgres(`SELECT imdb_id, title, content_type FROM torrent_cache WHERE cache_key = ? AND scope = 'global'`), cacheKey).Scan(&imdbID, &title, &contentType)
 	if err != nil {
+		// Fallback: for series, try to find the episode cache entry containing this torrent
+		parts := strings.Split(cacheKey, "_")
+		if len(parts) >= 2 {
+			detectedContentType := parts[0]
+			detectedIMDBID := h.normalizeIMDBID(parts[1])
+			if detectedContentType == "series" && detectedIMDBID != "" {
+				// Search all episode cache entries for this series to find the one containing the torrent
+				query := convertSQLToPostgres(`SELECT cache_key, imdb_id, title, content_type, torrents FROM torrent_cache WHERE imdb_id = ? AND content_type = 'series' AND scope = 'global'`)
+				rows, err2 := h.database.Query(query, detectedIMDBID)
+				if err2 == nil {
+					defer rows.Close()
+					for rows.Next() {
+						var foundCacheKey, foundIMDBID, foundTitle, foundContentType string
+						var torrentsData []byte
+						if err3 := rows.Scan(&foundCacheKey, &foundIMDBID, &foundTitle, &foundContentType, &torrentsData); err3 == nil {
+							// Check if this cache entry contains the torrent we want to delete
+							arr, parseErr := h.unmarshalTorrentArray(torrentsData)
+							if parseErr == nil {
+								for _, raw := range arr {
+									rec, _ := raw.(map[string]interface{})
+									tor, _ := rec["Torrent"].(map[string]interface{})
+									if tor != nil {
+										match := false
+										if guid != "" {
+											if g, ok := tor["guid"].(string); ok && strings.EqualFold(g, guid) {
+												match = true
+											}
+										}
+										if !match && infoHash != "" {
+											if ih, ok := tor["infoHash"].(string); ok && strings.EqualFold(ih, infoHash) {
+												match = true
+											}
+										}
+										if !match && magnetUrl != "" {
+											if mu, ok := tor["magnetUrl"].(string); ok && mu == magnetUrl {
+												match = true
+											}
+										}
+										if match {
+											// Found the cache entry containing this torrent, use it
+											cacheKey = foundCacheKey
+											imdbID = foundIMDBID
+											title = foundTitle
+											contentType = foundContentType
+											goto FOUND_CACHE_ENTRY
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 		log.Errorf("Cache UI: Delete torrent - cache item not found: %v", err)
 		return c.Status(404).JSON(fiber.Map{"error": "cache item not found"})
 	}
 
+FOUND_CACHE_ENTRY:
 	// Load payload
 	data, err := h.database.GetTorrentResults(cacheKey)
 	if err != nil {
@@ -2276,12 +2337,12 @@ func (h *CacheUIHandler) HandleDeleteCacheItemTorrent(c *fiber.Ctx) error {
 		match := false
 		if tor != nil {
 			if guid != "" {
-				if g, ok := tor["guid"].(string); ok && g == guid {
+				if g, ok := tor["guid"].(string); ok && strings.EqualFold(g, guid) {
 					match = true
 				}
 			}
 			if !match && infoHash != "" {
-				if ih, ok := tor["infoHash"].(string); ok && ih == infoHash {
+				if ih, ok := tor["infoHash"].(string); ok && strings.EqualFold(ih, infoHash) {
 					match = true
 				}
 			}

@@ -367,15 +367,15 @@ export default function TraktSearchTab() {
         content_type: item.type === 'series' ? 'series' : 'movie',
         year: item.year,
       }
-      const result = await api.post('/api/cache/request', body)
+      const result = await api.post('/api/cache/refresh', body)
       return result
     },
     onSuccess: () => {
-      showNotification('success', `Submitted cache request successfully`)
+      showNotification('success', `Renewing torrents: querying indexers, merging with existing, and keeping best (runs in background)`)
       setSelectedItems(new Set())
     },
     onError: (error: any) => {
-      const message = error?.response?.data?.error || error?.message || 'Failed to submit cache request'
+      const message = error?.response?.data?.error || error?.message || 'Failed to renew torrents'
       showNotification('error', message)
     },
   })
@@ -428,17 +428,17 @@ export default function TraktSearchTab() {
           content_type: item.type === 'series' ? 'series' : 'movie',
           year: item.year,
         }
-        const result = await api.post('/api/cache/request', body)
+        const result = await api.post('/api/cache/refresh', body)
         results.push(result)
       }
       return results.length
     },
     onSuccess: (count) => {
-      showNotification('success', `Submitted cache request for ${count} item(s)`)
+      showNotification('success', `Renewing torrents for ${count} item(s): querying indexers, merging with existing, and keeping best (runs in background)`)
       setSelectedItems(new Set())
     },
     onError: (error: any) => {
-      const message = error?.response?.data?.error || error?.message || 'Failed to submit cache request'
+      const message = error?.response?.data?.error || error?.message || 'Failed to renew torrents'
       showNotification('error', message)
     },
   })
@@ -528,11 +528,11 @@ export default function TraktSearchTab() {
   }
 
   const getCacheButtonText = (item: TraktResult) => {
-    return item.has_cache ? 'Already Cached' : 'Pre-cache'
+    return item.has_cache ? 'Renew' : 'Pre-cache'
   }
 
   const getCacheButtonClass = (item: TraktResult) => {
-    return item.has_cache ? 'btn-secondary' : 'btn-success'
+    return item.has_cache ? 'btn-info' : 'btn-success' // Blue for Renew (cached), Green for Pre-cache (not cached)
   }
 
   // Cache status badges are no longer shown in the UI
@@ -614,7 +614,7 @@ export default function TraktSearchTab() {
             <button
               type="button"
               onClick={() => cacheMutation.mutate(item)}
-              disabled={!item.imdb_id || cacheMutation.isPending || item.has_cache}
+              disabled={!item.imdb_id || cacheMutation.isPending}
               className={`btn btn-sm ${getCacheButtonClass(item)}`}
             >
               {getCacheButtonText(item)}

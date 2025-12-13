@@ -151,7 +151,7 @@ func (fp *FilteringPipeline) ProcessTorrents(
 
 	// Step 3: Apply quality scoring and sorting
 	if len(records) > 0 {
-		records = fp.applyQualityScoringAndSorting(records, options)
+		records = fp.ApplyQualityScoringAndSorting(records, options)
 	}
 
 	// Step 4: Apply final gating (min score, min seeders) BEFORE top N limiting
@@ -450,8 +450,9 @@ func (fp *FilteringPipeline) getSortMethod(options FilteringOptions) string {
 	return "quality"
 }
 
-// applyQualityScoringAndSorting applies quality scoring and sorting to records
-func (fp *FilteringPipeline) applyQualityScoringAndSorting(
+// ApplyQualityScoringAndSorting applies quality scoring and sorting to records
+// This is a public method for sorting-only operations (when filtering is already done)
+func (fp *FilteringPipeline) ApplyQualityScoringAndSorting(
 	records []FilterRecord,
 	options FilteringOptions,
 ) []FilterRecord {
@@ -814,6 +815,9 @@ func (a *UserDataToPipelineAdapter) GetUserConfig() *config.UserConfig {
 }
 
 func (a *UserDataToPipelineAdapter) GetSortMethod() string {
+	if config := a.GetUserConfig(); config != nil && config.SortMethod != "" {
+		return config.SortMethod
+	}
 	return "quality" // Default fallback
 }
 

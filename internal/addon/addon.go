@@ -1844,6 +1844,12 @@ func New(opts ...Option) *Addon {
 	// Cache request service for full caching pipeline (uses existing services)
 	addon.cacheRequestService = services.NewCacheRequestService(addon.database, addon.prowlarrClient, addon.cacheService, addon.torrentService)
 
+	// Set CacheRequestService on TraktService for unified caching logic (DRY)
+	if addon.traktService != nil && addon.cacheRequestService != nil {
+		addon.traktService.SetCacheRequestService(addon.cacheRequestService)
+		log.Debugf("Addon: Set cacheRequestService on Trakt service for unified caching logic")
+	}
+
 	// Ensure cacheRequestService has a valid Prowlarr client reference
 	if addon.cacheRequestService != nil && addon.prowlarrClient != nil {
 		addon.cacheRequestService.SetProwlarrClient(addon.prowlarrClient)
@@ -1859,7 +1865,8 @@ func New(opts ...Option) *Addon {
 	// by SetDefaultSearchSettings() during configuration, not here. This function only
 	// propagates the Prowlarr client to services.
 
-	// Set user data directly on cacheRequestService if available (critical for series pipeline)
+	// Set user data directly on cacheRequestService if available (critical for filtering pipeline)
+	// This must be done so TraktService can use the unified caching logic with proper filtering
 	if addon.cacheRequestService != nil && addon.defaultUserData != nil {
 		addon.cacheRequestService.SetUserData(addon.defaultUserData)
 		log.Infof("Addon: Set default user data directly on CacheRequestService for filtering pipelines")
@@ -2829,39 +2836,46 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 	// Apply user-selected sorting method (skip for cached movies - already sorted)
 	if !isCachedRequest || contentType == "series" {
+		// Use FilteringPipeline for consistent sorting across all sort methods
+		// Create adapter using user config
+		var adapter services.PipelineUserDataInterface
+		if userData != nil && userData.GetUserConfig() != nil {
+			adapter = &services.PipelineUserDataAdapter{Config: userData.GetUserConfig()}
+		} else {
+			// Fallback to default config adapter
+			adapter = &services.PipelineUserDataAdapter{Config: cfgfile.DefaultUserConfig()}
+		}
+		pipeline := services.NewFilteringPipeline(adapter)
+		
+		// Convert streamRecord to FilterRecord adapters
+		filterRecords := make([]services.FilterRecord, 0, len(records))
+		for _, record := range records {
+			filterRecords = append(filterRecords, &addonFilterAdapter{record})
+		}
+
+		// Apply sorting using FilteringPipeline (handles all sort methods: quality, size, seeders, resolution, date)
+		sortedFilterRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, services.FilteringOptions{
+			ContentType: contentType,
+			ContentID:   contentID,
+			SortMethod:  "", // Use user config from pipeline
+			LogFiltering: true,
+		})
+
+		// Convert back to streamRecord
+		sortedRecords := make([]*streamRecord, 0, len(sortedFilterRecords))
+		for _, fr := range sortedFilterRecords {
+			if adapter, ok := fr.(*addonFilterAdapter); ok {
+				sortedRecords = append(sortedRecords, adapter.r)
+			}
+		}
+
+		records = sortedRecords
 		sortMethod := userData.GetUserConfig().SortMethod
 		if sortMethod == "" {
-			sortMethod = "quality" // Default to quality score
+			sortMethod = "quality"
 		}
-
-		// Get preferred resolution from user config
-		preferredResolution := 1080 // Default
-		if v := userData.GetPreferredResolution(); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				preferredResolution = n
-			}
-		}
-
-		if sortMethod == "quality" {
-			// For series, prioritize exact episode matches over quality
-			if contentType == "series" {
-				_, season, episode, ok := utils.ParseContentID(contentID)
-				if ok {
-					// Use series-specific sorting that prioritizes exact episode matches
-					records = utils.SortBySeriesQualityScore(records, season, episode, preferredResolution)
-					log.Infof("Pipeline: Sorting completed - %d records sorted by series quality score (prioritizing S%02dE%02d, preferred resolution: %dp)", len(records), season, episode, preferredResolution)
-				} else {
-					records = utils.SortByQualityScore(records, preferredResolution)
-					log.Infof("Pipeline: Sorting completed - %d records sorted by quality score (preferred resolution: %dp)", len(records), preferredResolution)
-				}
-			} else {
-				records = utils.SortByQualityScore(records, preferredResolution)
-				log.Infof("Pipeline: Sorting completed - %d records sorted by quality score (preferred resolution: %dp)", len(records), preferredResolution)
-			}
-		} else {
-			records = utils.GroupByResolution(records, 3)
-			log.Infof("Pipeline: Sorting completed - %d records sorted by resolution diversity", len(records))
-		}
+		preferredResolution := pipeline.GetPreferredResolution()
+		log.Infof("Pipeline: Sorting completed - %d records sorted by method: %s (preferred resolution: %dp)", len(records), sortMethod, preferredResolution)
 	} else {
 		log.Infof("Pipeline: Skipping sorting for cached movie (already sorted) - %d records", len(records))
 	}
