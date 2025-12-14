@@ -87,8 +87,8 @@ func CalculateQualityScore[T StreamRecordForSorting](r T, preferredResolution in
 	seederScore := calculateSeederScore(torrent.Seeders)
 
 	// Weighted final score optimized for streaming movies without issues
-	// Prioritize: 1080p resolution (30%), high seeders (35%), optimal size (15%), source quality (20%)
-	finalScore := (resolutionScore * 0.30) + (seederScore * 0.35) + (sizeScore * 0.15) + (sourceScore * 0.20)
+	// Prioritize: high seeders (45%), 1080p resolution (25%), source quality (18%), optimal size (12%)
+	finalScore := (seederScore * 0.45) + (resolutionScore * 0.25) + (sourceScore * 0.18) + (sizeScore * 0.12)
 
 	// Codec efficiency bonus (HEVC/x265 and AV1 are more efficient)
 	finalScore = applyCodecBonus(finalScore, titleInfo.Codec)
@@ -134,8 +134,8 @@ func CalculateSeriesQualityScore[T StreamRecordForSorting](r T, requestedSeason,
 	seederScore := calculateSeederScore(torrent.Seeders)
 
 	// Weighted final score for series (prioritize episode matching, then streaming quality)
-	// episode relevance: 40%, seeders: 25% (critical for streaming), resolution: 15%, source: 12%, size: 8%
-	finalScore := (episodeScore * 0.4) + (seederScore * 0.25) + (resolutionScore * 0.15) + (sourceScore * 0.12) + (sizeScore * 0.08)
+	// episode relevance: 40%, seeders: 45% (critical for streaming), resolution: 8%, source: 4%, size: 3%
+	finalScore := (episodeScore * 0.4) + (seederScore * 0.45) + (resolutionScore * 0.08) + (sourceScore * 0.04) + (sizeScore * 0.03)
 
 	// Codec efficiency bonus (HEVC/x265 and AV1 are more efficient)
 	finalScore = applyCodecBonus(finalScore, titleInfo.Codec)

@@ -624,6 +624,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	// Step 1: Merge topN new torrents (with InfoHash) with existing cached torrents
 	// Records passed to PersistResults are already sorted and have InfoHash for topN
 	validRecs := records // New torrents (already sorted, topN with InfoHash)
+	existingRecordsKept := 0 // Track how many existing records were kept after merge
 	
 	if contentType == "movie" && ts.database != nil {
 		if existingData, err := ts.database.GetTorrentResults(cacheKey); err == nil && len(existingData) > 0 {
@@ -692,7 +693,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 				// Build deduplicated list in original order (existing first, then new)
 				deduplicated := make([]*StreamRecord, 0, len(keyToRecord)+len(recordsWithoutKey))
 				newRecordsKept := 0
-				existingRecordsKept := 0
+				existingRecordsKept = 0
 				seenKeys := make(map[string]bool)
 
 				// Add existing records first (only if not replaced by new ones)
@@ -827,13 +828,15 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		}
 	}
 
-	// Step 3: Prune to topN
+	// Step 3: Prune the merged and sorted list to topN (keeping the best overall torrents)
+	// After merging existing + new torrents and re-sorting, we keep only the topN best regardless of origin
 	beforePruneCount := len(validRecs)
 	if len(validRecs) > pruneTopN {
 		validRecs = validRecs[:pruneTopN]
-		log.Infof("PersistResults: Pruned from %d to top %d records for %s", beforePruneCount, pruneTopN, imdbID)
+		log.Infof("PersistResults: Pruned merged and sorted list from %d to top %d best records for %s (existing kept=%d before merge, now keeping top %d overall)", 
+			beforePruneCount, pruneTopN, imdbID, existingRecordsKept, pruneTopN)
 	} else if len(validRecs) < pruneTopN {
-		log.Infof("PersistResults: Only %d records available (less than target %d) for %s", len(validRecs), pruneTopN, imdbID)
+		log.Infof("PersistResults: Only %d records available after merge and sort (less than target %d) for %s", len(validRecs), pruneTopN, imdbID)
 	}
 
 	// Build canonical records from topN best overall (InfoHash already fetched before merging)
@@ -1050,7 +1053,14 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			return false
 		}
 
-		for i := 0; i < len(newRecsSorted) && len(newRecsWithInfoHash) < episodePruneTopN; i++ {
+		// Fetch InfoHash for up to 3x episodePruneTopN (or all if fewer) to allow fair comparison with existing
+		// After merging with existing and re-sorting, we'll keep only the topN best overall
+		targetFetchCount := episodePruneTopN * 3
+		if targetFetchCount > len(newRecsSorted) {
+			targetFetchCount = len(newRecsSorted)
+		}
+		
+		for i := 0; i < len(newRecsSorted) && len(newRecsWithInfoHash) < targetFetchCount; i++ {
 			if newRecsSorted[i].Torrent != nil && newRecsSorted[i].Torrent.InfoHash != "" {
 				newRecsWithInfoHash = append(newRecsWithInfoHash, newRecsSorted[i])
 				processedAlreadyHad++
@@ -1065,11 +1075,13 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			}
 		}
 
-		log.Infof("PersistResultsByEpisode: Fetched InfoHash for top %d new torrents for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
-			episodePruneTopN, imdbID, k.s, k.e, len(newRecsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
+		log.Infof("PersistResultsByEpisode: Fetched InfoHash for up to %d new torrents (target %dx pruneTopN=%d) for %s S%02dE%02d - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
+			targetFetchCount, 3, episodePruneTopN, imdbID, k.s, k.e, len(newRecsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
 
-		// Step 3: Merge topN new torrents (with InfoHash) with existing cached torrents
-		recs = newRecsWithInfoHash // Use only topN new torrents with InfoHash for merging
+		// Step 3: Merge all new torrents (with InfoHash) with existing cached torrents
+		// We'll merge all new with all existing, then sort and keep topN best overall
+		recs = newRecsWithInfoHash // Use all new torrents with InfoHash for merging
+		existingRecordsKept := 0 // Track how many existing records were kept after merge
 		if ts.database != nil {
 			if existingData, err := ts.database.GetTorrentResults(cacheKey); err == nil && len(existingData) > 0 {
 				var existingCanonical []appmodel.CachedStreamRecord
@@ -1151,7 +1163,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 					// Build deduplicated list in original order (existing first, then new)
 					deduplicated := make([]*StreamRecord, 0, len(keyToRecord)+len(recordsWithoutKey))
 					newRecordsKept := 0
-					existingRecordsKept := 0
+					existingRecordsKept = 0
 					seenKeys := make(map[string]bool)
 
 					// Add existing records first (only if not replaced by new ones)
@@ -1286,14 +1298,15 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			}
 		}
 
-		// Step 5: Prune to topN
-		// Pipeline already sorted by user preference, so we just take topN
+		// Step 5: Prune the merged and sorted list to topN (keeping the best overall torrents)
+		// After merging existing + new torrents and re-sorting, we keep only the topN best regardless of origin
 		beforePruneCount := len(validRecs)
 		if len(validRecs) > episodePruneTopN {
 			validRecs = validRecs[:episodePruneTopN]
-			log.Infof("PersistResultsByEpisode: Pruned from %d to top %d records for %s S%02dE%02d", beforePruneCount, episodePruneTopN, imdbID, k.s, k.e)
+			log.Infof("PersistResultsByEpisode: Pruned merged and sorted list from %d to top %d best records for %s S%02dE%02d (existing kept=%d before merge, now keeping top %d overall)", 
+				beforePruneCount, episodePruneTopN, imdbID, k.s, k.e, existingRecordsKept, episodePruneTopN)
 		} else if len(validRecs) < episodePruneTopN {
-			log.Infof("PersistResultsByEpisode: Only %d records available (less than target %d) for %s S%02dE%02d", len(validRecs), episodePruneTopN, imdbID, k.s, k.e)
+			log.Infof("PersistResultsByEpisode: Only %d records available after merge and sort (less than target %d) for %s S%02dE%02d", len(validRecs), episodePruneTopN, imdbID, k.s, k.e)
 		}
 
 		// Build canonical records from topN best overall (InfoHash already fetched earlier for new torrents)
