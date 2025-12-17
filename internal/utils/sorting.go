@@ -265,7 +265,7 @@ func calculateSizeScore(resolution int, sizeGB float64, codec string) float64 {
 		return 20 // Too small or too large
 	}
 	
-	// 1080p - Optimized for streaming: 1.5-4GB is ideal for smooth playback
+	// 1080p - Optimized for streaming: 1.5-4GB is ideal, but allow larger high-quality releases
 	if resolution >= 1080 {
 		if adjustedSizeGB >= 1.5 && adjustedSizeGB <= 4 {
 			return 100 // Optimal 1080p size for streaming (best balance)
@@ -276,8 +276,11 @@ func calculateSizeScore(resolution int, sizeGB float64, codec string) float64 {
 		if adjustedSizeGB >= 0.8 && adjustedSizeGB <= 8 {
 			return 80 // Acceptable 1080p size
 		}
-		if adjustedSizeGB >= 0.5 && adjustedSizeGB <= 12 {
-			return 60 // Tolerable 1080p size
+		if adjustedSizeGB >= 0.5 && adjustedSizeGB <= 10 {
+			return 70 // Tolerable 1080p size (includes larger releases)
+		}
+		if adjustedSizeGB > 10 && adjustedSizeGB <= 15 {
+			return 50 // Large but acceptable for high-quality releases
 		}
 		return 20 // Too small or too large
 	}
