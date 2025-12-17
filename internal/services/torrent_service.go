@@ -982,13 +982,13 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			}
 		}
 
-		// Step 1: Sort new torrents by user preference (before merging with existing)
-		// This ensures we fetch InfoHash for the best new torrents first
+		// Step 1: Filter and sort new torrents by user preference (before merging with existing)
+		// This ensures we fetch InfoHash only for torrents that pass user filters (seeders, quality, etc.)
 		newRecsSorted := recs
 		if ts.cacheService != nil {
 			pipeline := ts.cacheService.GetFilteringPipeline()
 			if pipeline != nil {
-				// Convert to FilterRecord for pipeline sorting
+				// Convert to FilterRecord for pipeline processing
 				filterRecords := make([]FilterRecord, 0, len(recs))
 				for _, r := range recs {
 					if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
@@ -997,22 +997,27 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 					filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
 				}
 
-				// Sort new torrents by user's SortMethod (quality, size, seeders, resolution, date)
-				sortOptions := PreCachingOptions()
-				sortOptions.ContentID = BuildSeriesContentID(imdbID, k.s, k.e) // Use proper series ContentID format
-				sortOptions.ContentType = "series"
-				sortOptions.LogFiltering = false // Don't log for sorting-only operation
+				// Apply filtering AND sorting (ProcessTorrents applies filters, then sorts)
+				options := PreCachingOptions()
+				options.ContentID = BuildSeriesContentID(imdbID, k.s, k.e) // Use proper series ContentID format
+				options.ContentType = "series"
+				options.LogFiltering = true // Log filtering to see what's being filtered out
+				options.ApplyUserFiltering = true // Apply seeders, quality, resolution filters
+				options.ApplyFallback = false // Don't use fallback - if nothing passes filters, return empty
 
-				sortedFilterRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, sortOptions)
+				beforeFilterCount := len(filterRecords)
+				result := pipeline.ProcessTorrents(filterRecords, options)
+				filteredAndSortedRecords := result.FilteredRecords
 
 				// Convert back to StreamRecord slice
-				newRecsSorted = make([]*StreamRecord, 0, len(sortedFilterRecords))
-				for _, record := range sortedFilterRecords {
+				newRecsSorted = make([]*StreamRecord, 0, len(filteredAndSortedRecords))
+				for _, record := range filteredAndSortedRecords {
 					if adapter, ok := record.(*streamRecordFilterAdapter); ok {
 						newRecsSorted = append(newRecsSorted, adapter.r)
 					}
 				}
-				log.Debugf("PersistResultsByEpisode: Sorted %d new torrents by user preference for %s S%02dE%02d", len(newRecsSorted), imdbID, k.s, k.e)
+				log.Infof("PersistResultsByEpisode: Filtered and sorted %d → %d new torrents for %s S%02dE%02d (filtered out: %d)", 
+					beforeFilterCount, len(newRecsSorted), imdbID, k.s, k.e, beforeFilterCount-len(newRecsSorted))
 			}
 		}
 
@@ -1248,12 +1253,13 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			}
 		}
 
-		// Step 4: Re-sort the merged list (existing + topN new) using user's SortMethod
+		// Step 4: Re-filter and re-sort the merged list (existing + new) using user's filters and SortMethod
+		// This ensures existing cached torrents that no longer meet criteria (e.g., dropped to 0 seeders) are removed
 		validRecs := recs
 		if ts.cacheService != nil {
 			pipeline := ts.cacheService.GetFilteringPipeline()
 			if pipeline != nil {
-				// Convert to FilterRecord for sorting
+				// Convert to FilterRecord for pipeline processing
 				filterRecords := make([]FilterRecord, 0, len(validRecs))
 				for _, r := range validRecs {
 					if r == nil || r.Torrent == nil || r.MetaInfo == nil || r.TitleInfo == nil {
@@ -1262,14 +1268,17 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 					filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
 				}
 
-				// Re-sort using pipeline (respects user's SortMethod)
+				// Re-filter and re-sort merged list (applies current user filters to both existing and new torrents)
 				options := PreCachingOptions()
 				options.ContentID = BuildSeriesContentID(imdbID, k.s, k.e) // Use proper series ContentID format
 				options.ContentType = "series"
-				options.LogFiltering = false
+				options.LogFiltering = true // Log to see what's being filtered out
+				options.ApplyUserFiltering = true // Apply seeders, quality, resolution filters
+				options.ApplyFallback = false // Don't use fallback - if nothing passes filters, return empty
 
-				beforeSortCount := len(validRecs)
-				sortedRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, options)
+				beforeFilterCount := len(validRecs)
+				result := pipeline.ProcessTorrents(filterRecords, options)
+				sortedRecords := result.FilteredRecords
 
 				// Convert back to StreamRecord
 				validRecs = make([]*StreamRecord, 0, len(sortedRecords))
@@ -1284,16 +1293,16 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				if typeConversionFailures > 0 {
 					log.Warnf("PersistResultsByEpisode: Failed to convert %d records back to StreamRecord after re-sorting for %s S%02dE%02d (type assertion failed)", typeConversionFailures, imdbID, k.s, k.e)
 				}
-				if len(validRecs) != beforeSortCount {
-					log.Infof("PersistResultsByEpisode: Re-sorted %d records for %s S%02dE%02d, result: %d records (%d type conversion failures)", 
-						beforeSortCount, imdbID, k.s, k.e, len(validRecs), typeConversionFailures)
+				if len(validRecs) != beforeFilterCount {
+					log.Infof("PersistResultsByEpisode: Re-filtered and re-sorted %d → %d records for %s S%02dE%02d (filtered out: %d, type conversion failures: %d)", 
+						beforeFilterCount, len(validRecs), imdbID, k.s, k.e, beforeFilterCount-len(validRecs), typeConversionFailures)
 				}
 				if len(validRecs) == 0 {
-					log.Warnf("PersistResultsByEpisode: Re-sorting removed all records for %s S%02dE%02d (input had %d records, %d type conversion failures)", imdbID, k.s, k.e, len(sortedRecords), typeConversionFailures)
+					log.Warnf("PersistResultsByEpisode: Re-filtering removed all records for %s S%02dE%02d (input had %d records, %d type conversion failures)", imdbID, k.s, k.e, len(sortedRecords), typeConversionFailures)
 					continue
 				}
 				if len(validRecs) < len(sortedRecords) {
-					log.Warnf("PersistResultsByEpisode: Re-sorting reduced record count from %d to %d for %s S%02dE%02d (%d type conversion failures)", len(sortedRecords), len(validRecs), imdbID, k.s, k.e, typeConversionFailures)
+					log.Warnf("PersistResultsByEpisode: Re-filtering reduced record count from %d to %d for %s S%02dE%02d (%d type conversion failures)", len(sortedRecords), len(validRecs), imdbID, k.s, k.e, typeConversionFailures)
 				}
 			}
 		}

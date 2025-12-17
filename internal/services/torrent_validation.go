@@ -101,10 +101,49 @@ func ValidateRecordsWithSmartMatching(
 				}
 			}
 			
-			// For series, IMDB ID match is sufficient - don't require strict title match
-			// Many series torrents have episode titles or formatting that might not match strictly
+			// For series, IMDB ID match is usually sufficient, but check for obvious title mismatches
+			// This prevents "30 Rock" torrents from matching "3rd Rock From The Sun" when IMDB IDs are wrong
 			if contentType == "series" {
-				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match for series", i)
+				// Check if title is obviously wrong (e.g., "30 Rock" vs "3rd Rock From The Sun")
+				// Use lenient token matching to catch major mismatches while allowing episode title variations
+				expectedTokens := NormalizeTokens(expectedTitle)
+				torrentTitleToCheck := ""
+				if record.TitleInfo != nil && record.TitleInfo.Title != "" {
+					torrentTitleToCheck = record.TitleInfo.Title
+				} else if record.Torrent != nil {
+					torrentTitleToCheck = record.Torrent.Title
+				}
+				
+				// Only reject if title is completely different (no significant token overlap)
+				// This allows episode titles like "3rd Rock From The Sun S01E01 Brains And Eggs" to pass
+				if torrentTitleToCheck != "" && len(expectedTokens) > 0 {
+					// Extract key words from expected title (exclude common words like "the", "from", etc.)
+					keyExpectedTokens := make([]string, 0)
+					for _, token := range expectedTokens {
+						if len(token) > 3 && token != "the" && token != "from" && token != "and" && !IsYearToken(token) {
+							keyExpectedTokens = append(keyExpectedTokens, token)
+						}
+					}
+					
+					// Check if any key tokens from expected title appear in torrent title
+					if len(keyExpectedTokens) > 0 {
+						torrentLower := strings.ToLower(torrentTitleToCheck)
+						foundKeyTokens := 0
+						for _, keyToken := range keyExpectedTokens {
+							if strings.Contains(torrentLower, keyToken) {
+								foundKeyTokens++
+							}
+						}
+						
+						// Require at least 50% of key tokens to match (allows for episode titles)
+						// This prevents "30 Rock" from matching "3rd Rock From The Sun" (only "rock" matches)
+						if foundKeyTokens == 0 || (len(keyExpectedTokens) >= 2 && foundKeyTokens < len(keyExpectedTokens)/2) {
+							log.Debugf("TorrentValidation: Record %d rejected - series IMDB match but title mismatch (expected key tokens: %v, torrent: '%s')", i, keyExpectedTokens, torrentTitleToCheck)
+							continue
+						}
+					}
+				}
+				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match for series with title validation", i)
 			} else {
 				log.Debugf("TorrentValidation: Record %d passed - IMDB ID match", i)
 			}
