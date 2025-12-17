@@ -2387,6 +2387,9 @@ func (add *Addon) HandleApplyPruneAll(c *fiber.Ctx) error {
 			// Clean up single-word title entries (removes incorrectly matched torrents like "Mad Square" matching "(MAD)²")
 			log.Infof("Admin: Running single-word title cleanup...")
 			add.cacheOptimizationService.CleanupSingleWordTitleEntries()
+			// Re-filter cached entries using current user preferences (seeders, quality, resolution, etc.)
+			log.Infof("Admin: Re-filtering cached entries with current user preferences...")
+			add.cacheOptimizationService.RefilterCachedEntries()
 			// PostgreSQL handles WAL automatically - no manual checkpoint needed
 			log.Infof("Admin: PostgreSQL handles WAL management automatically")
 		} else {

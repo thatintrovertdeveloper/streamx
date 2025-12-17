@@ -552,6 +552,10 @@ func (cos *CacheOptimizationService) ManualOptimizeCache() {
 	log.Debug("Cache Optimization: Running single-word title cleanup")
 	cos.CleanupSingleWordTitleEntries()
 
+	// Re-filter cached entries using current user preferences (seeders, quality, resolution, etc.)
+	log.Debug("Cache Optimization: Re-filtering cached entries with current user preferences")
+	cos.RefilterCachedEntries()
+
 	// PostgreSQL handles WAL automatically
 	log.Info("Cache optimization: PostgreSQL handles WAL management automatically")
 }
@@ -830,28 +834,27 @@ func (cos *CacheOptimizationService) CleanupAmbiguousSeriesEntries() {
 	}
 }
 
-// CleanupUnrelatedTorrents removes torrents that don't match the expected movie/show using improved filtering
-func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
-	log.Info("Cache Optimization: Starting cleanup of unrelated torrents using improved filtering")
+// processCacheEntriesWithFilter processes all cache entries using a filter function
+// This is a DRY helper used by multiple cleanup methods
+type cacheEntryFilter func(entry TorrentCacheEntry, records []appmodel.CachedStreamRecord) ([]appmodel.CachedStreamRecord, int, error)
 
+func (cos *CacheOptimizationService) processCacheEntriesWithFilter(
+	logPrefix string,
+	filterFunc cacheEntryFilter,
+) (cleanedCount, totalTorrentsBefore, totalTorrentsAfter int) {
 	if cos.database == nil {
-		log.Error("Cache Optimization: Database unavailable for unrelated torrent cleanup")
-		return
+		log.Errorf("Cache Optimization: Database unavailable for %s", logPrefix)
+		return 0, 0, 0
 	}
-
-	startTime := time.Now()
-	cleanedCount := 0
-	totalTorrentsBefore := 0
-	totalTorrentsAfter := 0
 
 	// Get all torrent cache entries
 	entries, err := cos.getAllTorrentCacheEntries()
 	if err != nil {
-		log.Errorf("Cache Optimization: Failed to get torrent cache entries: %v", err)
-		return
+		log.Errorf("Cache Optimization: Failed to get torrent cache entries for %s: %v", logPrefix, err)
+		return 0, 0, 0
 	}
 
-	log.Infof("Cache Optimization: Found %d torrent cache entries to validate", len(entries))
+	log.Infof("Cache Optimization: Found %d torrent cache entries for %s", len(entries), logPrefix)
 
 	for _, entry := range entries {
 		// Parse the cached torrents - handle both array and wrapper formats
@@ -874,15 +877,82 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 		totalTorrentsBefore += len(records)
 
+		// Apply filter function
+		filteredRecords, expectedYear, err := filterFunc(entry, records)
+		if err != nil {
+			log.Errorf("Cache Optimization: Filter function failed for %s: %v", entry.CacheKey, err)
+			totalTorrentsAfter += len(records) // Keep original on error
+			continue
+		}
+
+		// Check if any torrents were filtered out
+		if len(filteredRecords) != len(records) {
+			cleanedCount++
+			removedCount := len(records) - len(filteredRecords)
+
+			// If all torrents were removed, delete the cache entry
+			if len(filteredRecords) == 0 {
+				if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
+					log.Errorf("Cache Optimization: Failed to delete empty cache entry %s: %v", entry.CacheKey, err)
+				} else {
+					log.Infof("Cache Optimization: Deleted cache entry %s (%s) - all %d torrents were removed",
+						entry.Title, entry.IMDBID, removedCount)
+				}
+				totalTorrentsAfter += 0
+			} else {
+				// Serialize the filtered records
+				filteredData, err := json.Marshal(filteredRecords)
+				if err != nil {
+					log.Errorf("Cache Optimization: Failed to serialize filtered torrents for %s: %v", entry.CacheKey, err)
+					totalTorrentsAfter += len(records) // Keep original on error
+					continue
+				}
+
+				// Use expectedYear from filter function, or preserve existing year
+				yearToStore := expectedYear
+				if yearToStore == 0 {
+					yearToStore = entry.Year
+				}
+
+				// Update the cache with filtered data
+				if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, yearToStore, filteredData); err != nil {
+					log.Errorf("Cache Optimization: Failed to update cache for %s: %v", entry.CacheKey, err)
+					totalTorrentsAfter += len(records) // Keep original on error
+					continue
+				}
+
+				totalTorrentsAfter += len(filteredRecords)
+				log.Debugf("Cache Optimization: Filtered %s - removed %d torrents (kept %d)",
+					entry.Title, removedCount, len(filteredRecords))
+			}
+		} else {
+			// No filtering occurred, but check if year needs updating
+			if expectedYear > 0 && expectedYear != entry.Year {
+				filteredData, err := json.Marshal(filteredRecords)
+				if err == nil {
+					if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, expectedYear, filteredData); err == nil {
+						log.Debugf("Cache Optimization: Updated year for %s (no records filtered)", entry.Title)
+					}
+				}
+			}
+			totalTorrentsAfter += len(records)
+		}
+	}
+
+	return cleanedCount, totalTorrentsBefore, totalTorrentsAfter
+}
+
+// CleanupUnrelatedTorrents removes torrents that don't match the expected movie/show using improved filtering
+func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
+	log.Info("Cache Optimization: Starting cleanup of unrelated torrents using improved filtering")
+
+	startTime := time.Now()
+
+	filterFunc := func(entry TorrentCacheEntry, records []appmodel.CachedStreamRecord) ([]appmodel.CachedStreamRecord, int, error) {
 		// Get expected year from DB (should come from metadata/Cinemeta, not from torrent titles)
-		// Movies/series year comes from metadata/Cinemeta via IMDB ID
-		// Torrent year comes from parsing torrent titles - these are compared, not derived
 		expectedYear := entry.Year
-		consensusYearCalculated := false // Track if we calculated a consensus year that needs to be stored
 
 		// Apply year consensus filtering when year is missing (MOVIES ONLY)
-		// Series can span multiple years, so year consensus doesn't apply to them
-		// Only consider records with InfoHash since those are the ones that will actually be stored
 		if expectedYear == 0 && entry.ContentType == "movie" {
 			// Filter to only records with InfoHash
 			recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(records))
@@ -893,103 +963,24 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 			}
 
 			if len(recordsWithInfoHash) > 0 {
-				// Find year consensus from records with InfoHash
 				consensusYear := FindYearConsensusFromRecords(recordsWithInfoHash)
 				if consensusYear > 0 {
 					log.Infof("Cache Optimization: Found year consensus %d for movie '%s' (%s) from %d records with InfoHash",
 						consensusYear, entry.Title, entry.IMDBID, len(recordsWithInfoHash))
 					expectedYear = consensusYear
-					consensusYearCalculated = true // Mark that we calculated a consensus year
-
-					// Filter records to only keep those matching the consensus year
 					records = FilterRecordsByYear(records, consensusYear)
-					log.Debugf("Cache Optimization: After year consensus filtering, %d records remain (from %d original)",
-						len(records), totalTorrentsBefore)
-				} else {
-					log.Debugf("Cache Optimization: No year consensus found for movie '%s' (%s) - year validation will be skipped",
-						entry.Title, entry.IMDBID)
 				}
-			} else {
-				log.Debugf("Cache Optimization: No records with InfoHash for movie '%s' (%s) - year consensus filtering skipped",
-					entry.Title, entry.IMDBID)
 			}
-		} else if expectedYear == 0 && entry.ContentType == "series" {
-			// Series can span multiple years - skip year consensus filtering
-			log.Debugf("Cache Optimization: Skipping year consensus for series '%s' (%s) - series can span multiple years",
-				entry.Title, entry.IMDBID)
 		}
 
-		// Validate torrents against expected movie/show using shared validation (same as precache)
-		// This ensures consistency - entries that pass precache validation will also pass maintenance
-		// Note: This uses the same ValidateRecordsWithSmartMatching function that includes:
-		// - Stricter validation for single-word titles (requires IMDB ID match)
-		// - Year validation for movies
-		// - Token-based title matching with length restrictions
-		// All validation improvements automatically apply here (DRY principle)
+		// Validate torrents against expected movie/show using shared validation
 		validRecords := ValidateRecordsWithSmartMatching(records, entry.Title, entry.IMDBID, entry.ContentType, expectedYear)
 
-		// Log validation results for debugging
-		if expectedYear > 0 && len(validRecords) < len(records) {
-			removedCount := len(records) - len(validRecords)
-			log.Debugf("Cache Optimization: Year validation for %s (expected: %d) - removed %d torrents, kept %d",
-				entry.Title, expectedYear, removedCount, len(validRecords))
-		}
-
-		if len(validRecords) != len(records) {
-			// Some torrents were filtered out, update the cache
-			cleanedCount++
-			removedCount := len(records) - len(validRecords)
-
-			// If all torrents were removed, delete the cache entry
-			if len(validRecords) == 0 {
-				if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
-					log.Errorf("Cache Optimization: Failed to delete empty cache entry %s: %v", entry.CacheKey, err)
-				} else {
-					// Entry fully deleted - keep this at info level
-					log.Infof("Cache Optimization: Deleted cache entry %s (%s) - all %d torrents were removed",
-						entry.Title, entry.IMDBID, removedCount)
-				}
-				totalTorrentsAfter += 0
-			} else {
-				// Serialize the cleaned records
-				cleanedData, err := json.Marshal(validRecords)
-				if err != nil {
-					log.Errorf("Cache Optimization: Failed to serialize cleaned torrents for %s: %v", entry.CacheKey, err)
-					continue
-				}
-
-				// Update the cache with cleaned data (preserve year)
-				if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, expectedYear, cleanedData); err != nil {
-					log.Errorf("Cache Optimization: Failed to update cache for %s: %v", entry.CacheKey, err)
-					continue
-				}
-
-				totalTorrentsAfter += len(validRecords)
-				log.Debugf("Cache Optimization: Cleaned %s - removed %d unrelated torrents (kept %d)",
-					entry.Title, removedCount, len(validRecords))
-			}
-		} else if consensusYearCalculated {
-			// No records were filtered, but we calculated a consensus year that needs to be stored
-			// Update the database to store the consensus year so we don't recalculate it next time
-			cleanedData, err := json.Marshal(validRecords)
-			if err != nil {
-				log.Errorf("Cache Optimization: Failed to serialize records for year update %s: %v", entry.CacheKey, err)
-				totalTorrentsAfter += len(records)
-				continue
-			}
-
-			if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, expectedYear, cleanedData); err != nil {
-				log.Errorf("Cache Optimization: Failed to update cache year for %s: %v", entry.CacheKey, err)
-				totalTorrentsAfter += len(records)
-				continue
-			}
-
-			log.Debugf("Cache Optimization: Stored consensus year %d for %s (no records filtered)", expectedYear, entry.Title)
-			totalTorrentsAfter += len(records)
-		} else {
-			totalTorrentsAfter += len(records)
-		}
+		// Return filtered records, expected year, and any error
+		return validRecords, expectedYear, nil
 	}
+
+	cleanedCount, totalTorrentsBefore, totalTorrentsAfter := cos.processCacheEntriesWithFilter("unrelated torrent cleanup", filterFunc)
 
 	duration := time.Since(startTime)
 	reduction := 0.0
@@ -1122,6 +1113,68 @@ func (cos *CacheOptimizationService) CleanupSingleWordTitleEntries() {
 
 	log.Infof("Cache Optimization: Single-word title cleanup complete - %d entries cleaned, %d entries deleted, %d→%d torrents (removed %d incorrectly matched) in %v",
 		cleanedCount, deletedCount, totalTorrentsBefore, totalTorrentsAfter, totalTorrentsBefore-totalTorrentsAfter, time.Since(startTime))
+}
+
+// RefilterCachedEntries re-filters all cached entries using current user preferences
+// This removes torrents that no longer meet criteria (e.g., dropped to 0 seeders, quality standards changed)
+func (cos *CacheOptimizationService) RefilterCachedEntries() {
+	log.Info("Cache Optimization: Starting re-filtering of cached entries with current user preferences")
+
+	if cos.filteringPipeline == nil {
+		log.Error("Cache Optimization: Filtering pipeline unavailable for re-filtering")
+		return
+	}
+
+	startTime := time.Now()
+
+	filterFunc := func(entry TorrentCacheEntry, records []appmodel.CachedStreamRecord) ([]appmodel.CachedStreamRecord, int, error) {
+		// Build ContentID for filtering pipeline
+		contentID := entry.IMDBID
+		if entry.ContentType == "series" {
+			// For series entries, try to extract season/episode from cache key
+			// Format: series_tt1234567_season_episode or series_tt1234567_season
+			parts := strings.Split(entry.CacheKey, "_")
+			if len(parts) >= 3 {
+				// Try to parse season/episode from cache key
+				if season, err := strconv.Atoi(parts[2]); err == nil {
+					if len(parts) >= 4 {
+						if episode, err := strconv.Atoi(parts[3]); err == nil {
+							contentID = fmt.Sprintf("%s:%d:%d", entry.IMDBID, season, episode)
+						} else {
+							contentID = fmt.Sprintf("%s:%d:0", entry.IMDBID, season)
+						}
+					} else {
+						contentID = fmt.Sprintf("%s:%d:0", entry.IMDBID, season)
+					}
+				}
+			}
+		}
+
+		// Apply filtering pipeline with current user preferences
+		options := CacheOptimizationOptions()
+		options.ContentID = contentID
+		options.ContentType = entry.ContentType
+		options.LogFiltering = false // Don't log for each entry to avoid spam
+		options.ApplyUserFiltering = true // Apply seeders, quality, resolution filters
+		options.ApplyFallback = false // Don't use fallback - if nothing passes filters, remove entry
+
+		// Process through filtering pipeline
+		filteredRecords, _ := cos.filteringPipeline.ProcessCachedStreamRecords(records, options)
+
+		// Return filtered records, preserve existing year (0 means keep original), and no error
+		return filteredRecords, 0, nil
+	}
+
+	cleanedCount, totalTorrentsBefore, totalTorrentsAfter := cos.processCacheEntriesWithFilter("re-filtering with user preferences", filterFunc)
+
+	duration := time.Since(startTime)
+	reduction := 0.0
+	if totalTorrentsBefore > 0 {
+		reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
+	}
+
+	log.Infof("Cache Optimization: Re-filtering completed in %v - cleaned %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
+		duration, cleanedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
 }
 
 // Note: validateTorrentsAgainstExpected has been replaced with ValidateRecordsWithSmartMatching()
