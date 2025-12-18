@@ -14,6 +14,11 @@ WORKDIR /src
 # Install build dependencies
 RUN apk add --no-cache wget
 
+# Configure Go proxy with fallback: try proxy first, then direct if proxy fails
+# This handles network issues gracefully
+ENV GOPROXY=https://proxy.golang.org,direct
+ENV GOSUMDB=sum.golang.org
+
 COPY go.* .
 RUN go mod download
 
@@ -22,8 +27,11 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 COPY VERSION.txt .
 
-# Update dependencies and build
-RUN go mod tidy
+# Update dependencies
+# go mod tidy may download test dependencies - if it fails due to network, 
+# we can continue since go mod download already fetched main dependencies
+RUN go mod tidy || (echo "Warning: go mod tidy failed (likely network issue), continuing..." && go mod verify)
+
 RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" ./cmd/server
 
 FROM alpine

@@ -2085,6 +2085,10 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 	}
 	ts.preCacheShowsFromListWithForce(showList, "nightly", "nightly precache shows", false)
 
+	// STEP 4: Process stale entries from database that are not in collection
+	log.Info("Trakt Service: Step 4 - Processing stale database entries not in collection...")
+	ts.processStaleDatabaseEntries(collection)
+
 	duration := time.Since(startTime)
 	log.Infof("Trakt Service: Nightly pre-caching completed in %v", duration)
 
@@ -2217,27 +2221,39 @@ func (ts *TraktService) preCacheMoviesFromListWithForce(movies []*trakt.TraktMov
 			continue
 		}
 
-		// Check cache age before attempting precache
+		// Check cache age and whether it has torrents before attempting precache
 		cacheKey := fmt.Sprintf("movie_%s", movie.IDs.IMDB)
+		hasTorrents := false
+		cacheAge := 0.0
 		if !forceRefresh && ts.database != nil {
-			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
-				if cacheAge < 30*24 {
-					log.Debugf("Trakt Service: %s - Skipping %s (cached %.1f hours ago, fresh)", label, movie.Title, cacheAge)
-					skipped++
-					continue
+			// Check if cache entry exists and has torrents
+			if cachedData, err := ts.database.GetTorrentResults(cacheKey); err == nil {
+				var cachedRecords []appmodel.CachedStreamRecord
+				if jsonErr := json.Unmarshal(cachedData, &cachedRecords); jsonErr == nil && len(cachedRecords) > 0 {
+					hasTorrents = true
+					// Now check cache age
+					if age, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+						cacheAge = age
+						if cacheAge < 30*24 {
+							log.Debugf("Trakt Service: %s - Skipping %s (cached %.1f hours ago with %d torrents, fresh)", label, movie.Title, cacheAge, len(cachedRecords))
+							skipped++
+							continue
+						}
+						log.Infof("Trakt Service: %s - Refreshing %s (cached %.1f days ago with %d torrents, stale)", label, movie.Title, cacheAge/24, len(cachedRecords))
+						refreshed++
+					}
+				} else {
+					// Cache entry exists but has no torrents - treat as new entry
+					log.Debugf("Trakt Service: %s - Cache entry exists for %s but has no torrents, querying as new entry", label, movie.Title)
 				}
-				log.Infof("Trakt Service: %s - Refreshing %s (cached %.1f days ago, stale)", label, movie.Title, cacheAge/24)
-				refreshed++
 			}
 		}
 
-		// If this item is stale, elevate to force refresh for this call
+		// If this item exists with torrents and is stale, elevate to force refresh for this call
 		effectiveForce := forceRefresh
-		if !forceRefresh && ts.database != nil {
-			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
-				if cacheAge >= 30*24 {
-					effectiveForce = true
-				}
+		if !forceRefresh && hasTorrents && ts.database != nil {
+			if cacheAge >= 30*24 {
+				effectiveForce = true
 			}
 		}
 
@@ -2267,27 +2283,54 @@ func (ts *TraktService) preCacheShowsFromListWithForce(shows []*trakt.TraktShow,
 			continue
 		}
 
-		// Check cache age before attempting precache
+		// Check cache age and whether it has torrents before attempting precache
 		cacheKey := fmt.Sprintf("series_%s", show.IDs.IMDB)
+		hasTorrents := false
+		cacheAge := 0.0
 		if !forceRefresh && ts.database != nil {
-			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
-				if cacheAge < 30*24 {
-					log.Debugf("Trakt Service: %s - Skipping %s (cached %.1f hours ago, fresh)", label, show.Title, cacheAge)
-					skipped++
-					continue
+			// For series, check if any episode cache entries exist with torrents
+			// GetTorrentCacheAge already handles series by checking episode entries
+			if age, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
+				cacheAge = age
+				// Check if any episode entries have torrents
+				// Try checking a few common episode cache keys to see if torrents exist
+				hasAnyTorrents := false
+				for season := 1; season <= 3; season++ {
+					for episode := 1; episode <= 3; episode++ {
+						episodeKey := fmt.Sprintf("series_%s_%d_%d", show.IDs.IMDB, season, episode)
+						if cachedData, err := ts.database.GetTorrentResults(episodeKey); err == nil {
+							var cachedRecords []appmodel.CachedStreamRecord
+							if jsonErr := json.Unmarshal(cachedData, &cachedRecords); jsonErr == nil && len(cachedRecords) > 0 {
+								hasAnyTorrents = true
+								break
+							}
+						}
+					}
+					if hasAnyTorrents {
+						break
+					}
 				}
-				log.Infof("Trakt Service: %s - Refreshing %s (cached %.1f days ago, stale)", label, show.Title, cacheAge/24)
-				refreshed++
+				hasTorrents = hasAnyTorrents
+				if hasTorrents {
+					if cacheAge < 30*24 {
+						log.Debugf("Trakt Service: %s - Skipping %s (cached %.1f hours ago with torrents, fresh)", label, show.Title, cacheAge)
+						skipped++
+						continue
+					}
+					log.Infof("Trakt Service: %s - Refreshing %s (cached %.1f days ago with torrents, stale)", label, show.Title, cacheAge/24)
+					refreshed++
+				} else {
+					// Cache entry exists but has no torrents - treat as new entry
+					log.Debugf("Trakt Service: %s - Cache entry exists for %s but has no torrents, querying as new entry", label, show.Title)
+				}
 			}
 		}
 
-		// If this item is stale, elevate to force refresh for this call
+		// If this item exists with torrents and is stale, elevate to force refresh for this call
 		effectiveForce := forceRefresh
-		if !forceRefresh && ts.database != nil {
-			if cacheAge, err := ts.database.GetTorrentCacheAge(cacheKey); err == nil {
-				if cacheAge >= 30*24 {
-					effectiveForce = true
-				}
+		if !forceRefresh && hasTorrents && ts.database != nil {
+			if cacheAge >= 30*24 {
+				effectiveForce = true
 			}
 		}
 
@@ -2301,6 +2344,105 @@ func (ts *TraktService) preCacheShowsFromListWithForce(shows []*trakt.TraktShow,
 	}
 	log.Infof("Trakt Service: %s pre-cache summary - %d total, %d skipped (fresh), %d refreshed (stale), %d new, %d failed",
 		label, len(shows), skipped, refreshed, count-refreshed, failed)
+}
+
+// processStaleDatabaseEntries processes stale entries from database that are not in the collection
+func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollection) {
+	if ts.database == nil {
+		log.Debug("Trakt Service: Skipping stale database entries processing - database unavailable")
+		return
+	}
+
+	log.Info("Trakt Service: Querying stale database entries (>= 30 days old)...")
+
+	// Query stale entries from database (>= 30 days old)
+	// For movies: check movie_* cache keys
+	// For series: check series_* cache keys (base series entries, not episodes)
+	staleThreshold := time.Now().AddDate(0, 0, -30)
+	
+	// Query movies
+	movieQuery := `SELECT DISTINCT imdb_id, title, year FROM torrent_cache 
+		WHERE scope = 'global' 
+		AND content_type = 'movie' 
+		AND dimension = 'movie'
+		AND created_at < $1
+		ORDER BY created_at ASC`
+	
+	rows, err := ts.database.Query(movieQuery, staleThreshold)
+	if err != nil {
+		log.Warnf("Trakt Service: Failed to query stale movies: %v", err)
+	} else {
+		defer rows.Close()
+		staleMovies := 0
+		processedMovies := 0
+		for rows.Next() {
+			var imdbID, title string
+			var year int
+			if err := rows.Scan(&imdbID, &title, &year); err != nil {
+				log.Warnf("Trakt Service: Failed to scan stale movie: %v", err)
+				continue
+			}
+			staleMovies++
+			
+			// Skip if already in collection
+			if _, inCollection := collection.Movies[imdbID]; inCollection {
+				continue
+			}
+			
+			// Renew all stale entries (force refresh) regardless of whether they have torrents
+			log.Debugf("Trakt Service: Processing stale movie %s (%s) - renewing", title, imdbID)
+			if ts.preCacheMovieContentWithForce(imdbID, title, year, true) {
+				processedMovies++
+			}
+			// Rate limiting: 500ms between requests
+			time.Sleep(500 * time.Millisecond)
+		}
+		if staleMovies > 0 {
+			log.Infof("Trakt Service: Processed %d stale movies from database (%d renewed)", staleMovies, processedMovies)
+		}
+	}
+	
+	// Query series (base series entries, not episodes)
+	seriesQuery := `SELECT DISTINCT imdb_id, title, year FROM torrent_cache 
+		WHERE scope = 'global' 
+		AND content_type = 'series' 
+		AND dimension = 'series'
+		AND created_at < $1
+		ORDER BY created_at ASC`
+	
+	rows, err = ts.database.Query(seriesQuery, staleThreshold)
+	if err != nil {
+		log.Warnf("Trakt Service: Failed to query stale series: %v", err)
+	} else {
+		defer rows.Close()
+		staleSeries := 0
+		processedSeries := 0
+		for rows.Next() {
+			var imdbID, title string
+			var year int
+			if err := rows.Scan(&imdbID, &title, &year); err != nil {
+				log.Warnf("Trakt Service: Failed to scan stale series: %v", err)
+				continue
+			}
+			staleSeries++
+			
+			// Skip if already in collection
+			if _, inCollection := collection.Shows[imdbID]; inCollection {
+				continue
+			}
+			
+			// Renew all stale entries (force refresh) regardless of whether they have torrents
+			log.Debugf("Trakt Service: Processing stale series %s (%s) - renewing", title, imdbID)
+			if seasons := ts.preCacheShowSeasons(imdbID, title, "stale", year, true); seasons > 0 {
+				processedSeries++
+			}
+			// Rate limiting: 1 second between shows
+			time.Sleep(1 * time.Second)
+		}
+		if staleSeries > 0 {
+			log.Infof("Trakt Service: Processed %d stale series from database (%d renewed)", staleSeries, processedSeries)
+		}
+	}
 }
 
 // GetRealEpisodeCountForSeries gets the estimated total episode count for a series using only Trakt API
