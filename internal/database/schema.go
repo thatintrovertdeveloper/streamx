@@ -179,5 +179,11 @@ func getPostgreSQLIndexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_precached_updated_at ON precached_content(updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_precached_type_category_year ON precached_content(content_type, category, year)`,
 		`CREATE INDEX IF NOT EXISTS idx_precached_type_category_rating ON precached_content(content_type, category, rating)`,
+
+		// Conversion tasks indexes for efficient task processing
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_state ON conversion_tasks(state)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_run_after ON conversion_tasks(run_after)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_priority ON conversion_tasks(priority DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_series_season ON conversion_tasks(series_id, season_number)`,
 	}
 }

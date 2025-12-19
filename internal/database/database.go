@@ -135,10 +135,10 @@ func getOptimalCacheSize() int {
 	// This gives a better estimate of actual memory available to the process
 	// In containers, Sys might report host memory, not container limits
 	allocatedMB := int(m.Alloc / 1024 / 1024)
-	
+
 	// Also check Sys but cap it at a reasonable maximum for container environments
 	sysMB := int(m.Sys / 1024 / 1024)
-	
+
 	// Use the smaller of allocated memory or capped system memory
 	// Cap system memory at 4GB to prevent huge caches in container environments
 	// where Sys might report host memory
@@ -146,7 +146,7 @@ func getOptimalCacheSize() int {
 	if sysMB > maxSysMB {
 		sysMB = maxSysMB
 	}
-	
+
 	// Use allocated memory as primary indicator, but don't go below a minimum
 	// If allocated is very low (just started), use a conservative estimate
 	availableMemoryMB := allocatedMB
@@ -175,7 +175,7 @@ func getOptimalCacheSize() int {
 		cacheSize = maxCacheSize
 	}
 
-	log.Infof("Database: Memory stats - Alloc: %d MB, Sys: %d MB (capped at %d), calculated cache size: %d entries", 
+	log.Infof("Database: Memory stats - Alloc: %d MB, Sys: %d MB (capped at %d), calculated cache size: %d entries",
 		allocatedMB, int(m.Sys/1024/1024), sysMB, cacheSize)
 	return cacheSize
 }
@@ -214,8 +214,43 @@ func (d *Database) initialize() error {
 
 // migrate runs database migrations for existing tables
 func (d *Database) migrate() error {
-	// Add tmdb_details column to precached_content if it doesn't exist
+	// Create conversion_tasks table if it doesn't exist (for databases created before this table was added)
 	_, err := d.db.Exec(`
+		CREATE TABLE IF NOT EXISTS conversion_tasks (
+			id SERIAL PRIMARY KEY,
+			series_id VARCHAR(20) NOT NULL,
+			season_number INTEGER NOT NULL,
+			episode_number INTEGER DEFAULT 0,
+			priority INTEGER NOT NULL DEFAULT 0,
+			state VARCHAR(20) NOT NULL DEFAULT 'pending',
+			attempts INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT,
+			run_after TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		)
+	`)
+	if err != nil {
+		log.Warnf("Database: Failed to create conversion_tasks table: %v", err)
+	} else {
+		log.Debugf("Database: Migration completed - conversion_tasks table created")
+	}
+
+	// Create indexes for conversion_tasks if they don't exist
+	indexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_state ON conversion_tasks(state)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_run_after ON conversion_tasks(run_after)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_priority ON conversion_tasks(priority DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversion_tasks_series_season ON conversion_tasks(series_id, season_number)`,
+	}
+	for _, idx := range indexes {
+		if _, err := d.db.Exec(idx); err != nil {
+			log.Warnf("Database: Failed to create conversion_tasks index: %v", err)
+		}
+	}
+
+	// Add tmdb_details column to precached_content if it doesn't exist
+	_, err = d.db.Exec(`
 		DO $$ 
 		BEGIN
 			IF NOT EXISTS (

@@ -3,8 +3,11 @@ FROM node:18-alpine AS web-build
 
 # Build new web UI
 WORKDIR /web-new
-COPY web-ui-new/package*.json ./
+# Copy package files first for better layer caching
+COPY web-ui-new/package.json ./
+COPY web-ui-new/package-lock.json ./
 RUN npm install
+# Copy rest of the web UI source
 COPY web-ui-new/ ./
 RUN npm run build
 

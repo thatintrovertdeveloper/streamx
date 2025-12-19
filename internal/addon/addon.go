@@ -2929,7 +2929,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		}
 
 		// Try cached InfoHash first (fast)
-		if cachedInfoHash, err := add.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
+		if cachedInfoHash, err := add.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
 			r.Torrent.InfoHash = cachedInfoHash
 			log.Debugf("Pipeline: Using cached InfoHash for torrent %d", idx+1)
 			return true
@@ -2962,13 +2962,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			pruneTopN, len(records))
 		
 		// Go through sorted records from top to bottom, fetch InfoHash, stop when we have enough
+		// Only add records that actually have InfoHash (filter → sort → check for infohash → store until topN)
 		for i := 0; i < len(records) && len(recordsWithInfoHash) < pruneTopN; i++ {
 			r := records[i]
 			if r == nil || r.Torrent == nil {
 				continue
 			}
 			
-			// Skip if already has InfoHash
+			// Check if already has InfoHash
 			if r.Torrent.InfoHash != "" {
 				recordsWithInfoHash = append(recordsWithInfoHash, r)
 				continue
@@ -2976,7 +2977,10 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			
 			// Fetch InfoHash
 			if fetchInfoHash(r, i) {
-				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				// Validate InfoHash was actually set before adding
+				if r.Torrent.InfoHash != "" {
+					recordsWithInfoHash = append(recordsWithInfoHash, r)
+				}
 			}
 		}
 		
@@ -2989,13 +2993,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		log.Infof("Pipeline: Fetching InfoHash for %d cached records (already pruned)", len(records))
 		
 		// Simple sequential fetch - go through sorted list, fetch InfoHash
+		// Only add records that actually have InfoHash
 		for i := 0; i < len(records); i++ {
 			r := records[i]
 			if r == nil || r.Torrent == nil {
 				continue
 			}
 			
-			// Skip if already has InfoHash
+			// Check if already has InfoHash
 			if r.Torrent.InfoHash != "" {
 				recordsWithInfoHash = append(recordsWithInfoHash, r)
 				continue
@@ -3003,20 +3008,37 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			
 			// Fetch InfoHash
 			if fetchInfoHash(r, i) {
-				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				// Validate InfoHash was actually set before adding
+				if r.Torrent.InfoHash != "" {
+					recordsWithInfoHash = append(recordsWithInfoHash, r)
+				}
 			}
 		}
 		
 		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash", len(recordsWithInfoHash))
 	}
 
-	// Use records with InfoHash for storage and Stremio response
-	recordsToStore := recordsWithInfoHash
-	maxStreamsForStremio = len(recordsWithInfoHash) // Update to actual count
+	// Final validation: Filter to only records that actually have InfoHash before storing
+	// This ensures we follow the correct pipeline: filter → sort → check for infohash → store until topN
+	validatedRecordsWithInfoHash := make([]*streamRecord, 0, len(recordsWithInfoHash))
+	for _, r := range recordsWithInfoHash {
+		if r != nil && r.Torrent != nil && r.Torrent.InfoHash != "" {
+			validatedRecordsWithInfoHash = append(validatedRecordsWithInfoHash, r)
+		}
+	}
+	
+	if len(validatedRecordsWithInfoHash) < len(recordsWithInfoHash) {
+		log.Warnf("Pipeline: Filtered out %d records without InfoHash (had %d, now %d valid)", 
+			len(recordsWithInfoHash)-len(validatedRecordsWithInfoHash), len(recordsWithInfoHash), len(validatedRecordsWithInfoHash))
+	}
 
-	// Build results for Stremio response from recordsWithInfoHash (only records with InfoHash)
+	// Use validated records with InfoHash for storage and Stremio response
+	recordsToStore := validatedRecordsWithInfoHash
+	maxStreamsForStremio = len(validatedRecordsWithInfoHash) // Update to actual count
+
+	// Build results for Stremio response from validatedRecordsWithInfoHash (only records with InfoHash)
 	results := make([]StreamItem, 0, maxStreamsForStremio)
-	for i, r := range recordsWithInfoHash {
+	for i, r := range validatedRecordsWithInfoHash {
 		// Skip records with missing essential data
 		if r == nil || r.Torrent == nil || r.TitleInfo == nil {
 			log.Debugf("Pipeline: Skipping torrent %d - missing essential data", i+1)

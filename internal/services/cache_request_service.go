@@ -111,7 +111,7 @@ func (s *CacheRequestService) fetchInfoHashForTopN(records []*StreamRecord, topN
 		}
 		// Try cached InfoHash first (fast)
 		if db != nil {
-			if cachedInfoHash, err := db.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
+			if cachedInfoHash, err := db.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
 				r.Torrent.InfoHash = cachedInfoHash
 				return true
 			}
@@ -606,11 +606,12 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 	// Convert back to StreamRecord format for persistence using unified conversion helper
 	filtered := CachedStreamRecordsToStreamRecords(filteredRecords, s.prowlarr)
 
-	// For movies and series with force refresh: sort new torrents, fetch InfoHash for multiple candidates, merge with existing, then sort and prune
+	// For movies: ALWAYS sort new torrents, fetch InfoHash for multiple candidates, merge with existing, then sort and prune
 	// Flow: sort filtered -> fetch InfoHash for up to 3x pruneTopN -> merge ALL new with ALL existing -> re-sort merged list -> keep topN best overall
 	// For series: this is handled per-episode in PersistResultsByEpisode (group -> sort -> fetch InfoHash for 3x pruneTopN -> merge -> re-sort -> keep topN)
 	// For movies: handle here (sort -> fetch InfoHash for 3x pruneTopN -> pass to PersistResults -> merge -> re-sort -> keep topN)
-	if contentType == "movie" && force && len(filtered) > 0 {
+	// CRITICAL: Always fetch InfoHash before pruning to ensure we follow: filter → sort → check for infohash → store until topN
+	if contentType == "movie" && len(filtered) > 0 {
 		// Get pruneTopN configuration
 		pruneTopN := 5 // Default
 		if s.userData != nil {
@@ -704,12 +705,15 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 			log.Infof("Cache Request: Passing %d new torrents to PersistResults (%d with InfoHash) for merging with existing, then sorting and keeping top %d best overall", 
 				len(newWithInfoHash), withInfoHashCount, pruneTopN)
 		} else {
-			log.Warnf("Cache Request: Failed to fetch InfoHash for any new torrents for %s, proceeding with all %d filtered torrents", title, len(filtered))
+			log.Warnf("Cache Request: Failed to fetch InfoHash for any new torrents for %s - cannot proceed without InfoHash (filter → sort → check for infohash → store until topN)", title)
+			// Don't proceed with records without InfoHash - return error
+			return 0, fmt.Errorf("failed to fetch InfoHash for any torrents for %s", title)
 		}
-	} else if contentType == "series" && force && len(filtered) > 0 {
+	} else if contentType == "series" && len(filtered) > 0 {
 		// For series: pass all filtered torrents to PersistResultsByEpisode
-		// PersistResultsByEpisode will handle per-episode: group -> sort -> fetch InfoHash for topN -> merge -> re-sort -> keep topN
-		log.Debugf("Cache Request: For series, passing all %d filtered torrents to PersistResultsByEpisode for per-episode processing", len(filtered))
+		// PersistResultsByEpisode will handle per-episode: group -> sort -> fetch InfoHash for topN -> merge -> re-sort → keep topN
+		// CRITICAL: PersistResultsByEpisode fetches InfoHash internally, ensuring: filter → sort → check for infohash → store until topN
+		log.Debugf("Cache Request: Passing all %d filtered torrents to PersistResultsByEpisode for per-episode processing (InfoHash will be fetched per-episode)", len(filtered))
 	}
 
 	// IMDB ID is required (validated earlier) - use it directly

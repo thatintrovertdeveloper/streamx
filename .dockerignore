@@ -2,6 +2,7 @@
 .git/
 .gitignore
 .dockerignore
+.specstory/
 
 # Documentation
 README.md
@@ -24,9 +25,25 @@ downloads/
 *.part
 *.torrent
 
+# Runtime data directories
+postgres-data/
+prowlarr-config/
+transmission-config/
 
 # DB files
-
 *.db
+*.db-wal
+*.db-shm
+*.pid
 
 # Build artifacts (keep VERSION.txt as it's needed for build)
+server.exe
+streamx
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Web UI build artifacts (will be built in container)
+web-ui-new/node_modules/
+web-ui-new/dist/

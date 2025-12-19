@@ -1108,7 +1108,44 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 			filtered = append(filtered, record)
 		}
 
-		// Use PersistResults for movies (with InfoHash optimization)
+		// CRITICAL: Fetch InfoHash for movies before calling PersistResults
+		// Pipeline must be: filter → sort → check for infohash → store until topN
+		// Fetch InfoHash for all filtered records (PersistResults will handle pruning to topN)
+		if ts.prowlarrClient != nil && ts.database != nil {
+			filteredWithInfoHash := make([]*StreamRecord, 0, len(filtered))
+			for _, r := range filtered {
+				if r == nil || r.Torrent == nil {
+					continue
+				}
+				// Skip if already has InfoHash
+				if r.Torrent.InfoHash != "" {
+					filteredWithInfoHash = append(filteredWithInfoHash, r)
+					continue
+				}
+				// Try cached InfoHash first
+				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
+					r.Torrent.InfoHash = cachedInfoHash
+					filteredWithInfoHash = append(filteredWithInfoHash, r)
+					continue
+				}
+				// Fetch from Prowlarr
+				enrichedTorrent, err := ts.prowlarrClient.FetchInfoHash(r.Torrent)
+				if err == nil && enrichedTorrent.InfoHash != "" {
+					r.Torrent.InfoHash = enrichedTorrent.InfoHash
+					ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
+					filteredWithInfoHash = append(filteredWithInfoHash, r)
+				}
+			}
+			if len(filteredWithInfoHash) > 0 {
+				filtered = filteredWithInfoHash
+				log.Debugf("TMDB Service: Fetched InfoHash for %d/%d movie torrents before persistence", len(filteredWithInfoHash), len(filteredRecords))
+			} else {
+				log.Warnf("TMDB Service: Failed to fetch InfoHash for any movie torrents for %s - cannot proceed", metaInfo.Name)
+				return
+			}
+		}
+
+		// Use PersistResults for movies (InfoHash already fetched above)
 		// Use extracted IMDB ID if found, otherwise empty string (will use cacheKey as fallback)
 		// Pass consensus year - metadata year will take priority if available
 		_, err := ts.torrentService.PersistResults("movie", extractedIMDBID, 0, 0, filtered, consensusYear)

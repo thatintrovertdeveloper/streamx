@@ -65,4 +65,7 @@ tmp/
 temp/
 .cache/
 
+# Documentation (ignore all markdown except essential docs)
 *.md
+!README.md
+!ARCHITECTURE_DIAGRAM.md

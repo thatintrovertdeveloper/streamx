@@ -177,7 +177,7 @@ func New(clientID string) *Trakt {
 		SetHeader("Content-Type", "application/json").
 		SetHeader("trakt-api-version", "2").
 		SetHeader("User-Agent", userAgent).
-		SetTimeout(10 * time.Second).
+		SetTimeout(60 * time.Second). // Increased timeout for large requests (250 items with extended=full)
 		SetRetryCount(2).
 		SetRetryWaitTime(1 * time.Second)
 

@@ -637,9 +637,11 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 					if cr.Torrent == nil || cr.MetaInfo == nil || cr.TitleInfo == nil {
 						continue
 					}
-					if cr.Torrent.InfoHash != "" {
-						existingWithInfoHash++
+					// Only merge existing records that have InfoHash (filter → sort → check for infohash → store until topN)
+					if cr.Torrent.InfoHash == "" {
+						continue
 					}
+					existingWithInfoHash++
 					merged = append(merged, &StreamRecord{
 						ContentType: contentType,
 						ID:          imdbID,
@@ -840,8 +842,27 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	}
 
 	// Build canonical records from topN best overall (InfoHash already fetched before merging)
-	canonical := make([]appmodel.CachedStreamRecord, 0, len(validRecs))
+	// Final validation: Filter to only records that actually have InfoHash before storing
+	// This ensures we follow the correct pipeline: filter → sort → check for infohash → store until topN
+	validatedRecs := make([]*StreamRecord, 0, len(validRecs))
 	for _, r := range validRecs {
+		if r != nil && r.Torrent != nil && r.Torrent.InfoHash != "" {
+			validatedRecs = append(validatedRecs, r)
+		}
+	}
+	
+	if len(validatedRecs) < len(validRecs) {
+		log.Warnf("PersistResults: Filtered out %d records without InfoHash for %s (had %d, now %d valid)", 
+			len(validRecs)-len(validatedRecs), cacheKey, len(validRecs), len(validatedRecs))
+	}
+	
+	canonical := make([]appmodel.CachedStreamRecord, 0, len(validatedRecs))
+	for _, r := range validatedRecs {
+		// Double-check InfoHash is present before adding to canonical (defensive check)
+		if r == nil || r.Torrent == nil || r.Torrent.InfoHash == "" {
+			log.Warnf("PersistResults: Skipping record without InfoHash during canonical build (should not happen after validation)")
+			continue
+		}
 		cr := appmodel.CachedStreamRecord{
 			ContentType:    contentType,
 			ID:             imdbID,
@@ -858,6 +879,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		canonical = append(canonical, cr)
 	}
 	if len(canonical) == 0 {
+		log.Warnf("PersistResults: No records with InfoHash to store for %s after validation", cacheKey)
 		return 0, nil
 	}
 	data, err := json.Marshal(canonical)
@@ -872,7 +894,7 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 	if err != nil {
 		return 0, err
 	}
-	// Count how many actually have InfoHash
+	// Final verification: all canonical records should have InfoHash (defensive check)
 	withInfoHashCount := 0
 	for _, cr := range canonical {
 		if cr.Torrent != nil && cr.Torrent.InfoHash != "" {
@@ -880,8 +902,8 @@ func (ts *TorrentService) PersistResults(contentType, imdbID string, season, epi
 		}
 	}
 	if withInfoHashCount < len(canonical) {
-		log.Warnf("PersistResults: stored %d torrents under %s (target was %d), but only %d have InfoHash (missing InfoHash: %d)", 
-			len(canonical), cacheKey, pruneTopN, withInfoHashCount, len(canonical)-withInfoHashCount)
+		log.Errorf("PersistResults: CRITICAL - stored %d torrents under %s but only %d have InfoHash (missing: %d) - this should not happen!",
+			len(canonical), cacheKey, withInfoHashCount, len(canonical)-withInfoHashCount)
 	} else {
 		log.Infof("PersistResults: stored %d torrents with InfoHash under %s (target was %d)",
 			len(canonical), cacheKey, pruneTopN)
@@ -1036,7 +1058,7 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 				return true
 			}
 			if ts.database != nil {
-				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil {
+				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
 					r.Torrent.InfoHash = cachedInfoHash
 					return true
 				}
@@ -1073,8 +1095,13 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 			}
 
 			if fetchInfoHash(newRecsSorted[i]) {
-				newRecsWithInfoHash = append(newRecsWithInfoHash, newRecsSorted[i])
-				processedFetched++
+				// Validate InfoHash was actually set before adding (filter → sort → check for infohash → store until topN)
+				if newRecsSorted[i].Torrent != nil && newRecsSorted[i].Torrent.InfoHash != "" {
+					newRecsWithInfoHash = append(newRecsWithInfoHash, newRecsSorted[i])
+					processedFetched++
+				} else {
+					processedFailed++
+				}
 			} else {
 				processedFailed++
 			}
@@ -1105,6 +1132,10 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 									cr.Torrent.Title, expectedIMDBInt, cr.MetaInfo.IMDBID)
 								continue
 							}
+						}
+						// Only merge existing records that have InfoHash (filter → sort → check for infohash → store until topN)
+						if cr.Torrent.InfoHash == "" {
+							continue
 						}
 						merged = append(merged, &StreamRecord{
 							ContentType: contentType,
@@ -1319,7 +1350,19 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		}
 
 		// Build canonical records from topN best overall (InfoHash already fetched earlier for new torrents)
-		recordsWithInfoHash := validRecs
+		// Final validation: Filter to only records that actually have InfoHash before storing
+		// This ensures we follow the correct pipeline: filter → sort → check for infohash → store until topN
+		recordsWithInfoHash := make([]*StreamRecord, 0, len(validRecs))
+		for _, r := range validRecs {
+			if r != nil && r.Torrent != nil && r.Torrent.InfoHash != "" {
+				recordsWithInfoHash = append(recordsWithInfoHash, r)
+			}
+		}
+		
+		if len(recordsWithInfoHash) < len(validRecs) {
+			log.Warnf("PersistResultsByEpisode: Filtered out %d records without InfoHash for %s S%02dE%02d (had %d, now %d valid)", 
+				len(validRecs)-len(recordsWithInfoHash), imdbID, k.s, k.e, len(validRecs), len(recordsWithInfoHash))
+		}
 
 		if len(recordsWithInfoHash) == 0 {
 			log.Warnf("PersistResultsByEpisode: No records to persist for %s S%02dE%02d after filtering and merging", imdbID, k.s, k.e)
@@ -1329,6 +1372,11 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		// Build canonical records from records WITH InfoHash
 		canonical := make([]appmodel.CachedStreamRecord, 0, len(recordsWithInfoHash))
 		for _, r := range recordsWithInfoHash {
+			// Double-check InfoHash is present before adding to canonical (defensive check)
+			if r == nil || r.Torrent == nil || r.Torrent.InfoHash == "" {
+				log.Warnf("PersistResultsByEpisode: Skipping record without InfoHash during canonical build for %s S%02dE%02d (should not happen after validation)", imdbID, k.s, k.e)
+				continue
+			}
 			canonical = append(canonical, appmodel.CachedStreamRecord{
 				ContentType:    "series",
 				ID:             imdbID,
@@ -1361,8 +1409,20 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		if err := ts.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, "series", year, data); err != nil {
 			log.Warnf("PersistResultsByEpisode: failed to persist %s: %v", cacheKey, err)
 		} else {
-			log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d)",
-				len(canonical), cacheKey, episodePruneTopN)
+			// Final verification: all canonical records should have InfoHash (defensive check)
+			withInfoHashCount := 0
+			for _, cr := range canonical {
+				if cr.Torrent != nil && cr.Torrent.InfoHash != "" {
+					withInfoHashCount++
+				}
+			}
+			if withInfoHashCount < len(canonical) {
+				log.Errorf("PersistResultsByEpisode: CRITICAL - stored %d torrents under %s but only %d have InfoHash (missing: %d) - this should not happen!",
+					len(canonical), cacheKey, withInfoHashCount, len(canonical)-withInfoHashCount)
+			} else {
+				log.Infof("PersistResultsByEpisode: stored %d torrents with InfoHash under %s (target was %d)",
+					len(canonical), cacheKey, episodePruneTopN)
+			}
 			totalStored += len(canonical)
 		}
 	}
