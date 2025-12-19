@@ -47,7 +47,7 @@ var (
 		parseMultiSeason(`(?i)\bseason\s+(\d{1,2})[\s-]+(\d{1,2})\b`),
 		parseSingleSeason(`(?i)\bs(\d{2})\b`),
 		parseSingleSeason(`(?i)\bseason[- ]?(\d{1,2})\b`),
-		parseLanguage(`\bFR(?:ENCH)?\b`),
+		parseLanguage(`(?i)\bFR(?:ENCH)?\b`),
 		parseFillerWords(`(?i)[-\s\.\(]+\b(?:TV|Complete|Full) series\b`),
 	}
 )

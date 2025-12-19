@@ -775,6 +775,7 @@ func applyYAMLConfiguration(yamlCfg map[string]interface{}, add *addon.Addon, or
 
 func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) *fiber.App {
 	log.Info("setupHTTPServer called")
+	db := add.GetDatabase()
 	app := fiber.New(fiber.Config{
 		AppName:      "StreamX",
 		ReadTimeout:  30 * time.Second,
@@ -845,9 +846,12 @@ func setupHTTPServer(add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler) 
 
 	// Initialize precache handler
 	precacheHandler := handlers.NewPrecacheHandler(add)
+	
+	// Initialize stats handler
+	statsHandler := handlers.NewStatsHandler(db)
 
 	// Register all routes
-	setupRoutes(app, add, cacheUIHandler, precacheHandler)
+	setupRoutes(app, add, cacheUIHandler, precacheHandler, statsHandler)
 
 	return app
 }
@@ -921,9 +925,13 @@ func setupHTTPSServer(yamlCfg map[string]interface{}, add *addon.Addon, cacheUIH
 
 	// Initialize precache handler
 	precacheHandler := handlers.NewPrecacheHandler(add)
+	
+	// Initialize stats handler
+	db := add.GetDatabase()
+	statsHandler := handlers.NewStatsHandler(db)
 
 	// Register all routes
-	setupRoutes(httpsApp, add, cacheUIHandler, precacheHandler)
+	setupRoutes(httpsApp, add, cacheUIHandler, precacheHandler, statsHandler)
 
 	return httpsApp
 }
@@ -1117,7 +1125,7 @@ func httpGet(url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler, precacheHandler *handlers.PrecacheHandler) {
+func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.CacheUIHandler, precacheHandler *handlers.PrecacheHandler, statsHandler *handlers.StatsHandler) {
 	log.Info("setupRoutes called")
 	// Basic routes
 	app.Get("/manifest.json", add.HandleGetManifest)
@@ -1500,6 +1508,9 @@ func setupRoutes(app *fiber.App, add *addon.Addon, cacheUIHandler *handlers.Cach
 	// API Routes - Cache Management
 	app.Get("/api/cache/stats", cacheUIHandler.HandleGetCacheStats)
 	app.Get("/api/cache/debug", cacheUIHandler.HandleDebugCacheStats)
+	
+	// API Routes - Database Analytics
+	app.Get("/api/stats/analytics", statsHandler.HandleGetDatabaseAnalytics)
 	app.Get("/api/cache/content", cacheUIHandler.HandleGetCachedContent)
 	app.Get("/api/events", cacheUIHandler.HandleEvents)
 	app.Get("/api/cache/content/:cacheKey", cacheUIHandler.HandleGetCachedContentDetail)

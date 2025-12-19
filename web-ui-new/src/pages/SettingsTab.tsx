@@ -2,6 +2,7 @@ import React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../services/api'
 import ConfirmationDialog from '../components/ConfirmationDialog'
+import StatsTab from './StatsTab'
 
 export default function SettingsTab() {
   const qc = useQueryClient()
@@ -27,6 +28,7 @@ export default function SettingsTab() {
   const [refreshPrecacheWorking, setRefreshPrecacheWorking] = React.useState(false)
   const [showTraktApiKey, setShowTraktApiKey] = React.useState(false)
   const [showTmdbApiKey, setShowTmdbApiKey] = React.useState(false)
+  const [showProwlarrApiKey, setShowProwlarrApiKey] = React.useState(false)
 
   React.useEffect(() => {
     qc.invalidateQueries({ queryKey: ['config-yaml'] })
@@ -395,11 +397,6 @@ export default function SettingsTab() {
 
   return (
     <div className="settings-tab">
-      <div className="tab-header">
-        <h2>Settings</h2>
-        <p>Configure your StreamX instance</p>
-      </div>
-
       {cfg.isLoading ? (
         <div className="loading-state">
           <div className="loading-spinner"></div>
@@ -407,13 +404,31 @@ export default function SettingsTab() {
         </div>
       ) : (
             <div className="settings-content">
-              <div className="settings-grid">
+              <div className="settings-layout">
+                <div className="settings-left">
+                  <div className="settings-grid-header">
+                    <h2>Settings</h2>
+                  </div>
+                  <div className="settings-grid">
             <SettingsSection title="Prowlarr">
               <SettingsRow label="URL">
                 <Input value={form.pUrl||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pUrl', e.target.value)} placeholder="http://prowlarr:9696"/>
               </SettingsRow>
               <SettingsRow label="API Key">
-                <Input value={form.pKey||''} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pKey', e.target.value)} />
+                <div className="secret-input">
+                  <Input
+                    type={showProwlarrApiKey ? 'text' : 'password'}
+                    value={form.pKey || ''}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>)=>set('pKey', e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="toggle-visibility"
+                    onClick={() => setShowProwlarrApiKey((prev) => !prev)}
+                  >
+                    {showProwlarrApiKey ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </SettingsRow>
             </SettingsSection>
 
@@ -677,7 +692,15 @@ export default function SettingsTab() {
                 </div>
               </div>
             </SettingsSection>
-          </div>
+                  </div>
+                </div>
+                <div className="settings-right">
+                  <div className="settings-grid-header">
+                    <h2>Database Analytics</h2>
+                  </div>
+                  <StatsTab hideHeader={true} />
+                </div>
+              </div>
             </div>
       )}
       <ConfirmationDialog
