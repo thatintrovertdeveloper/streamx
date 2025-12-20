@@ -812,6 +812,32 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
           </span>
         </td>
         <td style={{ padding: '12px', textAlign: 'center' }}>
+          {row.created_at ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <span style={{ 
+                fontSize: '12px', 
+                color: '#9ca3af',
+                fontWeight: '500'
+              }}>
+                {new Date(row.created_at).toLocaleDateString()}
+              </span>
+              <span style={{ 
+                fontSize: '11px', 
+                color: '#6b7280'
+              }}>
+                {new Date(row.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            </div>
+          ) : (
+            <span style={{ 
+              fontSize: '12px', 
+              color: '#6b7280'
+            }}>
+              -
+            </span>
+          )}
+        </td>
+        <td style={{ padding: '12px', textAlign: 'center' }}>
           <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
             {row.imdb_id && (
               <button
@@ -894,7 +920,7 @@ function TorrentRow({ row, isSelected, onToggleSelection, disableInteractions, o
       </tr>
       {expanded && (
         <tr>
-          <td colSpan={5} style={{ padding: 0 }}>
+          <td colSpan={6} style={{ padding: 0 }}>
             <div style={{ 
               padding: '20px', 
               backgroundColor: '#111827', 
@@ -1440,6 +1466,38 @@ export default function DataTable({
               >
                 Type
                 {sortKey === 'type' && (
+                  <span style={{ fontSize: '10px', color: '#3b82f6' }}>
+                    {sortDir === 'asc' ? '▲' : '▼'}
+                  </span>
+                )}
+              </button>
+            </th>
+            <th style={{ 
+              padding: '16px 12px', 
+              textAlign: 'center',
+              fontSize: '14px',
+              fontWeight: '600',
+              color: '#f9fafb',
+              width: '150px'
+            }}>
+              <button 
+                onClick={() => onSort('date')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#f9fafb',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  justifyContent: 'center',
+                  width: '100%'
+                }}
+              >
+                Cached
+                {sortKey === 'date' && (
                   <span style={{ fontSize: '10px', color: '#3b82f6' }}>
                     {sortDir === 'asc' ? '▲' : '▼'}
                   </span>

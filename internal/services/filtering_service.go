@@ -31,6 +31,15 @@ var globalFilteringService *FilteringService
 // (standalone, not part of words like "bits"). Compiled once for performance.
 var tsQualityRegex = regexp.MustCompile(`\bts\b|\bts\s|\bts\d`)
 
+// telesQualityRegex is a compiled regex for detecting "TELES" as a quality indicator
+var telesQualityRegex = regexp.MustCompile(`(?i)\bteles\b`)
+
+// tsStandaloneRegex is a compiled regex for detecting standalone "TS" (case-insensitive)
+// as a quality indicator (not part of other words)
+// Word boundaries (\b) ensure TS is standalone (not part of words like "bits")
+// This is valid Go regex syntax - no lookahead needed
+var tsStandaloneRegex = regexp.MustCompile(`(?i)\bts\b`)
+
 // GetFilteringService returns the singleton FilteringService instance
 // Since FilteringService is stateless, it's safe to share across all services
 func GetFilteringService() *FilteringService {
@@ -151,13 +160,34 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 				if q == "" {
 					continue
 				}
-				// Handle special case: "ts" as a quality indicator (standalone, not part of words like "bits")
-				if q == "ts" {
-					if tsQualityRegex.MatchString(titleLower) {
+				// Handle special cases for telesync variants
+				if q == "telesync" || q == "ts" || q == "tsrip" || q == "hdts" {
+					// Check for various telesync patterns: TELES, teles, TS, ts, TS-Rip, HDTS, TS-HC, etc.
+					if telesQualityRegex.MatchString(titleLower) ||
+						tsStandaloneRegex.MatchString(titleLower) ||
+						tsQualityRegex.MatchString(titleLower) ||
+						strings.Contains(titleLower, "telesync") ||
+						strings.Contains(titleLower, "ts-rip") ||
+						strings.Contains(titleLower, "tsrip") ||
+						strings.Contains(titleLower, "hdts") ||
+						strings.Contains(titleLower, "ts-hc") ||
+						strings.Contains(titleLower, "ts hc") {
 						if !strings.Contains(titleLower, "bits") {
-							log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: 'ts'", torrent.Title)
+							log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: '%s' (telesync variant)", torrent.Title, q)
 							return true
 						}
+					}
+				} else if q == "scr" || q == "screener" {
+					// Check for screener patterns
+					if strings.Contains(titleLower, "scr") || strings.Contains(titleLower, "screener") {
+						log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: '%s'", torrent.Title, q)
+						return true
+					}
+				} else if q == "workprint" || q == "wp" {
+					// Check for workprint patterns
+					if strings.Contains(titleLower, "workprint") || strings.Contains(titleLower, " wp ") || strings.Contains(titleLower, "-wp") {
+						log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: '%s'", torrent.Title, q)
+						return true
 					}
 				} else if strings.Contains(titleLower, q) {
 					log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: '%s'", torrent.Title, q)
@@ -324,14 +354,37 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 					if q == "" {
 						continue
 					}
-					// Handle special case: "ts" as a quality indicator
-					if q == "ts" {
-						if tsQualityRegex.MatchString(titleLower) {
+					// Handle special cases for telesync variants
+					if q == "telesync" || q == "ts" || q == "tsrip" || q == "hdts" {
+						// Check for various telesync patterns: TELES, teles, TS, ts, TS-Rip, HDTS, TS-HC, etc.
+						if telesQualityRegex.MatchString(titleLower) ||
+							tsStandaloneRegex.MatchString(titleLower) ||
+							tsQualityRegex.MatchString(titleLower) ||
+							strings.Contains(titleLower, "telesync") ||
+							strings.Contains(titleLower, "ts-rip") ||
+							strings.Contains(titleLower, "tsrip") ||
+							strings.Contains(titleLower, "hdts") ||
+							strings.Contains(titleLower, "ts-hc") ||
+							strings.Contains(titleLower, "ts hc") {
 							if !strings.Contains(titleLower, "bits") {
 								excluded = true
-								excludedQuality = "ts"
+								excludedQuality = q
 								break
 							}
+						}
+					} else if q == "scr" || q == "screener" {
+						// Check for screener patterns
+						if strings.Contains(titleLower, "scr") || strings.Contains(titleLower, "screener") {
+							excluded = true
+							excludedQuality = q
+							break
+						}
+					} else if q == "workprint" || q == "wp" {
+						// Check for workprint patterns
+						if strings.Contains(titleLower, "workprint") || strings.Contains(titleLower, " wp ") || strings.Contains(titleLower, "-wp") {
+							excluded = true
+							excludedQuality = q
+							break
 						}
 					} else if strings.Contains(titleLower, q) {
 						excluded = true

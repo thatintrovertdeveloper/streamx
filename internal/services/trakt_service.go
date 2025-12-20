@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,29 +48,6 @@ func logMemoryUsage(operation string) {
 
 	log.Debugf("Memory [%s]: Alloc=%.2f MB, TotalAlloc=%.2f MB, Sys=%.2f MB, NumGC=%d",
 		operation, allocMB, totalAllocMB, sysMB, numGC)
-}
-
-// checkMemoryBeforeLargeOperation checks if there's enough memory for a large operation
-// Returns true if operation should proceed, false if memory is constrained
-func checkMemoryBeforeLargeOperation(operation string, estimatedMB int) bool {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-
-	// Get available system memory (rough estimate)
-	sysMB := float64(m.Sys) / 1024 / 1024
-	allocMB := float64(m.Alloc) / 1024 / 1024
-	availableMB := sysMB - allocMB
-
-	// Warn if estimated operation would use more than 50% of available memory
-	if float64(estimatedMB) > availableMB*0.5 {
-		log.Warnf("Memory check [%s]: Estimated %d MB operation may exceed 50%% of available memory (%.2f MB available, %.2f MB allocated of %.2f MB total)",
-			operation, estimatedMB, availableMB, allocMB, sysMB)
-		return false
-	}
-
-	log.Debugf("Memory check [%s]: Proceeding with estimated %d MB operation (%.2f MB available)",
-		operation, estimatedMB, availableMB)
-	return true
 }
 
 // TraktService handles all Trakt-related functionality
@@ -1721,7 +1697,7 @@ func (ts *TraktService) preCacheMovieContentWithForce(imdbID, title string, year
 
 	log.Infof("Trakt Service: Pre-caching torrents for %s (%s) using unified CacheRequestService%s", title, imdbID, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 	logMemoryUsage(fmt.Sprintf("pre-cache-movie-start-%s", title))
-	
+
 	// Delegate to CacheRequestService for unified logic (includes merge-and-refilter optimization)
 	count, err := ts.cacheRequestService.performCachingInternal(imdbID, title, "movie", year, forceRefresh)
 	if err != nil {
@@ -1795,7 +1771,7 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 
 	log.Infof("Trakt Service: Pre-caching entire series %s (%s) using unified CacheRequestService%s", title, imdbID, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 	logMemoryUsage(fmt.Sprintf("pre-cache-series-start-%s", title))
-	
+
 	// Delegate to CacheRequestService for unified logic (includes merge-and-refilter optimization)
 	// CacheRequestService.performCachingInternal handles series and calls PersistResultsByEpisode
 	count, err := ts.cacheRequestService.performCachingInternal(imdbID, title, "series", year, forceRefresh)
@@ -1810,13 +1786,6 @@ func (ts *TraktService) preCacheShowEntireSeriesWithYear(imdbID, title string, y
 		return true
 	}
 	logMemoryUsage(fmt.Sprintf("pre-cache-series-end-%s", title))
-	return false
-}
-
-// cacheAllSeriesTorrents is deprecated - series now uses CacheRequestService.performCachingInternal
-// This function is kept for backward compatibility but should not be called
-func (ts *TraktService) cacheAllSeriesTorrents(torrents []*prowlarr.Torrent, imdbID, title string, year int) bool {
-	log.Warnf("Trakt Service: cacheAllSeriesTorrents is deprecated and should not be called - use CacheRequestService.performCachingInternal instead")
 	return false
 }
 
@@ -2359,7 +2328,7 @@ func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollecti
 	// For movies: check movie_* cache keys
 	// For series: check series_* cache keys (base series entries, not episodes)
 	staleThreshold := time.Now().AddDate(0, 0, -30)
-	
+
 	// Query movies
 	movieQuery := `SELECT DISTINCT imdb_id, title, year FROM torrent_cache 
 		WHERE scope = 'global' 
@@ -2367,7 +2336,7 @@ func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollecti
 		AND dimension = 'movie'
 		AND created_at < $1
 		ORDER BY created_at ASC`
-	
+
 	rows, err := ts.database.Query(movieQuery, staleThreshold)
 	if err != nil {
 		log.Warnf("Trakt Service: Failed to query stale movies: %v", err)
@@ -2383,16 +2352,19 @@ func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollecti
 				continue
 			}
 			staleMovies++
-			
+
 			// Skip if already in collection
 			if _, inCollection := collection.Movies[imdbID]; inCollection {
 				continue
 			}
-			
+
 			// Renew all stale entries (force refresh) regardless of whether they have torrents
-			log.Debugf("Trakt Service: Processing stale movie %s (%s) - renewing", title, imdbID)
+			log.Infof("Trakt Service: Processing stale movie %s (%s, year=%d) - renewing", title, imdbID, year)
 			if ts.preCacheMovieContentWithForce(imdbID, title, year, true) {
 				processedMovies++
+				log.Infof("Trakt Service: Successfully renewed stale movie %s (%s)", title, imdbID)
+			} else {
+				log.Warnf("Trakt Service: Failed to renew stale movie %s (%s) - check logs above for Prowlarr search details", title, imdbID)
 			}
 			// Rate limiting: 500ms between requests
 			time.Sleep(500 * time.Millisecond)
@@ -2401,7 +2373,7 @@ func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollecti
 			log.Infof("Trakt Service: Processed %d stale movies from database (%d renewed)", staleMovies, processedMovies)
 		}
 	}
-	
+
 	// Query series (base series entries, not episodes)
 	seriesQuery := `SELECT DISTINCT imdb_id, title, year FROM torrent_cache 
 		WHERE scope = 'global' 
@@ -2409,11 +2381,12 @@ func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollecti
 		AND dimension = 'series'
 		AND created_at < $1
 		ORDER BY created_at ASC`
-	
+
 	rows, err = ts.database.Query(seriesQuery, staleThreshold)
 	if err != nil {
 		log.Warnf("Trakt Service: Failed to query stale series: %v", err)
 	} else {
+		log.Infof("Trakt Service: Querying stale series with threshold: %v", staleThreshold)
 		defer rows.Close()
 		staleSeries := 0
 		processedSeries := 0
@@ -2425,16 +2398,19 @@ func (ts *TraktService) processStaleDatabaseEntries(collection *PrecacheCollecti
 				continue
 			}
 			staleSeries++
-			
+
 			// Skip if already in collection
 			if _, inCollection := collection.Shows[imdbID]; inCollection {
 				continue
 			}
-			
+
 			// Renew all stale entries (force refresh) regardless of whether they have torrents
-			log.Debugf("Trakt Service: Processing stale series %s (%s) - renewing", title, imdbID)
+			log.Infof("Trakt Service: Processing stale series %s (%s, year=%d) - renewing", title, imdbID, year)
 			if seasons := ts.preCacheShowSeasons(imdbID, title, "stale", year, true); seasons > 0 {
 				processedSeries++
+				log.Infof("Trakt Service: Successfully renewed stale series %s (%s) - %d seasons", title, imdbID, seasons)
+			} else {
+				log.Warnf("Trakt Service: Failed to renew stale series %s (%s) - check logs above for Prowlarr search details", title, imdbID)
 			}
 			// Rate limiting: 1 second between shows
 			time.Sleep(1 * time.Second)
@@ -3174,23 +3150,6 @@ func extractImageURL(img interface{}) string {
 
 // Note: All validation functions have been moved to torrent_validation.go for DRY compliance
 // Use ValidateRecordsWithSmartMatching(), TitleMatchesTokens(), ExtractYearFromTitle(), etc.
-
-// fallbackTopRecords provides a fallback when user filtering removes all records
-func (ts *TraktService) fallbackTopRecords(records []appmodel.CachedStreamRecord, max int) []appmodel.CachedStreamRecord {
-	if len(records) <= max {
-		return records
-	}
-
-	// Sort by seeders and return top N
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].Torrent != nil && records[j].Torrent != nil {
-			return records[i].Torrent.Seeders > records[j].Torrent.Seeders
-		}
-		return false
-	})
-
-	return records[:max]
-}
 
 // isValidYearRange validates year filter format (YYYY-YYYY or YYYY)
 func isValidYearRange(years string) bool {

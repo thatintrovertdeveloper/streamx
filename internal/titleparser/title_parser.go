@@ -14,23 +14,33 @@ var (
 		parseResolution(`(?i)([0-9]{3,4})[pi]`),
 		matchAndSetResolution(`(?i)(4k)`, 2160),
 		matchAndSetQuality(`(?i)\b(?:HD-?)?CAM(?:rip)?\b`, "cam"),
+		matchAndSetQuality(`(?i)\bTELES\b`, "telesync"), // Match TELES/teles as standalone word
+		matchAndSetQuality(`(?i)\bTS\b(?:[^a-zA-Z0-9]|$)`, "telesync"), // Match TS/ts as standalone word (not part of other words like "bits")
 		matchAndSetQuality(`(?i)\b(?:HD-?)?T(?:ELE)?S(?:YNC)?\b`, "telesync"),
 		matchAndSetQuality(`(?i)\bTS-?Rip\b`, "telesync"),
-		parseQuality(`(?i)\bHD-?Rip\b`),
-		parseQuality(`(?i)\bBRRip\b`),
-		parseQuality(`(?i)\bBDRip\b`),
-		parseQuality(`(?i)\bDVDRip\b`),
+		matchAndSetQuality(`(?i)\bHDTS\b`, "telesync"), // HDTS variant
+		matchAndSetQuality(`(?i)\bTS[- ]?HC\b`, "telesync"), // TS-HC / TS HC variant
+		parseQuality(`(?i)\bHD[- ]?Rip\b`), // HD-Rip / HD Rip
+		parseQuality(`(?i)\bBR[- ]?Rip\b`), // BR-Rip / BR Rip
+		parseQuality(`(?i)\bBD[- ]?Rip\b`), // BD-Rip / BD Rip
+		parseQuality(`(?i)\bDVD[- ]?Rip\b`), // DVD-Rip / DVD Rip
 		matchAndSetQuality(`(?i)\bDVD(?:R[0-9])?\b`, "dvd"),
 		parseQuality(`(?i)\bDVDscr\b`),
 		parseQuality(`(?i)\b(?:HD-?)?TVRip\b`),
 		parseQuality(`\bTC\b`),
-		parseQuality(`(?i)\bPPVRip\b`),
+		parseQuality(`(?i)\bPPV[- ]?Rip\b`), // PPV-Rip / PPV Rip
 		parseQuality(`(?i)\bR5\b`),
 		parseQuality(`(?i)\bVHSSCR\b`),
+		parseQuality(`(?i)\b(?:SCR|Screener)\b`), // SCR/Screener
+		parseQuality(`(?i)\bPre[- ]?DVD\b`), // PreDVD / Pre-DVD
+		parseQuality(`(?i)\b(?:Workprint|WP)\b`), // Workprint / WP
+		parseQuality(`(?i)\bLine[- ]?Audio\b`), // Line Audio
+		parseQuality(`(?i)\b(?:MD|MicroDVD)\b`), // MD / MicroDVD
+		parseQuality(`(?i)\bBD[59]\b`), // BD5 / BD9
 		matchAndSetQuality(`(?i)\bBlu-?ray(?:[\s\.]|.+\b)Remux\b`, "brremux"),
 		matchAndSetQuality(`(?i)\bBlu-?ray\b`, "bluray"),
-		parseQuality(`(?i)\bWEB-?DL\b`),
-		parseQuality(`(?i)\bWEB-?Rip\b`),
+		parseQuality(`(?i)\bWEB[- ]?DL\b`), // WEB-DL / WEB DL
+		parseQuality(`(?i)\bWEB[- ]?Rip\b`), // WEB-Rip / WEB Rip
 		parseQuality(`(?i)\b(?:DL|WEB|BD|BR)REMUX\b`),
 		parseQuality(`(?i)\b(DivX|XviD)\b`),
 		parseQuality(`(?i)HDTV`),

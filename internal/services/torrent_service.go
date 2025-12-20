@@ -1530,14 +1530,6 @@ type streamRecordAdapter struct {
 func (a *streamRecordAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
 func (a *streamRecordAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
 
-// episodeStreamRecordAdapter adapts StreamRecord for sorting in PersistResultsByEpisode
-type episodeStreamRecordAdapter struct {
-	r *StreamRecord
-}
-
-func (a *episodeStreamRecordAdapter) GetTorrent() *prowlarr.Torrent       { return a.r.Torrent }
-func (a *episodeStreamRecordAdapter) GetTitleInfo() *titleparser.MetaInfo { return a.r.TitleInfo }
-
 // DownloadBestTorrent sends the best torrent to Transmission for downloading
 func (ts *TorrentService) DownloadBestTorrent(infoHash, name string) {
 	magnetURL := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", infoHash, name)

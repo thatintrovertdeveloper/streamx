@@ -487,6 +487,7 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 	}
 
 	// Search all indexers at once (single API call instead of N calls)
+	log.Infof("Cache Request: About to query Prowlarr for %s '%s' (year=%d, query='%s')", contentType, title, year, searchQuery)
 	switch contentType {
 	case "movie":
 		torrents, err = s.prowlarr.SearchMoviesTorrentsAllIndexers(searchQuery)
@@ -496,10 +497,13 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 		return 0, fmt.Errorf("unsupported content type: %s", contentType)
 	}
 	if err != nil {
+		log.Errorf("Cache Request: Prowlarr search failed for %s '%s': %v", contentType, title, err)
 		return 0, fmt.Errorf("failed to search all indexers: %v", err)
 	}
 
+	log.Infof("Cache Request: Prowlarr returned %d torrents for %s '%s'", len(torrents), contentType, title)
 	if len(torrents) == 0 {
+		log.Warnf("Cache Request: No torrents found for %s '%s' (query='%s', year=%d)", contentType, title, searchQuery, year)
 		return 0, fmt.Errorf("no torrents found for %s", title)
 	}
 
