@@ -155,11 +155,25 @@ func (fs *FilteringService) CreateExcludeFilter(userData interface{}) func(r Fil
 		// Avoided qualities - use user's configured excluded qualities (single source of truth)
 		titleLower := strings.ToLower(torrent.Title)
 		if ud != nil && ud.GetExcludedQualities() != "" {
+			// Get normalized quality from TitleInfo if available
+			var torrentQualityNormalized string
+			if titleInfo != nil && titleInfo.Quality != "" {
+				torrentQualityNormalized = utils.NormalizeQualitySource(titleInfo.Quality)
+			}
+
 			for _, q := range strings.Split(strings.ToLower(ud.GetExcludedQualities()), ",") {
 				q = strings.TrimSpace(q)
 				if q == "" {
 					continue
 				}
+				normalizedExcludedQ := utils.NormalizeQualitySource(q)
+
+				// Check normalized quality match first (most reliable)
+				if torrentQualityNormalized != "" && normalizedExcludedQ == torrentQualityNormalized {
+					log.Debugf("FilteringService: Excluded torrent '%s' - matched excluded quality: '%s' (normalized match)", torrent.Title, q)
+					return true
+				}
+
 				// Handle special cases for telesync variants
 				if q == "telesync" || q == "ts" || q == "tsrip" || q == "hdts" {
 					// Check for various telesync patterns: TELES, teles, TS, ts, TS-Rip, HDTS, TS-HC, etc.
@@ -349,11 +363,27 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 				titleLower := strings.ToLower(r.GetTorrent().Title)
 				excluded := false
 				excludedQuality := ""
+
+				// Get normalized quality from TitleInfo if available
+				var torrentQualityNormalized string
+				if r.GetTitleInfo() != nil && r.GetTitleInfo().Quality != "" {
+					torrentQualityNormalized = utils.NormalizeQualitySource(r.GetTitleInfo().Quality)
+				}
+
 				for _, q := range strings.Split(strings.ToLower(ud.GetExcludedQualities()), ",") {
 					q = strings.TrimSpace(q)
 					if q == "" {
 						continue
 					}
+					normalizedExcludedQ := utils.NormalizeQualitySource(q)
+
+					// Check normalized quality match first (most reliable)
+					if torrentQualityNormalized != "" && normalizedExcludedQ == torrentQualityNormalized {
+						excluded = true
+						excludedQuality = q
+						break
+					}
+
 					// Handle special cases for telesync variants
 					if q == "telesync" || q == "ts" || q == "tsrip" || q == "hdts" {
 						// Check for various telesync patterns: TELES, teles, TS, ts, TS-Rip, HDTS, TS-HC, etc.

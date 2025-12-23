@@ -21,17 +21,17 @@ import (
 
 // TMDBService handles TMDB-related operations
 type TMDBService struct {
-	tmdbClient       *tmdb.TMDB
-	tmdbCache        *tmdb.TMDBCache
-	database         *database.Database
-	prowlarrClient   *prowlarr.Prowlarr
-	cacheService     *CacheService
-	cinemetaClient   *cinemeta.CineMeta
-	traktService     *TraktService // Reuse TraktService precache methods (which uses user settings)
-	userData         UserDataInterface
-	filteringService *FilteringService
+	tmdbClient        *tmdb.TMDB
+	tmdbCache         *tmdb.TMDBCache
+	database          *database.Database
+	prowlarrClient    *prowlarr.Prowlarr
+	cacheService      *CacheService
+	cinemetaClient    *cinemeta.CineMeta
+	traktService      *TraktService // Reuse TraktService precache methods (which uses user settings)
+	userData          UserDataInterface
+	filteringService  *FilteringService
 	filteringPipeline *FilteringPipeline
-	torrentService   *TorrentService
+	torrentService    *TorrentService
 }
 
 // NewTMDBService creates a new TMDB service instance
@@ -46,14 +46,14 @@ func NewTMDBService(tmdbAPIKey string, database *database.Database, prowlarrClie
 	}
 
 	return &TMDBService{
-		tmdbClient:         tmdbClient,
-		tmdbCache:          tmdbCache,
-		database:           database,
-		prowlarrClient:     prowlarrClient,
-		cacheService:       cacheService,
-		filteringService:   GetFilteringService(),
+		tmdbClient:        tmdbClient,
+		tmdbCache:         tmdbCache,
+		database:          database,
+		prowlarrClient:    prowlarrClient,
+		cacheService:      cacheService,
+		filteringService:  GetFilteringService(),
 		filteringPipeline: nil, // Will be set when user data is available
-		torrentService:     nil, // Will be set via SetTorrentService
+		torrentService:    nil, // Will be set via SetTorrentService
 	}
 }
 
@@ -209,11 +209,11 @@ func (ts *TMDBService) CollectShows(collection *PrecacheCollection) {
 
 	// Collect TV shows by genre
 	genres := map[string]int{
-		"Action": 10759,
-		"Comedy": 35,
-		"Drama":  18,
-		"Horror": 9648,
-		"Sci-Fi": 10765,
+		"Action":   10759,
+		"Comedy":   35,
+		"Drama":    18,
+		"Horror":   9648,
+		"Sci-Fi":   10765,
 		"Thriller": 53,
 	}
 	for _, genreID := range genres {
@@ -237,9 +237,9 @@ func (ts *TMDBService) processMoviesInParallel(movies []tmdb.TMDBMovie, collecti
 	}
 
 	const (
-		maxConcurrency = 10              // Max concurrent workers
-		rateLimit      = 40              // Max requests per second
-		batchSize      = 100             // Process in batches of 100
+		maxConcurrency = 10  // Max concurrent workers
+		rateLimit      = 40  // Max requests per second
+		batchSize      = 100 // Process in batches of 100
 	)
 
 	startTime := time.Now()
@@ -305,9 +305,9 @@ func (ts *TMDBService) processShowsInParallel(shows []tmdb.TMDBTVShow, collectio
 	}
 
 	const (
-		maxConcurrency = 10              // Max concurrent workers
-		rateLimit      = 40              // Max requests per second
-		batchSize      = 100             // Process in batches of 100
+		maxConcurrency = 10  // Max concurrent workers
+		rateLimit      = 40  // Max requests per second
+		batchSize      = 100 // Process in batches of 100
 	)
 
 	startTime := time.Now()
@@ -754,7 +754,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		return
 	}
 
-		if ts.prowlarrClient == nil {
+	if ts.prowlarrClient == nil {
 		log.Warnf("TMDB Service: Cannot pre-cache TV show %s (%d) - Prowlarr client not available", metaInfo.Name, metaInfo.FromYear)
 		return
 	}
@@ -784,7 +784,7 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 	log.Infof("TMDB Service: Pre-caching entire series %s (%d) - storing all episodes", metaInfo.Name, metaInfo.FromYear)
 
 	// Search for torrents with improved search terms
-		searchQuery := BuildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
+	searchQuery := BuildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
 	// Search all indexers at once (single API call instead of N calls)
@@ -975,7 +975,7 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	log.Infof("TMDB Service: Pre-caching torrents for %s (%d)%s", metaInfo.Name, metaInfo.FromYear, map[bool]string{true: " (force refresh)", false: ""}[forceRefresh])
 
 	// Search for torrents with improved search query
-		searchQuery := BuildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
+	searchQuery := BuildImprovedSearchQuery(metaInfo.Name, metaInfo.FromYear)
 	log.Debugf("TMDB Service: Searching torrents for: %s (source: %s)", searchQuery, source)
 
 	// Search all indexers at once (single API call instead of N calls)
@@ -1066,11 +1066,23 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 	// Apply year consensus filtering: if year was not provided or differs from consensus, find most common year
 	// and remove records with different years. This helps when multiple movies with same name exist.
 	// Note: metaInfo.FromYear might be set from TMDB, but torrents might have different years
+	// First, try to get stored year from existing cache entry to avoid recalculating
+	storedYear := 0
+	if ts.database != nil && metaInfo.IMDBID != 0 {
+		extractedIMDBID := fmt.Sprintf("tt%d", metaInfo.IMDBID)
+		if cachedYear, err := ts.database.GetTorrentCacheYearByIMDB(extractedIMDBID, "movie"); err == nil && cachedYear > 0 {
+			storedYear = cachedYear
+			log.Debugf("TMDB Service: Using stored year %d from existing cache entry for %s", storedYear, extractedIMDBID)
+		}
+	}
+	
 	// Store consensus year to pass to PersistResults for database storage (metadata year takes priority if available)
-	consensusYear := 0
-	if len(filteredRecords) > 1 {
-		consensusYear = FindYearConsensusFromRecords(filteredRecords)
-		if consensusYear > 0 {
+	consensusYear := storedYear
+	if consensusYear == 0 && len(filteredRecords) > 1 {
+		// Only calculate consensus if we don't have a stored year
+		calculatedConsensus := FindYearConsensusFromRecords(filteredRecords)
+		if calculatedConsensus > 0 {
+			consensusYear = calculatedConsensus
 			// Apply consensus even if metaInfo.FromYear is set, as torrents might have different years
 			originalCount := len(filteredRecords)
 			filteredRecords = FilterRecordsByYear(filteredRecords, consensusYear)
@@ -1078,6 +1090,14 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 				log.Infof("TMDB Service: Year consensus filtering - detected year %d from %d records, removed %d records with different years, keeping %d",
 					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
 			}
+		}
+	} else if storedYear > 0 {
+		// Use stored year for filtering even if we have it
+		originalCount := len(filteredRecords)
+		filteredRecords = FilterRecordsByYear(filteredRecords, storedYear)
+		if len(filteredRecords) < originalCount {
+			log.Debugf("TMDB Service: Using stored year %d for filtering - removed %d records with different years, keeping %d",
+				storedYear, originalCount-len(filteredRecords), len(filteredRecords))
 		}
 	}
 
@@ -1108,37 +1128,25 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 			filtered = append(filtered, record)
 		}
 
-		// CRITICAL: Fetch InfoHash for movies before calling PersistResults
-		// Pipeline must be: filter → sort → check for infohash → store until topN
-		// Fetch InfoHash for all filtered records (PersistResults will handle pruning to topN)
+		// CRITICAL: Sort filtered records, then fetch InfoHash with deduplication
+		// Flow: filter → sort → get infohash → check for duplicate → store until topN is reached
+		// Get pruneTopN configuration
+		cacheKey := fmt.Sprintf("movie_%s", extractedIMDBID)
+		pruneTopN := GetPruneTopNForCacheKey(cacheKey, ts.cacheService, 5)
+
+		// Step 1: Sort filtered records by user preference (if not already sorted by pipeline)
+		// ProcessCachedStreamRecords may have sorted, but we ensure sorting here
+		if ts.filteringPipeline != nil {
+			filtered = SortStreamRecordsByUserPreference(filtered, "movie", extractedIMDBID, ts.filteringPipeline)
+		}
+
+		// Step 2: Fetch InfoHash with deduplication, stopping at topN unique torrents
+		// Flow: filter → sort → get infohash → check for duplicate → store until topN is reached
 		if ts.prowlarrClient != nil && ts.database != nil {
-			filteredWithInfoHash := make([]*StreamRecord, 0, len(filtered))
-			for _, r := range filtered {
-				if r == nil || r.Torrent == nil {
-					continue
-				}
-				// Skip if already has InfoHash
-				if r.Torrent.InfoHash != "" {
-					filteredWithInfoHash = append(filteredWithInfoHash, r)
-					continue
-				}
-				// Try cached InfoHash first
-				if cachedInfoHash, err := ts.database.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
-					r.Torrent.InfoHash = cachedInfoHash
-					filteredWithInfoHash = append(filteredWithInfoHash, r)
-					continue
-				}
-				// Fetch from Prowlarr
-				enrichedTorrent, err := ts.prowlarrClient.FetchInfoHash(r.Torrent)
-				if err == nil && enrichedTorrent.InfoHash != "" {
-					r.Torrent.InfoHash = enrichedTorrent.InfoHash
-					ts.database.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
-					filteredWithInfoHash = append(filteredWithInfoHash, r)
-				}
-			}
+			filteredWithInfoHash := FetchInfoHashForTopNWithDeduplication(filtered, pruneTopN, ts.prowlarrClient, ts.database)
 			if len(filteredWithInfoHash) > 0 {
 				filtered = filteredWithInfoHash
-				log.Debugf("TMDB Service: Fetched InfoHash for %d/%d movie torrents before persistence", len(filteredWithInfoHash), len(filteredRecords))
+				log.Debugf("TMDB Service: Fetched InfoHash for %d unique movie torrents (target pruneTopN=%d) before persistence", len(filteredWithInfoHash), pruneTopN)
 			} else {
 				log.Warnf("TMDB Service: Failed to fetch InfoHash for any movie torrents for %s - cannot proceed", metaInfo.Name)
 				return
@@ -1189,4 +1197,3 @@ func (ts *TMDBService) preCacheMovieTorrents(metaInfo *appmodel.MetaInfo, source
 
 	// Skip manual WAL checkpoint - handled by background scheduler every 5 minutes
 }
-

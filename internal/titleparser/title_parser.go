@@ -42,6 +42,8 @@ var (
 		parseQuality(`(?i)\bWEB[- ]?DL\b`), // WEB-DL / WEB DL
 		parseQuality(`(?i)\bWEB[- ]?Rip\b`), // WEB-Rip / WEB Rip
 		parseQuality(`(?i)\b(?:DL|WEB|BD|BR)REMUX\b`),
+		matchAndSetQuality(`(?i)\bAVC[- ]?REMUX\b`, "brremux"), // AVC REMUX / AVC-REMUX
+		matchAndSetQuality(`(?i)\bREMUX\b`, "brremux"), // Standalone REMUX (usually Blu-ray remux)
 		parseQuality(`(?i)\b(DivX|XviD)\b`),
 		parseQuality(`(?i)HDTV`),
 		parseCodec(`(?i)dvix|mpeg2|divx|xvid|[xh][-. ]?26[45]|avc|hevc`),

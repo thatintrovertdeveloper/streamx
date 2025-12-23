@@ -2,8 +2,10 @@ package services
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
+	"gitlab.com/dx616b/streamx/internal/database"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	appmodel "gitlab.com/dx616b/streamx/internal/model"
 	"gitlab.com/dx616b/streamx/internal/prowlarr"
@@ -189,7 +191,7 @@ func FetchInfoHashInParallel(
 					r.Torrent.InfoHash = enriched.InfoHash
 					r.Torrent.MagnetUri = enriched.MagnetUri
 					recordsWithInfoHash = append(recordsWithInfoHash, *r)
-					
+
 					// Stop if we've reached target
 					if maxRecords > 0 && len(recordsWithInfoHash) >= maxRecords {
 						stopFetching = true
@@ -212,6 +214,173 @@ func FetchInfoHashInParallel(
 		len(recordsWithInfoHash), alreadyHadCount, fetchedCount)
 
 	return recordsWithInfoHash
+}
+
+// FetchInfoHashForTopNWithDeduplication fetches InfoHash for topN UNIQUE StreamRecords
+// Flow: filter → sort → get infohash → check for duplicate → store until topN is reached
+// This is a shared helper used by all caching entry points to ensure consistent behavior
+func FetchInfoHashForTopNWithDeduplication(
+	records []*StreamRecord,
+	topN int,
+	prowlarrClient *prowlarr.Prowlarr,
+	db *database.Database,
+) []*StreamRecord {
+	if len(records) == 0 || topN <= 0 {
+		return records
+	}
+
+	recordsWithInfoHash := make([]*StreamRecord, 0, topN)
+	seenInfoHashes := make(map[string]bool) // Track seen InfoHashes to avoid duplicates
+	processedAlreadyHad := 0
+	processedFetched := 0
+	processedFailed := 0
+	duplicateCount := 0
+
+	// Helper function to fetch InfoHash for a record
+	fetchInfoHash := func(r *StreamRecord) bool {
+		if r == nil || r.Torrent == nil {
+			return false
+		}
+		// Skip if already has InfoHash
+		if r.Torrent.InfoHash != "" {
+			return true
+		}
+		// Try cached InfoHash first (fast)
+		if db != nil {
+			if cachedInfoHash, err := db.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
+				r.Torrent.InfoHash = cachedInfoHash
+				return true
+			}
+		}
+		// Fetch from Prowlarr if available
+		client := r.Prowlarr
+		if client == nil {
+			client = prowlarrClient
+		}
+		if client != nil {
+			enrichedTorrent, err := client.FetchInfoHash(r.Torrent)
+			if err == nil && enrichedTorrent.InfoHash != "" {
+				r.Torrent.InfoHash = enrichedTorrent.InfoHash
+				// Cache for future use
+				if db != nil {
+					db.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
+				}
+				return true
+			}
+		}
+		return false
+	}
+
+	// Iterate through sorted records, fetch InfoHash, check for duplicates, stop when topN unique reached
+	for i := 0; i < len(records) && len(recordsWithInfoHash) < topN; i++ {
+		r := records[i]
+		if r == nil || r.Torrent == nil {
+			processedFailed++
+			continue
+		}
+
+		// Check if already has InfoHash
+		if r.Torrent.InfoHash != "" {
+			infoHash := strings.ToLower(r.Torrent.InfoHash)
+			// Check for duplicate
+			if !seenInfoHashes[infoHash] {
+				seenInfoHashes[infoHash] = true
+				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				processedAlreadyHad++
+			} else {
+				duplicateCount++
+			}
+			continue
+		}
+
+		// Fetch InfoHash
+		if fetchInfoHash(r) {
+			// Validate InfoHash was actually set
+			if r.Torrent.InfoHash != "" {
+				infoHash := strings.ToLower(r.Torrent.InfoHash)
+				// Check for duplicate before adding
+				if !seenInfoHashes[infoHash] {
+					seenInfoHashes[infoHash] = true
+					recordsWithInfoHash = append(recordsWithInfoHash, r)
+					processedFetched++
+				} else {
+					duplicateCount++
+				}
+			} else {
+				processedFailed++
+			}
+		} else {
+			processedFailed++
+		}
+	}
+
+	if duplicateCount > 0 {
+		log.Debugf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - %d unique records with InfoHash (%d already had it, %d fetched, %d failed, %d duplicates skipped)",
+			len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed, duplicateCount)
+	} else {
+		log.Debugf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
+			len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
+	}
+
+	return recordsWithInfoHash
+}
+
+// SortStreamRecordsByUserPreference sorts StreamRecords using the filtering pipeline
+// This is a shared helper to avoid duplicating the sort logic across services
+// Returns sorted records and any error
+func SortStreamRecordsByUserPreference(
+	records []*StreamRecord,
+	contentType, contentID string,
+	pipeline *FilteringPipeline,
+) []*StreamRecord {
+	if len(records) == 0 {
+		return records
+	}
+
+	if pipeline == nil {
+		log.Debugf("CachingHelpers: No filtering pipeline available for sorting, returning unsorted records")
+		return records
+	}
+
+	// Convert to FilterRecord for sorting
+	filterRecords := make([]FilterRecord, 0, len(records))
+	for _, r := range records {
+		filterRecords = append(filterRecords, &streamRecordFilterAdapter{r: r, contentType: contentType})
+	}
+
+	// Sort using pipeline (respects user's SortMethod)
+	sortOptions := PreCachingOptions()
+	sortOptions.ContentID = contentID
+	sortOptions.ContentType = contentType
+	sortOptions.LogFiltering = false // Don't log for sorting-only operation
+
+	sortedFilterRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, sortOptions)
+
+	// Convert back to StreamRecord slice
+	sortedRecords := make([]*StreamRecord, 0, len(sortedFilterRecords))
+	for _, record := range sortedFilterRecords {
+		if adapter, ok := record.(*streamRecordFilterAdapter); ok {
+			sortedRecords = append(sortedRecords, adapter.r)
+		}
+	}
+
+	log.Debugf("CachingHelpers: Sorted %d records by user preference (SortMethod from config)", len(sortedRecords))
+	return sortedRecords
+}
+
+// GetPruneTopNForCacheKey gets the pruneTopN configuration for a cache key
+// This is a shared helper to avoid duplicating the config retrieval logic
+func GetPruneTopNForCacheKey(cacheKey string, cacheService *CacheService, defaultPruneTopN int) int {
+	if cacheService != nil {
+		if top, _, _ := cacheService.getPruneConfigForCacheKey(cacheKey); top > 0 {
+			return top
+		}
+		return cacheService.GetDefaultPruneTopN()
+	}
+	if defaultPruneTopN > 0 {
+		return defaultPruneTopN
+	}
+	return 5 // Final fallback default
 }
 
 // CacheCheckResult represents the result of a cache check operation

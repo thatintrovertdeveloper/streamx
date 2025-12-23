@@ -537,12 +537,29 @@ func (d *Database) SetTorrentResultsWithYear(cacheKey, imdbID, title, contentTyp
         dimension = $3, imdb_id = $4, season = $5, episode = $6, title = $7, content_type = $8, year = $9,
         torrent_count = $10, best_quality = $11, max_seeders = $12, has_magnet = $13,
         torrents = $14, created_at = $15, last_accessed = CURRENT_TIMESTAMP`
-	_, err = d.db.Exec(query,
+	result, err := d.db.Exec(query,
 		cacheKey, scope, dimension, normalizedIMDBID, season, episode, title, contentType, year,
 		count, bestQuality, maxSeeders, boolToInt(hasMagnet), torrents, createdAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to set torrent results: %v", err)
+	}
+	// Verify year was actually stored
+	if year > 0 {
+		var storedYear int
+		if verifyErr := d.db.QueryRow(`SELECT year FROM torrent_cache WHERE cache_key = $1 AND scope = $2`, cacheKey, scope).Scan(&storedYear); verifyErr == nil {
+			if storedYear != year {
+				log.Warnf("Database: Year mismatch after storage - expected %d, got %d for cacheKey=%s", year, storedYear, cacheKey)
+			} else {
+				log.Debugf("Database: Verified year %d stored successfully for cacheKey=%s", year, cacheKey)
+			}
+		}
+		// Also verify rows affected
+		if rowsAffected, err := result.RowsAffected(); err == nil {
+			if rowsAffected == 0 {
+				log.Warnf("Database: No rows affected when storing year %d for cacheKey=%s", year, cacheKey)
+			}
+		}
 	}
 	d.memSet(cacheKey, torrents)
 	return nil

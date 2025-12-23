@@ -796,7 +796,13 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 			// Use detected contentType from cache key
 		}
 
-		if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
+		// Preserve the existing year when updating - don't overwrite with 0
+		existingYear := 0
+		if cachedYear, err := cs.database.GetTorrentCacheYear(cacheKey); err == nil {
+			existingYear = cachedYear
+		}
+
+		if err := cs.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, existingYear, out); err != nil {
 			return 0, orig, fmt.Errorf("failed to persist pruned results: %v", err)
 		}
 
@@ -869,7 +875,13 @@ func (cs *CacheService) RepruneCacheKey(cacheKey string) (int, int, error) {
 		}
 	}
 
-	if err := cs.database.SetTorrentResults(cacheKey, imdbID, title, contentType, out); err != nil {
+	// Preserve the existing year when updating - don't overwrite with 0
+	existingYear := 0
+	if cachedYear, err := cs.database.GetTorrentCacheYear(cacheKey); err == nil {
+		existingYear = cachedYear
+	}
+
+	if err := cs.database.SetTorrentResultsWithYear(cacheKey, imdbID, title, contentType, existingYear, out); err != nil {
 		return 0, orig, fmt.Errorf("failed to persist pruned results: %v", err)
 	}
 

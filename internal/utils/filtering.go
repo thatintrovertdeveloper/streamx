@@ -12,8 +12,10 @@ type StreamRecord interface {
 }
 
 // GetQualityScore returns a score for quality preference (higher = better)
+// Uses normalized quality to ensure consistent scoring across variants
 func GetQualityScore(quality string) int {
-	switch quality {
+	normalized := NormalizeQualitySource(quality)
+	switch normalized {
 	case "bdremux", "brremux":
 		return 10
 	case "web-dl", "webrip":

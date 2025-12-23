@@ -2089,13 +2089,15 @@ func (ts *TraktService) RunNightlyPreCaching(services ...PrecacheServices) {
 
 // StartNightlyPreCaching starts the nightly pre-caching scheduler
 func (ts *TraktService) StartNightlyPreCaching() {
+	log.Info("Trakt Service: StartNightlyPreCaching invoked")
+
 	if ts.prowlarrClient == nil {
-		log.Info("Trakt Service: Prowlarr client not available, skipping pre-caching")
+		log.Info("Trakt Service: StartNightlyPreCaching skipped - Prowlarr client not available")
 		return
 	}
 
 	if !ts.IsConfigured() {
-		log.Info("Trakt Service: Trakt not configured, skipping pre-caching")
+		log.Info("Trakt Service: StartNightlyPreCaching skipped - Trakt not configured")
 		return
 	}
 
@@ -2112,10 +2114,18 @@ func (ts *TraktService) StartNightlyPreCaching() {
 }
 
 func (ts *TraktService) runNightlyScheduler(stopCh <-chan struct{}) {
+	log.Info("Trakt Service: runNightlyScheduler started")
+
 	now := time.Now()
 	next2AM := time.Date(now.Year(), now.Month(), now.Day()+1, 2, 0, 0, 0, now.Location())
 	if now.Hour() < 2 {
 		next2AM = time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
+	}
+
+	if now.After(next2AM) {
+		log.Infof("Trakt Service: Scheduler detected start after 02:00 (now=%s); first run will be scheduled for next day at 02:00", now.Format("2006-01-02 15:04:05"))
+	} else {
+		log.Infof("Trakt Service: Scheduler aligned first run for today 02:00 (now=%s)", now.Format("2006-01-02 15:04:05"))
 	}
 
 	delay := time.Until(next2AM)

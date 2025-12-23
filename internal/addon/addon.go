@@ -918,6 +918,7 @@ func (add *Addon) StartBackgroundServices() {
 	go add.torrentService.StartTorrentCleanup()
 	add.cacheService.WarmCache(add.prowlarrClient)
 	// Start unified nightly precaching (handles Trakt, Cinemeta, and TMDB)
+	log.Info("Addon: Launching nightly torrent precache scheduler (TraktService)")
 	go add.traktService.StartNightlyPreCaching()
 	// Note: CinemetaService and TMDBService StartNightlyPreCaching are deprecated
 	// They are now handled by TraktService.RunNightlyPreCaching via the collection pattern
@@ -1032,11 +1033,21 @@ func (add *Addon) SetDefaultSearchSettings(searchConfig map[string]interface{}) 
 				log.Infof("Addon: Updated CacheService with user PruneTopN setting: %d", n)
 			}
 		}
-		// Use CacheMinSeeders from UserConfig, not MinSeeders
+		// Cache min seeders: prefer CacheMinSeeders, fallback to MinSeeders from search config
+		cacheMinSeedersSet := false
 		if v := defaults.GetCacheMinSeeders(); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 				add.cacheService.SetUserCacheMinSeeders(n)
+				cacheMinSeedersSet = true
 				log.Infof("Addon: Updated CacheService with user CacheMinSeeders setting: %d", n)
+			}
+		}
+		if !cacheMinSeedersSet {
+			if v := defaults.GetMinSeeders(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+					add.cacheService.SetUserCacheMinSeeders(n)
+					log.Infof("Addon: Updated CacheService with fallback MinSeeders setting: %d", n)
+				}
 			}
 		}
 
@@ -1870,6 +1881,26 @@ func New(opts ...Option) *Addon {
 	if addon.cacheRequestService != nil && addon.defaultUserData != nil {
 		addon.cacheRequestService.SetUserData(addon.defaultUserData)
 		log.Infof("Addon: Set default user data directly on CacheRequestService for filtering pipelines")
+	}
+
+	// Also set CacheService min seeders from user data (CacheMinSeeders or MinSeeders fallback)
+	if addon.cacheService != nil && addon.defaultUserData != nil {
+		cacheMinSeedersSet := false
+		if v := addon.defaultUserData.GetCacheMinSeeders(); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				addon.cacheService.SetUserCacheMinSeeders(n)
+				cacheMinSeedersSet = true
+				log.Infof("Addon: Updated CacheService (startup) with user CacheMinSeeders setting: %d", n)
+			}
+		}
+		if !cacheMinSeedersSet {
+			if v := addon.defaultUserData.GetMinSeeders(); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+					addon.cacheService.SetUserCacheMinSeeders(n)
+					log.Infof("Addon: Updated CacheService (startup) with fallback MinSeeders setting: %d", n)
+				}
+			}
+		}
 	}
 
 	// Propagate user data to CacheRequestService via callback to ensure UI pre-caching uses same filtering

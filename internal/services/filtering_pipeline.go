@@ -532,8 +532,15 @@ func (fp *FilteringPipeline) applyFinalGating(
 	minScore := fp.getMinScore(options)
 	minSeeders := fp.getMinSeeders(options)
 
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline: Final gating start - records=%d, minScore=%.2f, minSeeders=%d", len(records), minScore, minSeeders)
+	}
+
 	// If no gating criteria, return as-is
 	if minScore < 0 && minSeeders <= 0 {
+		if options.LogFiltering {
+			log.Debug("FilteringPipeline: Final gating skipped (no criteria)")
+		}
 		return records
 	}
 
@@ -575,6 +582,10 @@ func (fp *FilteringPipeline) applyFinalGating(
 		}
 
 		filtered = append(filtered, record)
+	}
+
+	if options.LogFiltering {
+		log.Debugf("FilteringPipeline: Final gating end - kept=%d, removed=%d (minSeeders=%d, minScore=%.2f)", len(filtered), len(records)-len(filtered), minSeeders, minScore)
 	}
 
 	return filtered

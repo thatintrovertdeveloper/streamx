@@ -88,72 +88,11 @@ func (s *CacheRequestService) resolveYearForCaching(imdbID, contentType, title s
 	return 0
 }
 
-// fetchInfoHashForTopN fetches InfoHash for topN records, returning only those with InfoHash
-// This is a reusable helper for fetching InfoHash before merging with existing cache
+// fetchInfoHashForTopN fetches InfoHash for topN UNIQUE records, checking for duplicates as we fetch
+// Flow: filter → sort → get infohash → check for duplicate → store until topN is reached
+// This is a wrapper around the shared helper function for consistency
 func (s *CacheRequestService) fetchInfoHashForTopN(records []*StreamRecord, topN int, prowlarrClient *prowlarr.Prowlarr, db *database.Database) []*StreamRecord {
-	if len(records) == 0 || topN <= 0 {
-		return records
-	}
-
-	recordsWithInfoHash := make([]*StreamRecord, 0, topN)
-	processedAlreadyHad := 0
-	processedFetched := 0
-	processedFailed := 0
-
-	// Helper function to fetch InfoHash for a record
-	fetchInfoHash := func(r *StreamRecord) bool {
-		if r == nil || r.Torrent == nil {
-			return false
-		}
-		// Skip if already has InfoHash
-		if r.Torrent.InfoHash != "" {
-			return true
-		}
-		// Try cached InfoHash first (fast)
-		if db != nil {
-			if cachedInfoHash, err := db.GetInfoHash(r.Torrent.GID.ToString()); err == nil && cachedInfoHash != "" {
-				r.Torrent.InfoHash = cachedInfoHash
-				return true
-			}
-		}
-		// Fetch from Prowlarr if available
-		client := r.Prowlarr
-		if client == nil {
-			client = prowlarrClient
-		}
-		if client != nil {
-			enrichedTorrent, err := client.FetchInfoHash(r.Torrent)
-			if err == nil && enrichedTorrent.InfoHash != "" {
-				r.Torrent.InfoHash = enrichedTorrent.InfoHash
-				// Cache for future use
-				if db != nil {
-					db.SetInfoHash(r.Torrent.GID.ToString(), r.Torrent.InfoHash)
-				}
-				return true
-			}
-		}
-		return false
-	}
-
-	for i := 0; i < len(records) && len(recordsWithInfoHash) < topN; i++ {
-		if records[i].Torrent != nil && records[i].Torrent.InfoHash != "" {
-			recordsWithInfoHash = append(recordsWithInfoHash, records[i])
-			processedAlreadyHad++
-			continue
-		}
-
-		if fetchInfoHash(records[i]) {
-			recordsWithInfoHash = append(recordsWithInfoHash, records[i])
-			processedFetched++
-		} else {
-			processedFailed++
-		}
-	}
-
-	log.Debugf("Cache Request: fetchInfoHashForTopN - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
-		len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
-
-	return recordsWithInfoHash
+	return FetchInfoHashForTopNWithDeduplication(records, topN, prowlarrClient, db)
 }
 
 // SetUserData sets the global user data (defaults) for caching filters
@@ -458,8 +397,10 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 				log.Infof("Cache Request: %s - %s", cacheKey, checkResult.Reason)
 				return 0, fmt.Errorf("content already cached")
 			}
+			// If we get here, cache doesn't exist - no merge needed
 		} else {
 			log.Infof("Cache Request: Force refreshing movie %s (%s) - bypassing cache check", title, imdbID)
+			// Force refresh will merge with existing cache if it exists (checked in PersistResults)
 		}
 	} else {
 		cacheKey = fmt.Sprintf("series_%s", imdbID)
@@ -593,11 +534,22 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 
 	// Apply year consensus filtering: if year was not provided (year=0), find most common year from filtered records
 	// and remove records with different years. This helps when multiple movies with same name exist.
+	// First, try to get stored year from existing cache entry to avoid recalculating
+	storedYear := 0
+	if year == 0 && contentType == "movie" && s.database != nil {
+		if cachedYear, err := s.database.GetTorrentCacheYearByIMDB(imdbID, contentType); err == nil && cachedYear > 0 {
+			storedYear = cachedYear
+			log.Debugf("Cache Request: Using stored year %d from existing cache entry for %s", storedYear, imdbID)
+		}
+	}
+	
 	// Store consensus year to pass to PersistResults for database storage (metadata year takes priority if available)
-	consensusYear := 0
-	if year == 0 && contentType == "movie" && len(filteredRecords) > 1 {
-		consensusYear = FindYearConsensusFromRecords(filteredRecords)
-		if consensusYear > 0 {
+	consensusYear := storedYear
+	if consensusYear == 0 && contentType == "movie" && len(filteredRecords) > 1 {
+		// Only calculate consensus if we don't have a stored year
+		calculatedConsensus := FindYearConsensusFromRecords(filteredRecords)
+		if calculatedConsensus > 0 {
+			consensusYear = calculatedConsensus
 			originalCount := len(filteredRecords)
 			filteredRecords = FilterRecordsByYear(filteredRecords, consensusYear)
 			if len(filteredRecords) < originalCount {
@@ -605,32 +557,33 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 					consensusYear, originalCount, originalCount-len(filteredRecords), len(filteredRecords))
 			}
 		}
+	} else if storedYear > 0 {
+		// Use stored year for filtering even if we have it
+		originalCount := len(filteredRecords)
+		filteredRecords = FilterRecordsByYear(filteredRecords, storedYear)
+		if len(filteredRecords) < originalCount {
+			log.Debugf("Cache Request: Using stored year %d for filtering - removed %d records with different years, keeping %d",
+				storedYear, originalCount-len(filteredRecords), len(filteredRecords))
+		}
 	}
 
 	// Convert back to StreamRecord format for persistence using unified conversion helper
 	filtered := CachedStreamRecordsToStreamRecords(filteredRecords, s.prowlarr)
 
-	// For movies: ALWAYS sort new torrents, fetch InfoHash for multiple candidates, merge with existing, then sort and prune
-	// Flow: sort filtered -> fetch InfoHash for up to 3x pruneTopN -> merge ALL new with ALL existing -> re-sort merged list -> keep topN best overall
-	// For series: this is handled per-episode in PersistResultsByEpisode (group -> sort -> fetch InfoHash for 3x pruneTopN -> merge -> re-sort -> keep topN)
-	// For movies: handle here (sort -> fetch InfoHash for 3x pruneTopN -> pass to PersistResults -> merge -> re-sort -> keep topN)
+	// For movies: Sort new torrents, fetch InfoHash, and conditionally merge with existing
+	// Normal caching (no existing cache): sort -> fetch InfoHash for pruneTopN -> store directly
+	// Force refresh (or cache exists): sort -> fetch InfoHash for 3x pruneTopN -> merge -> re-sort -> keep topN
 	// CRITICAL: Always fetch InfoHash before pruning to ensure we follow: filter → sort → check for infohash → store until topN
 	if contentType == "movie" && len(filtered) > 0 {
 		// Get pruneTopN configuration
-		pruneTopN := 5 // Default
+		cacheKey := fmt.Sprintf("movie_%s", imdbID)
+		pruneTopN := GetPruneTopNForCacheKey(cacheKey, s.cacheService, 5)
+		// Override with userData if provided
 		if s.userData != nil {
 			if v := s.userData.GetPruneTopN(); v != "" {
 				if n, err := strconv.Atoi(v); err == nil && n > 0 {
 					pruneTopN = n
 				}
-			}
-		}
-		if s.cacheService != nil {
-			cacheKey := fmt.Sprintf("movie_%s", imdbID)
-			if top, _, _ := s.cacheService.getPruneConfigForCacheKey(cacheKey); top > 0 {
-				pruneTopN = top
-			} else {
-				pruneTopN = s.cacheService.GetDefaultPruneTopN()
 			}
 		}
 
@@ -643,22 +596,7 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 
 		// Use FilteringPipeline to sort by user's SortMethod (quality, size, seeders, resolution, date)
 		if s.filteringPipeline != nil {
-			sortOptions := PreCachingOptions()
-			sortOptions.ContentID = imdbID
-			sortOptions.ContentType = contentType
-			sortOptions.LogFiltering = false // Don't log for sorting-only operation
-			
-			sortedFilterRecords := s.filteringPipeline.ApplyQualityScoringAndSorting(filterRecords, sortOptions)
-			
-			// Convert back to StreamRecord slice
-			sortedNew := make([]*StreamRecord, 0, len(sortedFilterRecords))
-			for _, record := range sortedFilterRecords {
-				if adapter, ok := record.(*streamRecordFilterAdapter); ok {
-					sortedNew = append(sortedNew, adapter.r)
-				}
-			}
-			filtered = sortedNew
-			log.Debugf("Cache Request: Sorted %d filtered torrents by user preference (SortMethod from config)", len(filtered))
+			filtered = SortStreamRecordsByUserPreference(filtered, contentType, imdbID, s.filteringPipeline)
 		} else {
 			// Fallback to quality score sorting if pipeline not available
 			preferredResolution := 1080 // Default
@@ -684,19 +622,32 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 			log.Debugf("Cache Request: Sorted %d filtered torrents by quality score (fallback, pipeline not available)", len(filtered))
 		}
 
-		// Step 2: Fetch InfoHash for new torrents to allow fair comparison with existing torrents
-		// Fetch InfoHash for up to 3x pruneTopN (or all if fewer) to ensure we have enough candidates
-		// after merging with existing torrents. This allows the best overall torrents to be selected.
-		targetFetchCount := pruneTopN * 3
-		if targetFetchCount > len(filtered) {
-			targetFetchCount = len(filtered)
+		// Step 2: Fetch InfoHash - amount depends on whether we're merging with existing cache
+		// Merge only happens when force=true (force refresh merges new with existing cache)
+		// Normal caching (force=false) doesn't merge - cache either doesn't exist (new entry) or we returned early
+		var targetFetchCount int
+		if force {
+			// Force refresh: fetch 3x pruneTopN to ensure we have enough candidates after merging with existing cache
+			targetFetchCount = pruneTopN * 3
+			if targetFetchCount > len(filtered) {
+				targetFetchCount = len(filtered)
+			}
+			log.Infof("Cache Request: Fetching InfoHash for up to %d new torrents (sorted by user preference, target %dx pruneTopN=%d) before merging with existing cache for %s",
+				targetFetchCount, 3, pruneTopN, title)
+		} else {
+			// Normal caching: no merge needed - just fetch for pruneTopN (cache doesn't exist or we'd have returned early)
+			targetFetchCount = pruneTopN
+			if targetFetchCount > len(filtered) {
+				targetFetchCount = len(filtered)
+			}
+			log.Infof("Cache Request: Fetching InfoHash for up to %d new torrents (sorted by user preference, target pruneTopN=%d) for %s",
+				targetFetchCount, pruneTopN, title)
 		}
-		log.Infof("Cache Request: Fetching InfoHash for up to %d new torrents (sorted by user preference, target %dx pruneTopN=%d) before merging for %s", 
-			targetFetchCount, 3, pruneTopN, title)
 		newWithInfoHash := s.fetchInfoHashForTopN(filtered, targetFetchCount, s.prowlarr, s.database)
-		
-		// Step 3: Pass all new torrents with InfoHash to PersistResults for merging with existing
-		// PersistResults will merge all new with all existing, re-sort the merged list, and keep topN best overall
+
+		// Step 3: Pass torrents to PersistResults
+		// Force refresh: PersistResults will merge new with existing (if cache exists), re-sort, and keep topN best overall
+		// Normal caching: PersistResults will just store the new torrents (up to pruneTopN) - no existing cache to merge
 		if len(newWithInfoHash) > 0 {
 			filtered = newWithInfoHash
 			// Count how many actually have InfoHash (some might have already had it)
@@ -706,8 +657,13 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 					withInfoHashCount++
 				}
 			}
-			log.Infof("Cache Request: Passing %d new torrents to PersistResults (%d with InfoHash) for merging with existing, then sorting and keeping top %d best overall", 
-				len(newWithInfoHash), withInfoHashCount, pruneTopN)
+			if force {
+				log.Infof("Cache Request: Passing %d new torrents to PersistResults (%d with InfoHash) for merging with existing cache, then sorting and keeping top %d best overall",
+					len(newWithInfoHash), withInfoHashCount, pruneTopN)
+			} else {
+				log.Infof("Cache Request: Passing %d new torrents to PersistResults (%d with InfoHash) for storage (new entry, no existing cache)",
+					len(newWithInfoHash), withInfoHashCount)
+			}
 		} else {
 			log.Warnf("Cache Request: Failed to fetch InfoHash for any new torrents for %s - cannot proceed without InfoHash (filter → sort → check for infohash → store until topN)", title)
 			// Don't proceed with records without InfoHash - return error

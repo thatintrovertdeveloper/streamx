@@ -20,6 +20,8 @@ import (
 	"gitlab.com/dx616b/streamx/internal/services"
 	"gitlab.com/dx616b/streamx/internal/utils"
 
+	"slices"
+
 	"github.com/gofiber/fiber/v2"
 	log "gitlab.com/dx616b/streamx/internal/logging"
 	"gitlab.com/dx616b/streamx/internal/titleparser"
@@ -39,6 +41,43 @@ func (c *cacheRecordAdapter) GetMetaInfoIMDB() uint {
 }
 func (c *cacheRecordAdapter) GetRequestedSeason() int  { return c.r.Season }
 func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
+
+// deduplicateCachedRecords removes duplicate torrents by InfoHash only
+// Torrents without InfoHash are not usable and should have been filtered out during storage
+// For display, we show all torrents with InfoHash (including variants from different indexers)
+// Only deduplicate exact InfoHash matches to avoid showing the same torrent multiple times
+func deduplicateCachedRecords(records []appmodel.CachedStreamRecord) []appmodel.CachedStreamRecord {
+	if len(records) == 0 {
+		return records
+	}
+
+	seenInfoHashes := make(map[string]bool)
+	deduplicatedRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
+	skippedWithoutInfoHash := 0
+
+	for _, record := range records {
+		// Only process torrents with InfoHash (torrents without InfoHash are not usable)
+		if record.Torrent == nil || record.Torrent.InfoHash == "" {
+			skippedWithoutInfoHash++
+			continue
+		}
+
+		infoHash := strings.ToLower(record.Torrent.InfoHash)
+
+		// Deduplicate by InfoHash only - keep first occurrence (highest ranked after sorting)
+		// This ensures we don't show the exact same torrent multiple times
+		if !seenInfoHashes[infoHash] {
+			seenInfoHashes[infoHash] = true
+			deduplicatedRecords = append(deduplicatedRecords, record)
+		}
+	}
+
+	if skippedWithoutInfoHash > 0 {
+		log.Warnf("Cache UI: Skipped %d torrents without InfoHash (not usable for download)", skippedWithoutInfoHash)
+	}
+
+	return deduplicatedRecords
+}
 
 // CacheUIHandler handles web UI requests for cached content management
 type CacheUIHandler struct {
@@ -1800,7 +1839,7 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 		}
 	}
 
-	// Sort torrents by quality score before formatting
+	// Sort torrents based on user's SortMethod setting
 	if len(cachedRecords) > 0 {
 		// Get preferred resolution from user config (default 1080)
 		preferredResolution := 1080
@@ -1811,7 +1850,15 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 				}
 			}
 		}
-		
+
+		// Get sort method from user config (default "quality")
+		sortMethod := "quality"
+		if h.userData != nil && h.userData.GetUserConfig() != nil {
+			if h.userData.GetUserConfig().SortMethod != "" {
+				sortMethod = h.userData.GetUserConfig().SortMethod
+			}
+		}
+
 		// Extract season/episode from cache key for series
 		requestedSeason := 0
 		requestedEpisode := 0
@@ -1824,33 +1871,51 @@ func (h *CacheUIHandler) HandleGetEpisodeTorrents(c *fiber.Ctx) error {
 				requestedEpisode = e
 			}
 		}
-		
+
 		// Convert to sortable format and sort
 		sortableRecords := make([]utils.StreamRecordForSorting, 0, len(cachedRecords))
 		for i := range cachedRecords {
 			sortableRecords = append(sortableRecords, &cacheRecordAdapter{&cachedRecords[i]})
 		}
-		
-		// Sort based on content type (episodes should use series sorting)
-		if item.ContentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
-			sorted := utils.SortBySeriesQualityScore(sortableRecords, requestedSeason, requestedEpisode, preferredResolution)
-			// Convert back to CachedStreamRecord
-			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
-			for _, s := range sorted {
-				if adapter, ok := s.(*cacheRecordAdapter); ok {
-					cachedRecords = append(cachedRecords, *adapter.r)
-				}
-			}
-		} else {
-			sorted := utils.SortByQualityScore(sortableRecords, preferredResolution)
-			// Convert back to CachedStreamRecord
-			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
-			for _, s := range sorted {
-				if adapter, ok := s.(*cacheRecordAdapter); ok {
-					cachedRecords = append(cachedRecords, *adapter.r)
-				}
+
+		var sorted []utils.StreamRecordForSorting
+
+		// Apply sorting based on user's SortMethod
+		switch sortMethod {
+		case "size":
+			sorted = pipelineSortBySize(sortableRecords)
+		case "seeders":
+			sorted = pipelineSortBySeeders(sortableRecords)
+		case "resolution":
+			sorted = pipelineSortByResolution(sortableRecords)
+		case "date":
+			sorted = pipelineSortByDate(sortableRecords)
+		default: // "quality" or any other value
+			// Sort based on content type (episodes should use series sorting)
+			if item.ContentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+				sorted = utils.SortBySeriesQualityScore(sortableRecords, requestedSeason, requestedEpisode, preferredResolution)
+			} else {
+				sorted = utils.SortByQualityScore(sortableRecords, preferredResolution)
 			}
 		}
+
+		// Convert back to CachedStreamRecord
+		cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
+		for _, s := range sorted {
+			if adapter, ok := s.(*cacheRecordAdapter); ok {
+				cachedRecords = append(cachedRecords, *adapter.r)
+			}
+		}
+
+		// Filter out torrents without InfoHash (not usable for download)
+		// Deduplication should happen at storage/filtering time, not at UI display time
+		filteredRecords := make([]appmodel.CachedStreamRecord, 0, len(cachedRecords))
+		for _, record := range cachedRecords {
+			if record.Torrent != nil && record.Torrent.InfoHash != "" {
+				filteredRecords = append(filteredRecords, record)
+			}
+		}
+		cachedRecords = filteredRecords
 	}
 
 	// Transform sorted torrents to match frontend expectations
@@ -1979,8 +2044,22 @@ PARSE_TORRENTS:
 	var wrapper struct {
 		Records []appmodel.CachedStreamRecord `json:"records"`
 	}
+	parseSuccessCount := 0
 	if err := json.Unmarshal(torrentsData, &wrapper); err == nil && len(wrapper.Records) > 0 {
 		cachedRecords = wrapper.Records
+		parseSuccessCount = len(cachedRecords)
+		log.Debugf("Cache UI: Parsed %d torrents from wrapper format", parseSuccessCount)
+		log.Debugf("Cache UI: Checking InfoHash status for parsed torrents...")
+		for i, r := range cachedRecords {
+			hasInfoHash := r.Torrent != nil && r.Torrent.InfoHash != ""
+			title := "unknown"
+			if r.MetaInfo != nil {
+				title = r.MetaInfo.Name
+			} else if r.Torrent != nil {
+				title = r.Torrent.Title
+			}
+			log.Debugf("Cache UI: Torrent [%d] '%s' - InfoHash: %v", i, title, hasInfoHash)
+		}
 	} else if err := json.Unmarshal(torrentsData, &cachedRecords); err != nil {
 		// Fallback to interface{} parsing if CachedStreamRecord format fails
 		rawTorrents, parseErr := h.unmarshalTorrentArray(torrentsData)
@@ -1991,19 +2070,51 @@ PARSE_TORRENTS:
 				"details": parseErr.Error(),
 			})
 		}
+		log.Debugf("Cache UI: Parsing %d raw torrents from fallback format", len(rawTorrents))
 		// Convert interface{} to CachedStreamRecord for sorting
 		cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(rawTorrents))
-		for _, raw := range rawTorrents {
+		for i, raw := range rawTorrents {
 			if data, err := json.Marshal(raw); err == nil {
 				var record appmodel.CachedStreamRecord
 				if err := json.Unmarshal(data, &record); err == nil {
 					cachedRecords = append(cachedRecords, record)
+					parseSuccessCount++
+				} else {
+					log.Debugf("Cache UI: Failed to unmarshal torrent %d: %v", i, err)
 				}
+			} else {
+				log.Debugf("Cache UI: Failed to marshal torrent %d: %v", i, err)
 			}
+		}
+		log.Debugf("Cache UI: Successfully parsed %d/%d torrents from fallback format", parseSuccessCount, len(rawTorrents))
+		log.Debugf("Cache UI: Checking InfoHash status for parsed torrents...")
+		for i, r := range cachedRecords {
+			hasInfoHash := r.Torrent != nil && r.Torrent.InfoHash != ""
+			title := "unknown"
+			if r.MetaInfo != nil {
+				title = r.MetaInfo.Name
+			} else if r.Torrent != nil {
+				title = r.Torrent.Title
+			}
+			log.Debugf("Cache UI: Torrent [%d] '%s' - InfoHash: %v", i, title, hasInfoHash)
+		}
+	} else {
+		parseSuccessCount = len(cachedRecords)
+		log.Debugf("Cache UI: Parsed %d torrents from direct format", parseSuccessCount)
+		log.Debugf("Cache UI: Checking InfoHash status for parsed torrents...")
+		for i, r := range cachedRecords {
+			hasInfoHash := r.Torrent != nil && r.Torrent.InfoHash != ""
+			title := "unknown"
+			if r.MetaInfo != nil {
+				title = r.MetaInfo.Name
+			} else if r.Torrent != nil {
+				title = r.Torrent.Title
+			}
+			log.Debugf("Cache UI: Torrent [%d] '%s' - InfoHash: %v", i, title, hasInfoHash)
 		}
 	}
 
-	// Sort torrents by quality score before formatting
+	// Sort torrents based on user's SortMethod setting
 	if len(cachedRecords) > 0 {
 		// Get preferred resolution from user config (default 1080)
 		preferredResolution := 1080
@@ -2014,12 +2125,20 @@ PARSE_TORRENTS:
 				}
 			}
 		}
-		
+
+		// Get sort method from user config (default "quality")
+		sortMethod := "quality"
+		if h.userData != nil && h.userData.GetUserConfig() != nil {
+			if h.userData.GetUserConfig().SortMethod != "" {
+				sortMethod = h.userData.GetUserConfig().SortMethod
+			}
+		}
+
 		// Determine content type and season/episode for series
 		contentType := item.ContentType
 		requestedSeason := 0
 		requestedEpisode := 0
-		
+
 		// Extract season/episode from cache key for series
 		if contentType == "series" {
 			parts := strings.Split(item.CacheKey, "_")
@@ -2032,32 +2151,63 @@ PARSE_TORRENTS:
 				}
 			}
 		}
-		
+
 		// Convert to sortable format and sort
 		sortableRecords := make([]utils.StreamRecordForSorting, 0, len(cachedRecords))
 		for i := range cachedRecords {
 			sortableRecords = append(sortableRecords, &cacheRecordAdapter{&cachedRecords[i]})
 		}
-		
-		// Sort based on content type
-		if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
-			sorted := utils.SortBySeriesQualityScore(sortableRecords, requestedSeason, requestedEpisode, preferredResolution)
-			// Convert back to CachedStreamRecord
-			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
-			for _, s := range sorted {
-				if adapter, ok := s.(*cacheRecordAdapter); ok {
-					cachedRecords = append(cachedRecords, *adapter.r)
-				}
+
+		var sorted []utils.StreamRecordForSorting
+
+		// Apply sorting based on user's SortMethod
+		switch sortMethod {
+		case "size":
+			sorted = pipelineSortBySize(sortableRecords)
+		case "seeders":
+			sorted = pipelineSortBySeeders(sortableRecords)
+		case "resolution":
+			sorted = pipelineSortByResolution(sortableRecords)
+		case "date":
+			sorted = pipelineSortByDate(sortableRecords)
+		default: // "quality" or any other value
+			// Sort based on content type (episodes should use series sorting)
+			if contentType == "series" && requestedSeason > 0 && requestedEpisode > 0 {
+				sorted = utils.SortBySeriesQualityScore(sortableRecords, requestedSeason, requestedEpisode, preferredResolution)
+			} else {
+				sorted = utils.SortByQualityScore(sortableRecords, preferredResolution)
 			}
-		} else {
-			sorted := utils.SortByQualityScore(sortableRecords, preferredResolution)
-			// Convert back to CachedStreamRecord
-			cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
-			for _, s := range sorted {
-				if adapter, ok := s.(*cacheRecordAdapter); ok {
-					cachedRecords = append(cachedRecords, *adapter.r)
-				}
+		}
+
+		// Convert back to CachedStreamRecord
+		cachedRecords = make([]appmodel.CachedStreamRecord, 0, len(sorted))
+		for _, s := range sorted {
+			if adapter, ok := s.(*cacheRecordAdapter); ok {
+				cachedRecords = append(cachedRecords, *adapter.r)
 			}
+		}
+
+		log.Debugf("Cache UI: After sorting, have %d cached records", len(cachedRecords))
+
+		// Note: Torrents without InfoHash should have been filtered out during storage
+		// Display all torrents that are stored (storage layer ensures only usable torrents are stored)
+		// Log InfoHash status for debugging
+		missingInfoHashCount := 0
+		for i, record := range cachedRecords {
+			hasInfoHash := record.Torrent != nil && record.Torrent.InfoHash != ""
+			if !hasInfoHash {
+				missingInfoHashCount++
+				title := "unknown"
+				if record.MetaInfo != nil && record.MetaInfo.Name != "" {
+					title = record.MetaInfo.Name
+				} else if record.Torrent != nil {
+					title = record.Torrent.Title
+				}
+				log.Warnf("Cache UI: Torrent [%d] '%s' missing InfoHash (should have been filtered during storage)", i, title)
+			}
+		}
+		if missingInfoHashCount > 0 {
+			log.Warnf("Cache UI: Found %d torrents without InfoHash (out of %d total) - these should have been filtered during storage", missingInfoHashCount, len(cachedRecords))
 		}
 	}
 
@@ -2083,8 +2233,11 @@ PARSE_TORRENTS:
 	minSizeBytes := uint64(minSizeGB * 1024 * 1024 * 1024)
 	maxSizeBytes := uint64(maxSizeGB * 1024 * 1024 * 1024)
 
+	log.Debugf("Cache UI: Starting transformation of %d cached records to formatted torrents", len(cachedRecords))
+
 	// Transform sorted torrents to a compact format
 	var formattedTorrents []fiber.Map
+	filteredOutCount := 0
 	for _, record := range cachedRecords {
 		t := fiber.Map{
 			"title":       "",
@@ -2098,12 +2251,12 @@ PARSE_TORRENTS:
 			"guid":        "",
 			"canDownload": false,
 		}
-		
+
 		// Extract from CachedStreamRecord
 		if record.MetaInfo != nil && record.MetaInfo.Name != "" {
 			t["title"] = record.MetaInfo.Name
 		}
-		
+
 		if record.Torrent != nil {
 			if record.Torrent.GID.ToString() != "" {
 				t["guid"] = record.Torrent.GID.ToString()
@@ -2125,12 +2278,12 @@ PARSE_TORRENTS:
 				t["infoHash"] = record.Torrent.InfoHash
 			}
 		}
-		
+
 		// Determine if we can send to Transmission (magnet or infohash present)
 		if t["magnetUrl"] != "" || t["infoHash"] != "" {
 			t["canDownload"] = true
 		}
-		
+
 		// If magnet is missing but infohash exists, synthesize a magnet from DB infohash
 		if t["magnetUrl"] == "" {
 			if ih, _ := t["infoHash"].(string); ih != "" {
@@ -2139,15 +2292,15 @@ PARSE_TORRENTS:
 				t["magnetUrl"] = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", ih, dn)
 			}
 		}
-		
+
 		if record.TitleInfo != nil {
 			t["quality"] = formatQualityFromTitleInfo(record.TitleInfo)
 		}
-		
+
 		if record.Indexer != nil && record.Indexer.Name != "" {
 			t["indexer"] = record.Indexer.Name
 		}
-		
+
 		// Apply filters
 		passes := true
 		if minSeeders > 0 {
@@ -2167,8 +2320,15 @@ PARSE_TORRENTS:
 		}
 		if passes {
 			formattedTorrents = append(formattedTorrents, t)
+		} else {
+			filteredOutCount++
 		}
 	}
+
+	if filteredOutCount > 0 {
+		log.Debugf("Cache UI: Filtered out %d torrents (minSeeders=%d, minSizeGB=%.2f, maxSizeGB=%.2f)", filteredOutCount, minSeeders, minSizeGB, maxSizeGB)
+	}
+	log.Debugf("Cache UI: Returning %d formatted torrents (from %d cached records)", len(formattedTorrents), len(cachedRecords))
 
 	// Get TMDB ID from precached_content if available
 	normalizedIMDBID := h.normalizeIMDBID(item.IMDBID)
@@ -4751,4 +4911,111 @@ func (h *CacheUIHandler) HandleEmergencyRecovery(c *fiber.Ctx) error {
 			},
 		},
 	})
+}
+
+// Helper functions for sorting torrents by different criteria
+func pipelineSortBySize(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		t1, t2 := r1.GetTorrent(), r2.GetTorrent()
+		if t1 == nil || t2 == nil {
+			return 0
+		}
+
+		size1 := t1.Size
+		size2 := t2.Size
+
+		// Sort by size (descending - larger files first)
+		if size1 > size2 {
+			return -1
+		}
+		if size1 < size2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}
+
+func pipelineSortBySeeders(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		t1, t2 := r1.GetTorrent(), r2.GetTorrent()
+		if t1 == nil || t2 == nil {
+			return 0
+		}
+
+		seeders1 := t1.Seeders
+		seeders2 := t2.Seeders
+
+		// Sort by seeders (descending - more seeders first)
+		if seeders1 > seeders2 {
+			return -1
+		}
+		if seeders1 < seeders2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}
+
+func pipelineSortByResolution(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		ti1, ti2 := r1.GetTitleInfo(), r2.GetTitleInfo()
+		if ti1 == nil || ti2 == nil {
+			return 0
+		}
+
+		res1 := ti1.Resolution
+		res2 := ti2.Resolution
+
+		// Sort by resolution (descending - higher resolution first)
+		if res1 > res2 {
+			return -1
+		}
+		if res1 < res2 {
+			return 1
+		}
+		return 0
+	})
+	return records
+}
+
+func pipelineSortByDate(records []utils.StreamRecordForSorting) []utils.StreamRecordForSorting {
+	if len(records) == 0 {
+		return records
+	}
+
+	// Since no date field is available in the torrent data,
+	// fall back to sorting by seeders (newer torrents typically have more seeders)
+	slices.SortFunc(records, func(r1, r2 utils.StreamRecordForSorting) int {
+		t1, t2 := r1.GetTorrent(), r2.GetTorrent()
+		if t1 == nil || t2 == nil {
+			return 0
+		}
+
+		seeders1 := t1.Seeders
+		seeders2 := t2.Seeders
+
+		// Sort by seeders (descending - more seeders first, as proxy for newer)
+		if seeders1 > seeders2 {
+			return -1
+		}
+		if seeders1 < seeders2 {
+			return 1
+		}
+		return 0
+	})
+	return records
 }

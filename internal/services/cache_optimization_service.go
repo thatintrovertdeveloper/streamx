@@ -133,9 +133,10 @@ func (cos *CacheOptimizationService) OptimizeCacheWithTopN(topN int) {
 	logProgress := func() {
 		mu.Lock()
 		current := processedCount
+		optCount := optimizedCount
 		mu.Unlock()
 		if current%100 == 0 && current > 0 {
-			log.Infof("Cache Optimization: Progress - processed %d/%d entries (%d optimized)", current, len(entries), optimizedCount)
+			log.Infof("Cache Optimization: Progress - %d/%d entries (%d with torrents)", current, len(entries), optCount)
 		}
 	}
 
@@ -171,12 +172,21 @@ func (cos *CacheOptimizationService) OptimizeCacheWithTopN(topN int) {
 	wg.Wait()
 
 	duration := time.Since(startTime)
+	mu.Lock()
+	finalProcessed := processedCount
+	finalOptimized := optimizedCount
+	totalBefore := totalTorrentsBefore
+	totalAfter := totalTorrentsAfter
+	mu.Unlock()
+	
 	reduction := 0.0
-	if totalTorrentsBefore > 0 {
-		reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
+	if totalBefore > 0 {
+		reduction = float64(totalBefore-totalAfter) / float64(totalBefore) * 100
 	}
-	log.Infof("Cache Optimization: Completed in %v - optimized %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
-		duration, optimizedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+	
+	removed := totalBefore - totalAfter
+	log.Infof("Cache Optimization: Completed in %v - %d entries processed (%d optimized), removed %d torrents (%.1f%% reduction)",
+		duration, finalProcessed, finalOptimized, removed, reduction)
 }
 
 // NormalizeLegacyCacheKeys converts legacy cache_key formats using colons to underscores while preserving season/episode
@@ -443,9 +453,62 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 
 	beforeCount := len(entries)
 
-	// If small, skip
-	if beforeCount <= 5 {
-		return beforeCount, beforeCount, nil
+	// Track removals with reasons
+	type removalReason struct {
+		title    string
+		reason   string
+		indexer  string
+	}
+	removals := make([]removalReason, 0)
+
+	// Filter out torrents without InfoHash first (torrents without InfoHash are not usable)
+	// This ensures cleanup/prune removes unusable torrents
+	entriesWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(entries))
+	for _, e := range entries {
+		if e.Torrent != nil && e.Torrent.InfoHash != "" {
+			entriesWithInfoHash = append(entriesWithInfoHash, e)
+		} else {
+			title := "unknown"
+			indexer := "unknown"
+			if e.MetaInfo != nil && e.MetaInfo.Name != "" {
+				title = e.MetaInfo.Name
+			} else if e.Torrent != nil {
+				title = e.Torrent.Title
+			}
+			if e.Indexer != nil && e.Indexer.Name != "" {
+				indexer = e.Indexer.Name
+			} else if e.Torrent != nil && e.Torrent.IndexerName != "" {
+				indexer = e.Torrent.IndexerName
+			}
+			removals = append(removals, removalReason{
+				title:   title,
+				reason:  "missing InfoHash (not usable for download)",
+				indexer: indexer,
+			})
+		}
+	}
+	entries = entriesWithInfoHash
+	if len(removals) > 0 {
+		log.Debugf("Cache Optimization: Removed %d torrents without InfoHash from %s (before: %d, after: %d)", 
+			len(removals), entry.CacheKey, beforeCount, len(entries))
+		for _, r := range removals {
+			log.Debugf("Cache Optimization:   - Removed: '%s' [%s] - Reason: %s", r.title, r.indexer, r.reason)
+		}
+	}
+
+	// If no entries remain after InfoHash filtering, delete the cache entry
+	if len(entries) == 0 {
+		if err := cos.database.ClearTorrentCache(entry.CacheKey); err != nil {
+			log.Errorf("Cache Optimization: failed to delete empty cache row %s: %v", entry.CacheKey, err)
+		} else {
+			log.Infof("Cache Optimization: deleted empty cache row %s (all records missing InfoHash)", entry.CacheKey)
+		}
+		return beforeCount, 0, nil
+	}
+
+	// If small, skip optimization
+	if len(entries) <= 5 {
+		return beforeCount, len(entries), nil
 	}
 
 	// Use unified filtering pipeline for consistent behavior
@@ -496,6 +559,55 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 	// Process through unified pipeline (pipeline skips pruning - we'll prune manually since records already have InfoHash)
 	filtered, result := cos.filteringPipeline.ProcessCachedStreamRecords(entries, options)
 	
+	// Track which entries were filtered out by user preferences
+	filteredOutByUserPrefs := len(entries) - len(filtered)
+	if filteredOutByUserPrefs > 0 {
+		// Find which entries were removed by comparing original vs filtered
+		filteredMap := make(map[string]bool)
+		for _, f := range filtered {
+			if f.Torrent != nil && f.Torrent.InfoHash != "" {
+				filteredMap[f.Torrent.InfoHash] = true
+			}
+		}
+		for _, e := range entries {
+			if e.Torrent != nil && e.Torrent.InfoHash != "" && !filteredMap[e.Torrent.InfoHash] {
+				title := "unknown"
+				indexer := "unknown"
+				if e.MetaInfo != nil && e.MetaInfo.Name != "" {
+					title = e.MetaInfo.Name
+				} else if e.Torrent != nil {
+					title = e.Torrent.Title
+				}
+				if e.Indexer != nil && e.Indexer.Name != "" {
+					indexer = e.Indexer.Name
+				} else if e.Torrent != nil && e.Torrent.IndexerName != "" {
+					indexer = e.Torrent.IndexerName
+				}
+				reason := "excluded by user filtering"
+				// Try to determine specific reason from filtering stats (approximate)
+				if result.FilteringStats.ExcludedByQuality > 0 {
+					reason += " (quality excluded)"
+				} else if result.FilteringStats.ExcludedBySeeders > 0 {
+					reason += " (seeders too low)"
+				} else if result.FilteringStats.ExcludedBySize > 0 {
+					reason += " (size out of range)"
+				} else if result.FilteringStats.ExcludedByScore > 0 {
+					reason += " (score too low)"
+				} else if result.FilteringStats.ExcludedByResolution > 0 {
+					reason += " (resolution excluded)"
+				} else if result.FilteringStats.ExcludedByUserRules > 0 {
+					reason += " (user rules)"
+				}
+				removals = append(removals, removalReason{
+					title:   title,
+					reason:  reason,
+					indexer: indexer,
+				})
+			}
+		}
+		log.Debugf("Cache Optimization: User filtering removed %d torrents from %s", filteredOutByUserPrefs, entry.CacheKey)
+	}
+	
 	// Prune to topN since these are cached records that already have InfoHash
 	topN := options.TopN
 	if topN <= 0 {
@@ -503,6 +615,27 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 	}
 	var pruned []appmodel.CachedStreamRecord
 	if topN > 0 && len(filtered) > topN {
+		// Track which entries were pruned due to topN limit
+		for i := topN; i < len(filtered); i++ {
+			e := filtered[i]
+			title := "unknown"
+			indexer := "unknown"
+			if e.MetaInfo != nil && e.MetaInfo.Name != "" {
+				title = e.MetaInfo.Name
+			} else if e.Torrent != nil {
+				title = e.Torrent.Title
+			}
+			if e.Indexer != nil && e.Indexer.Name != "" {
+				indexer = e.Indexer.Name
+			} else if e.Torrent != nil && e.Torrent.IndexerName != "" {
+				indexer = e.Torrent.IndexerName
+			}
+			removals = append(removals, removalReason{
+				title:   title,
+				reason:  fmt.Sprintf("pruned to topN=%d (ranked below top %d)", topN, topN),
+				indexer: indexer,
+			})
+		}
 		pruned = filtered[:topN]
 		if options.LogFiltering {
 			log.Debugf("Cache Optimization: Pruned to topN=%d records (from %d filtered)", topN, len(filtered))
@@ -521,16 +654,25 @@ func (cos *CacheOptimizationService) optimizeEntry(entry TorrentCacheEntry) (int
 		return beforeCount, 0, nil
 	}
 
-	// Log filtering results
-	log.Debugf("Cache Optimization: Pipeline processed %d → %d entries for %s (filtered: %d, final: %d)",
-		beforeCount, len(pruned), entry.CacheKey, result.FilteredCount, result.FinalCount)
+	// Log filtering results with detailed removal reasons
+	if len(removals) > 0 {
+		log.Infof("Cache Optimization: %s (%s) - Removed %d torrents (kept %d of %d):", 
+			entry.Title, entry.CacheKey, len(removals), len(pruned), beforeCount)
+		for _, r := range removals {
+			log.Infof("Cache Optimization:   - Removed: '%s' [%s] - Reason: %s", r.title, r.indexer, r.reason)
+		}
+	} else {
+		log.Debugf("Cache Optimization: Pipeline processed %d → %d entries for %s (filtered: %d, final: %d)",
+			beforeCount, len(pruned), entry.CacheKey, result.FilteredCount, result.FinalCount)
+	}
 
 	out, err := json.Marshal(pruned)
 	if err != nil {
 		return beforeCount, beforeCount, fmt.Errorf("failed to marshal optimized data: %v", err)
 	}
 
-	if err := cos.database.SetTorrentResults(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, out); err != nil {
+	// Preserve the existing year when updating - don't overwrite with 0
+	if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, entry.Year, out); err != nil {
 		return beforeCount, beforeCount, fmt.Errorf("failed to update database entry: %v", err)
 	}
 
@@ -921,17 +1063,24 @@ func (cos *CacheOptimizationService) processCacheEntriesWithFilter(
 					continue
 				}
 
+				// Log when year is stored (especially when consensus year was found)
+				if expectedYear > 0 && expectedYear != entry.Year {
+					log.Infof("Cache Optimization: Stored year %d for '%s' (%s)", expectedYear, entry.Title, entry.IMDBID)
+				}
+
 				totalTorrentsAfter += len(filteredRecords)
 				log.Debugf("Cache Optimization: Filtered %s - removed %d torrents (kept %d)",
 					entry.Title, removedCount, len(filteredRecords))
 			}
 		} else {
-			// No filtering occurred, but check if year needs updating
+			// No filtering occurred, but check if year needs updating (e.g., consensus year was found)
 			if expectedYear > 0 && expectedYear != entry.Year {
 				filteredData, err := json.Marshal(filteredRecords)
 				if err == nil {
 					if err := cos.database.SetTorrentResultsWithYear(entry.CacheKey, entry.IMDBID, entry.Title, entry.ContentType, expectedYear, filteredData); err == nil {
-						log.Debugf("Cache Optimization: Updated year for %s (no records filtered)", entry.Title)
+						log.Infof("Cache Optimization: Stored year %d for '%s' (%s)", expectedYear, entry.Title, entry.IMDBID)
+					} else {
+						log.Errorf("Cache Optimization: Failed to store year %d for %s: %v", expectedYear, entry.CacheKey, err)
 					}
 				}
 			}
@@ -948,11 +1097,12 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 
 	startTime := time.Now()
 
-	filterFunc := func(entry TorrentCacheEntry, records []appmodel.CachedStreamRecord) ([]appmodel.CachedStreamRecord, int, error) {
+		filterFunc := func(entry TorrentCacheEntry, records []appmodel.CachedStreamRecord) ([]appmodel.CachedStreamRecord, int, error) {
 		// Get expected year from DB (should come from metadata/Cinemeta, not from torrent titles)
 		expectedYear := entry.Year
 
 		// Apply year consensus filtering when year is missing (MOVIES ONLY)
+		// Only calculate if year is not already stored to avoid recalculating every time
 		if expectedYear == 0 && entry.ContentType == "movie" {
 			// Filter to only records with InfoHash
 			recordsWithInfoHash := make([]appmodel.CachedStreamRecord, 0, len(records))
@@ -965,12 +1115,14 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 			if len(recordsWithInfoHash) > 0 {
 				consensusYear := FindYearConsensusFromRecords(recordsWithInfoHash)
 				if consensusYear > 0 {
-					log.Infof("Cache Optimization: Found year consensus %d for movie '%s' (%s) from %d records with InfoHash",
-						consensusYear, entry.Title, entry.IMDBID, len(recordsWithInfoHash))
+					log.Infof("Cache Optimization: Year consensus %d for '%s' (%s)", consensusYear, entry.Title, entry.IMDBID)
 					expectedYear = consensusYear
 					records = FilterRecordsByYear(records, consensusYear)
 				}
 			}
+		} else if expectedYear > 0 && entry.ContentType == "movie" {
+			// Year already stored - use it for filtering without recalculating
+			records = FilterRecordsByYear(records, expectedYear)
 		}
 
 		// Validate torrents against expected movie/show using shared validation
@@ -988,8 +1140,14 @@ func (cos *CacheOptimizationService) CleanupUnrelatedTorrents() {
 		reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
 	}
 
-	log.Infof("Cache Optimization: Unrelated torrent cleanup completed in %v - cleaned %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
-		duration, cleanedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+	removed := totalTorrentsBefore - totalTorrentsAfter
+	if removed > 0 {
+		log.Infof("Cache Optimization: Unrelated torrent cleanup completed in %v - cleaned %d entries, removed %d torrents (%.1f%% reduction)",
+			duration, cleanedCount, removed, reduction)
+	} else {
+		log.Infof("Cache Optimization: Unrelated torrent cleanup completed in %v - cleaned %d entries, no changes",
+			duration, cleanedCount)
+	}
 }
 
 // CleanupSingleWordTitleEntries removes incorrectly matched torrents for single-word titles (both movies and series)
@@ -1173,8 +1331,14 @@ func (cos *CacheOptimizationService) RefilterCachedEntries() {
 		reduction = float64(totalTorrentsBefore-totalTorrentsAfter) / float64(totalTorrentsBefore) * 100
 	}
 
-	log.Infof("Cache Optimization: Re-filtering completed in %v - cleaned %d entries, reduced torrents from %d to %d (%.1f%% reduction)",
-		duration, cleanedCount, totalTorrentsBefore, totalTorrentsAfter, reduction)
+	removed := totalTorrentsBefore - totalTorrentsAfter
+	if removed > 0 {
+		log.Infof("Cache Optimization: Re-filtering completed in %v - cleaned %d entries, removed %d torrents (%.1f%% reduction)",
+			duration, cleanedCount, removed, reduction)
+	} else {
+		log.Infof("Cache Optimization: Re-filtering completed in %v - cleaned %d entries, no changes",
+			duration, cleanedCount)
+	}
 }
 
 // Note: validateTorrentsAgainstExpected has been replaced with ValidateRecordsWithSmartMatching()

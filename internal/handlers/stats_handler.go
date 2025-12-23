@@ -240,7 +240,8 @@ func (h *StatsHandler) HandleGetDatabaseAnalytics(c *fiber.Ctx) error {
 								// Exclude language codes and names from quality distribution
 								qLower := strings.ToLower(q)
 								if !excludedFromQuality[qLower] {
-									qualityMap[q]++
+									normalizedQ := utils.NormalizeQualitySource(q)
+									qualityMap[normalizedQ]++
 									totalQualityCount++
 								}
 							}
@@ -271,7 +272,8 @@ func (h *StatsHandler) HandleGetDatabaseAnalytics(c *fiber.Ctx) error {
 										// Exclude language codes and names from quality distribution
 										qLower := strings.ToLower(q)
 										if !excludedFromQuality[qLower] {
-											qualityMap[q]++
+											normalizedQ := utils.NormalizeQualitySource(q)
+											qualityMap[normalizedQ]++
 											totalQualityCount++
 										}
 									}
