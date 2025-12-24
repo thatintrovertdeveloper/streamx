@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-resty/resty/v2"
 	log "gitlab.com/dx616b/streamx/internal/logging"
@@ -20,6 +21,11 @@ const (
 	moviesOtherCategory = "8000" // Other category needed for indexers like FileMood that don't return categories
 	tvCategory          = "5000"
 	tvOtherCategory     = "8000" // Other category needed for indexers like FileMood that don't return categories
+	
+	// Retry configuration for GetAllIndexers
+	maxRetries       = 5
+	initialRetryWait = 1 * time.Second
+	maxRetryWait     = 30 * time.Second
 )
 
 // maskAPIKey masks API keys for logging
@@ -78,25 +84,59 @@ func (j *Prowlarr) GetAllIndexers() ([]*Indexer, error) {
 
 	log.Infof("Getting all indexers from Prowlarr: %s", j.apiURL)
 
-	result := []*Indexer{}
-	resp, err := j.client.
-		R().
-		SetResult(&result).
-		Get("/api/v1/indexer")
+	var result []*Indexer
+	var resp *resty.Response
+	var err error
+	
+	retryWait := initialRetryWait
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			log.Warnf("Prowlarr.GetAllIndexers: Retry attempt %d/%d after %v", attempt, maxRetries, retryWait)
+			time.Sleep(retryWait)
+			// Exponential backoff: double the wait time, capped at maxRetryWait
+			retryWait = retryWait * 2
+			if retryWait > maxRetryWait {
+				retryWait = maxRetryWait
+			}
+		}
 
-	if err != nil {
-		log.Errorf("Network error getting indexers from Prowlarr: %v", err)
-		return nil, fmt.Errorf("network error: %v", err)
+		result = []*Indexer{}
+		resp, err = j.client.
+			R().
+			SetResult(&result).
+			Get("/api/v1/indexer")
+
+		if err != nil {
+			// Network errors are retryable
+			if attempt < maxRetries {
+				log.Warnf("Network error getting indexers from Prowlarr (attempt %d/%d): %v", attempt+1, maxRetries+1, err)
+				continue
+			}
+			log.Errorf("Network error getting indexers from Prowlarr after %d attempts: %v", maxRetries+1, err)
+			return nil, fmt.Errorf("network error: %v", err)
+		}
+
+		if resp.IsError() {
+			// HTTP errors are generally not retryable (except 5xx), but we'll retry on 5xx
+			if resp.StatusCode() >= 500 && attempt < maxRetries {
+				log.Warnf("HTTP error %d getting indexers from Prowlarr (attempt %d/%d): %s", resp.StatusCode(), attempt+1, maxRetries+1, string(resp.Body()))
+				continue
+			}
+			log.Errorf("HTTP error %d getting indexers from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
+			return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+		}
+
+		// Success
+		if attempt > 0 {
+			log.Infof("Successfully loaded %d indexers from Prowlarr after %d retry attempts", len(result), attempt)
+		} else {
+			log.Infof("Successfully loaded %d indexers from Prowlarr", len(result))
+		}
+		return result, nil
 	}
 
-	if resp.IsError() {
-		log.Errorf("HTTP error %d getting indexers from Prowlarr: %s", resp.StatusCode(), string(resp.Body()))
-		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
-	}
-
-	log.Infof("Successfully loaded %d indexers from Prowlarr", len(result))
-
-	return result, nil
+	// This should never be reached, but included for safety
+	return nil, fmt.Errorf("failed to get indexers after %d attempts", maxRetries+1)
 }
 
 func (j *Prowlarr) SearchMovieTorrents(indexer *Indexer, name string) ([]*Torrent, error) {

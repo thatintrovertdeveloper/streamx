@@ -42,43 +42,6 @@ func (c *cacheRecordAdapter) GetMetaInfoIMDB() uint {
 func (c *cacheRecordAdapter) GetRequestedSeason() int  { return c.r.Season }
 func (c *cacheRecordAdapter) GetRequestedEpisode() int { return c.r.Episode }
 
-// deduplicateCachedRecords removes duplicate torrents by InfoHash only
-// Torrents without InfoHash are not usable and should have been filtered out during storage
-// For display, we show all torrents with InfoHash (including variants from different indexers)
-// Only deduplicate exact InfoHash matches to avoid showing the same torrent multiple times
-func deduplicateCachedRecords(records []appmodel.CachedStreamRecord) []appmodel.CachedStreamRecord {
-	if len(records) == 0 {
-		return records
-	}
-
-	seenInfoHashes := make(map[string]bool)
-	deduplicatedRecords := make([]appmodel.CachedStreamRecord, 0, len(records))
-	skippedWithoutInfoHash := 0
-
-	for _, record := range records {
-		// Only process torrents with InfoHash (torrents without InfoHash are not usable)
-		if record.Torrent == nil || record.Torrent.InfoHash == "" {
-			skippedWithoutInfoHash++
-			continue
-		}
-
-		infoHash := strings.ToLower(record.Torrent.InfoHash)
-
-		// Deduplicate by InfoHash only - keep first occurrence (highest ranked after sorting)
-		// This ensures we don't show the exact same torrent multiple times
-		if !seenInfoHashes[infoHash] {
-			seenInfoHashes[infoHash] = true
-			deduplicatedRecords = append(deduplicatedRecords, record)
-		}
-	}
-
-	if skippedWithoutInfoHash > 0 {
-		log.Warnf("Cache UI: Skipped %d torrents without InfoHash (not usable for download)", skippedWithoutInfoHash)
-	}
-
-	return deduplicatedRecords
-}
-
 // CacheUIHandler handles web UI requests for cached content management
 type CacheUIHandler struct {
 	database                 *database.Database
