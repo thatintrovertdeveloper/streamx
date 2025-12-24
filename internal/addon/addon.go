@@ -2880,7 +2880,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			adapter = &services.PipelineUserDataAdapter{Config: cfgfile.DefaultUserConfig()}
 		}
 		pipeline := services.NewFilteringPipeline(adapter)
-		
+
 		// Convert streamRecord to FilterRecord adapters
 		filterRecords := make([]services.FilterRecord, 0, len(records))
 		for _, record := range records {
@@ -2889,9 +2889,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 
 		// Apply sorting using FilteringPipeline (handles all sort methods: quality, size, seeders, resolution, date)
 		sortedFilterRecords := pipeline.ApplyQualityScoringAndSorting(filterRecords, services.FilteringOptions{
-			ContentType: contentType,
-			ContentID:   contentID,
-			SortMethod:  "", // Use user config from pipeline
+			ContentType:  contentType,
+			ContentID:    contentID,
+			SortMethod:   "", // Use user config from pipeline
 			LogFiltering: true,
 		})
 
@@ -2987,14 +2987,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	var recordsWithInfoHash []*streamRecord
 	seenInfoHashes := make(map[string]bool) // Track seen InfoHashes to avoid duplicates
 	duplicateCount := 0
-	
+
 	if !isCachedRequest {
 		// On-demand: fetch InfoHash sequentially from top to bottom until we have pruneTopN unique records
 		recordsWithInfoHash = make([]*streamRecord, 0, pruneTopN)
-		
-		log.Infof("Pipeline: Fetching InfoHash for sorted records (target: %d unique with InfoHash, %d total available)", 
+
+		log.Infof("Pipeline: Fetching InfoHash for sorted records (target: %d unique with InfoHash, %d total available)",
 			pruneTopN, len(records))
-		
+
 		// Go through sorted records from top to bottom, fetch InfoHash, check for duplicates
 		// Try ALL records to maximize unique finds, especially when duplicates are common
 		// Stop early only if we've reached pruneTopN AND we have more records than pruneTopN (optimization)
@@ -3003,12 +3003,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			if len(recordsWithInfoHash) >= pruneTopN && len(records) > pruneTopN {
 				break
 			}
-			
+
 			r := records[i]
 			if r == nil || r.Torrent == nil {
 				continue
 			}
-			
+
 			// Check if already has InfoHash
 			if r.Torrent.InfoHash != "" {
 				infoHash := strings.ToLower(r.Torrent.InfoHash)
@@ -3021,7 +3021,7 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				}
 				continue
 			}
-			
+
 			// Fetch InfoHash
 			if fetchInfoHash(r, i) {
 				// Validate InfoHash was actually set before adding
@@ -3037,63 +3037,156 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 				}
 			}
 		}
-		
+
 		if duplicateCount > 0 {
-			log.Infof("Pipeline: InfoHash fetching completed - %d unique records have InfoHash (target was %d, %d duplicates skipped)", 
+			log.Infof("Pipeline: InfoHash fetching completed - %d unique records have InfoHash (target was %d, %d duplicates skipped)",
 				len(recordsWithInfoHash), pruneTopN, duplicateCount)
 		} else {
-			log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", 
+			log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)",
 				len(recordsWithInfoHash), pruneTopN)
 		}
 	} else {
 		// Cached: fetch InfoHash for all records (they're already pruned and sorted)
 		// Still check for duplicates as cached records might have duplicates
+		// When duplicates are found, keep the one with more seeders (same torrent, better data)
 		recordsWithInfoHash = make([]*streamRecord, 0, len(records))
-		cachedSeenInfoHashes := make(map[string]bool) // Track seen InfoHashes to avoid duplicates
 		cachedDuplicateCount := 0
-		
+
 		log.Infof("Pipeline: Fetching InfoHash for %d cached records (already pruned)", len(records))
-		
+
 		// Simple sequential fetch - go through sorted list, fetch InfoHash, check for duplicates
 		// Only add records that actually have InfoHash and are unique
+		// When duplicates are found, keep the one with more seeders (same torrent, better data)
+		recordsWithoutInfoHash := 0
+		infoHashToRecord := make(map[string]*streamRecord) // Track best record per InfoHash
+		infoHashInconsistencies := make(map[string][]uint) // Track seeder counts per InfoHash for summary
 		for i := 0; i < len(records); i++ {
 			r := records[i]
 			if r == nil || r.Torrent == nil {
 				continue
 			}
-			
+
 			// Check if already has InfoHash
 			if r.Torrent.InfoHash != "" {
 				infoHash := strings.ToLower(r.Torrent.InfoHash)
 				// Check for duplicate before adding
-				if !cachedSeenInfoHashes[infoHash] {
-					cachedSeenInfoHashes[infoHash] = true
-					recordsWithInfoHash = append(recordsWithInfoHash, r)
-				} else {
+				if existing, exists := infoHashToRecord[infoHash]; exists {
 					cachedDuplicateCount++
+					// Track seeder counts for summary
+					infoHashInconsistencies[infoHash] = append(infoHashInconsistencies[infoHash], r.Torrent.Seeders)
+					// Same InfoHash should mean same torrent - check for data inconsistencies
+					if existing.Torrent.Seeders != r.Torrent.Seeders || existing.Torrent.Size != r.Torrent.Size {
+						// Keep the one with more seeders (more recent/accurate data)
+						if r.Torrent.Seeders > existing.Torrent.Seeders {
+							infoHashToRecord[infoHash] = r
+							// Replace in recordsWithInfoHash if it was already added
+							for j, rec := range recordsWithInfoHash {
+								if rec == existing {
+									recordsWithInfoHash[j] = r
+									break
+								}
+							}
+						}
+					}
+					infoHashShort := infoHash
+					if len(infoHash) > 8 {
+						infoHashShort = infoHash[:8] + "..."
+					}
+					log.Debugf("Pipeline: Skipped duplicate record %d (InfoHash=%s): seeders=%d (keeping best: %d)",
+						i+1, infoHashShort, r.Torrent.Seeders, infoHashToRecord[infoHash].Torrent.Seeders)
+				} else {
+					infoHashToRecord[infoHash] = r
+					recordsWithInfoHash = append(recordsWithInfoHash, r)
+					infoHashInconsistencies[infoHash] = []uint{r.Torrent.Seeders}
+					infoHashShort := infoHash
+					if len(infoHash) > 8 {
+						infoHashShort = infoHash[:8] + "..."
+					}
+					log.Debugf("Pipeline: Added unique record %d: InfoHash=%s, size=%.2fGB, seeders=%d",
+						i+1, infoHashShort, float64(r.Torrent.Size)/(1024*1024*1024), r.Torrent.Seeders)
 				}
 				continue
 			}
-			
+
 			// Fetch InfoHash
 			if fetchInfoHash(r, i) {
 				// Validate InfoHash was actually set before adding
 				if r.Torrent.InfoHash != "" {
 					infoHash := strings.ToLower(r.Torrent.InfoHash)
 					// Check for duplicate before adding
-					if !cachedSeenInfoHashes[infoHash] {
-						cachedSeenInfoHashes[infoHash] = true
-						recordsWithInfoHash = append(recordsWithInfoHash, r)
-					} else {
+					if existing, exists := infoHashToRecord[infoHash]; exists {
 						cachedDuplicateCount++
+						// Track seeder counts for summary
+						infoHashInconsistencies[infoHash] = append(infoHashInconsistencies[infoHash], r.Torrent.Seeders)
+						// Same InfoHash should mean same torrent - check for data inconsistencies
+						if existing.Torrent.Seeders != r.Torrent.Seeders || existing.Torrent.Size != r.Torrent.Size {
+							// Keep the one with more seeders (more recent/accurate data)
+							if r.Torrent.Seeders > existing.Torrent.Seeders {
+								infoHashToRecord[infoHash] = r
+								// Replace in recordsWithInfoHash if it was already added
+								for j, rec := range recordsWithInfoHash {
+									if rec == existing {
+										recordsWithInfoHash[j] = r
+										break
+									}
+								}
+							}
+						}
+						infoHashShort := infoHash
+						if len(infoHash) > 8 {
+							infoHashShort = infoHash[:8] + "..."
+						}
+						log.Debugf("Pipeline: Skipped duplicate record %d (InfoHash=%s): seeders=%d (keeping best: %d)",
+							i+1, infoHashShort, r.Torrent.Seeders, infoHashToRecord[infoHash].Torrent.Seeders)
+					} else {
+						infoHashToRecord[infoHash] = r
+						recordsWithInfoHash = append(recordsWithInfoHash, r)
+						infoHashInconsistencies[infoHash] = []uint{r.Torrent.Seeders}
+						infoHashShort := infoHash
+						if len(infoHash) > 8 {
+							infoHashShort = infoHash[:8] + "..."
+						}
+						log.Debugf("Pipeline: Fetched and added unique record %d: InfoHash=%s, size=%.2fGB, seeders=%d",
+							i+1, infoHashShort, float64(r.Torrent.Size)/(1024*1024*1024), r.Torrent.Seeders)
 					}
+				}
+			} else {
+				recordsWithoutInfoHash++
+			}
+		}
+
+		// Log summary of inconsistencies (only once per InfoHash)
+		for infoHash, seederCounts := range infoHashInconsistencies {
+			if len(seederCounts) > 1 {
+				// Find min/max seeders
+				minSeeders := seederCounts[0]
+				maxSeeders := seederCounts[0]
+				for _, count := range seederCounts {
+					if count < minSeeders {
+						minSeeders = count
+					}
+					if count > maxSeeders {
+						maxSeeders = count
+					}
+				}
+				if minSeeders != maxSeeders {
+					keptRecord := infoHashToRecord[infoHash]
+					infoHashShort := infoHash
+					if len(infoHash) > 8 {
+						infoHashShort = infoHash[:8] + "..."
+					}
+					log.Warnf("Pipeline: InfoHash=%s found %d times with varying seeders (%d-%d), kept best: %d seeders, size=%.2fGB",
+						infoHashShort, len(seederCounts), minSeeders, maxSeeders, keptRecord.Torrent.Seeders, float64(keptRecord.Torrent.Size)/(1024*1024*1024))
 				}
 			}
 		}
-		
+
 		if cachedDuplicateCount > 0 {
-			log.Infof("Pipeline: InfoHash fetching completed - %d unique records have InfoHash (%d duplicates skipped)", 
-				len(recordsWithInfoHash), cachedDuplicateCount)
+			log.Infof("Pipeline: InfoHash fetching completed - %d unique records have InfoHash (%d duplicates skipped by InfoHash, %d without InfoHash)",
+				len(recordsWithInfoHash), cachedDuplicateCount, recordsWithoutInfoHash)
+		} else if recordsWithoutInfoHash > 0 {
+			log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (%d without InfoHash)",
+				len(recordsWithInfoHash), recordsWithoutInfoHash)
 		} else {
 			log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash", len(recordsWithInfoHash))
 		}
@@ -3107,9 +3200,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			validatedRecordsWithInfoHash = append(validatedRecordsWithInfoHash, r)
 		}
 	}
-	
+
 	if len(validatedRecordsWithInfoHash) < len(recordsWithInfoHash) {
-		log.Warnf("Pipeline: Filtered out %d records without InfoHash (had %d, now %d valid)", 
+		log.Warnf("Pipeline: Filtered out %d records without InfoHash (had %d, now %d valid)",
 			len(recordsWithInfoHash)-len(validatedRecordsWithInfoHash), len(recordsWithInfoHash), len(validatedRecordsWithInfoHash))
 	}
 
@@ -3278,15 +3371,34 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			BehaviorHints: behaviorHints,
 		}
 		// Set FileIndex only when we have reliable information
+		// IMPORTANT: Never set FileIndex to -1 or invalid values - Stremio will error
+		// FileIndex is *uint8, so we can distinguish unset (nil) from set to 0
 		if r.Torrent.Files == 1 {
-			// Confirmed single-file torrent
-			streamItem.FileIndex = 0
-		} else if r.Torrent.Files > 1 && r.Torrent.VideoFileIndex >= 0 {
-			// Multi-file torrent with known video file index (from parsed torrent file)
-			streamItem.FileIndex = uint8(r.Torrent.VideoFileIndex)
+			// Confirmed single-file torrent - always use index 0
+			fileIdx := uint8(0)
+			streamItem.FileIndex = &fileIdx
+		} else if r.Torrent.Files > 1 {
+			// Multi-file torrent - only set FileIndex if we have a valid video file index
+			// VideoFileIndex must be >= 0 and < 256 (uint8 max)
+			if r.Torrent.VideoFileIndex >= 0 && r.Torrent.VideoFileIndex < 256 {
+				fileIdx := uint8(r.Torrent.VideoFileIndex)
+				streamItem.FileIndex = &fileIdx
+				log.Debugf("Pipeline: Set FileIndex=%d for multi-file torrent (Files=%d, VideoFileIndex=%d)",
+					*streamItem.FileIndex, r.Torrent.Files, r.Torrent.VideoFileIndex)
+			} else {
+				// Don't set FileIndex (leave as nil) - let Stremio auto-detect
+				if r.Torrent.VideoFileIndex < 0 {
+					log.Debugf("Pipeline: Omitting FileIndex for multi-file torrent (Files=%d, VideoFileIndex=%d unknown)",
+						r.Torrent.Files, r.Torrent.VideoFileIndex)
+				} else {
+					log.Warnf("Pipeline: VideoFileIndex=%d out of range (0-255), omitting FileIndex for multi-file torrent (Files=%d)",
+						r.Torrent.VideoFileIndex, r.Torrent.Files)
+				}
+			}
+		} else {
+			// Files == 0 (unknown) - don't set FileIndex (leave as nil)
+			log.Debugf("Pipeline: Omitting FileIndex - torrent file count unknown (Files=%d)", r.Torrent.Files)
 		}
-		// If Files == 0 (unknown) or Files > 1 without VideoFileIndex, omit FileIndex
-		// Stremio will auto-detect the correct file from the torrent metadata
 
 		log.Infof("Pipeline: Created stream %d - %s [%s] %s",
 			i+1, r.TitleInfo.Title, utils.FormatResolution(r.TitleInfo.Resolution), utils.BytesConvert(uint64(r.Torrent.Size)))

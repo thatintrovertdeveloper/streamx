@@ -8,7 +8,7 @@ type StreamItem struct {
 	Name          string               `json:"name,omitempty"`
 	Description   string               `json:"description,omitempty"`
 	Title         string               `json:"title,omitempty"`
-	FileIndex     uint8                `json:"fileIdx,omitempty"`
+	FileIndex     *uint8               `json:"fileIdx,omitempty"` // Pointer to distinguish unset from 0
 	BehaviorHints *StreamBehaviorHints `json:"behaviorHints,omitempty"`
 }
 
