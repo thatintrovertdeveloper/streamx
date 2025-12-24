@@ -39,8 +39,13 @@ RUN go build -o /bin/server -ldflags="-X 'main.version=$(cat VERSION.txt)'" ./cm
 
 FROM alpine
 
-# Install runtime dependencies including cron, openssl for cert validation
-RUN apk add --no-cache ca-certificates wget curl dcron openssl
+# Install runtime dependencies including cron, openssl for cert validation, and tzdata for timezone
+RUN apk add --no-cache ca-certificates wget curl dcron openssl tzdata coreutils
+
+# Set timezone to Europe/Tirana
+ENV TZ=Europe/Tirana
+RUN ln -sf /usr/share/zoneinfo/Europe/Tirana /etc/localtime && \
+    echo "Europe/Tirana" > /etc/timezone
 
 # Ensure certificate directory exists; certificates will be refreshed at runtime by the Go server
 RUN mkdir -p /etc/ssl/local-ip-co

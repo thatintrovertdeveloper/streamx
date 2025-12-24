@@ -2982,19 +2982,28 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 		return false
 	}
 
-	// Fetch InfoHash from top to bottom until we have pruneTopN records with InfoHash
-	// Simple sequential approach: go through sorted list, fetch InfoHash, stop when we have enough
+	// Fetch InfoHash from top to bottom until we have pruneTopN UNIQUE records with InfoHash
+	// Try ALL records to maximize unique finds, especially when duplicates are common
 	var recordsWithInfoHash []*streamRecord
+	seenInfoHashes := make(map[string]bool) // Track seen InfoHashes to avoid duplicates
+	duplicateCount := 0
+	
 	if !isCachedRequest {
-		// On-demand: fetch InfoHash sequentially from top to bottom until we have pruneTopN
+		// On-demand: fetch InfoHash sequentially from top to bottom until we have pruneTopN unique records
 		recordsWithInfoHash = make([]*streamRecord, 0, pruneTopN)
 		
-		log.Infof("Pipeline: Fetching InfoHash for sorted records (target: %d with InfoHash, %d total available)", 
+		log.Infof("Pipeline: Fetching InfoHash for sorted records (target: %d unique with InfoHash, %d total available)", 
 			pruneTopN, len(records))
 		
-		// Go through sorted records from top to bottom, fetch InfoHash, stop when we have enough
-		// Only add records that actually have InfoHash (filter → sort → check for infohash → store until topN)
-		for i := 0; i < len(records) && len(recordsWithInfoHash) < pruneTopN; i++ {
+		// Go through sorted records from top to bottom, fetch InfoHash, check for duplicates
+		// Try ALL records to maximize unique finds, especially when duplicates are common
+		// Stop early only if we've reached pruneTopN AND we have more records than pruneTopN (optimization)
+		for i := 0; i < len(records); i++ {
+			// If we've reached pruneTopN and have more records available, we can stop early
+			if len(recordsWithInfoHash) >= pruneTopN && len(records) > pruneTopN {
+				break
+			}
+			
 			r := records[i]
 			if r == nil || r.Torrent == nil {
 				continue
@@ -3002,7 +3011,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			
 			// Check if already has InfoHash
 			if r.Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				infoHash := strings.ToLower(r.Torrent.InfoHash)
+				// Check for duplicate before adding
+				if !seenInfoHashes[infoHash] {
+					seenInfoHashes[infoHash] = true
+					recordsWithInfoHash = append(recordsWithInfoHash, r)
+				} else {
+					duplicateCount++
+				}
 				continue
 			}
 			
@@ -3010,21 +3026,36 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			if fetchInfoHash(r, i) {
 				// Validate InfoHash was actually set before adding
 				if r.Torrent.InfoHash != "" {
-					recordsWithInfoHash = append(recordsWithInfoHash, r)
+					infoHash := strings.ToLower(r.Torrent.InfoHash)
+					// Check for duplicate before adding
+					if !seenInfoHashes[infoHash] {
+						seenInfoHashes[infoHash] = true
+						recordsWithInfoHash = append(recordsWithInfoHash, r)
+					} else {
+						duplicateCount++
+					}
 				}
 			}
 		}
 		
-		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
-		
-		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", len(recordsWithInfoHash), pruneTopN)
+		if duplicateCount > 0 {
+			log.Infof("Pipeline: InfoHash fetching completed - %d unique records have InfoHash (target was %d, %d duplicates skipped)", 
+				len(recordsWithInfoHash), pruneTopN, duplicateCount)
+		} else {
+			log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash (target was %d)", 
+				len(recordsWithInfoHash), pruneTopN)
+		}
 	} else {
 		// Cached: fetch InfoHash for all records (they're already pruned and sorted)
+		// Still check for duplicates as cached records might have duplicates
 		recordsWithInfoHash = make([]*streamRecord, 0, len(records))
+		cachedSeenInfoHashes := make(map[string]bool) // Track seen InfoHashes to avoid duplicates
+		cachedDuplicateCount := 0
+		
 		log.Infof("Pipeline: Fetching InfoHash for %d cached records (already pruned)", len(records))
 		
-		// Simple sequential fetch - go through sorted list, fetch InfoHash
-		// Only add records that actually have InfoHash
+		// Simple sequential fetch - go through sorted list, fetch InfoHash, check for duplicates
+		// Only add records that actually have InfoHash and are unique
 		for i := 0; i < len(records); i++ {
 			r := records[i]
 			if r == nil || r.Torrent == nil {
@@ -3033,7 +3064,14 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			
 			// Check if already has InfoHash
 			if r.Torrent.InfoHash != "" {
-				recordsWithInfoHash = append(recordsWithInfoHash, r)
+				infoHash := strings.ToLower(r.Torrent.InfoHash)
+				// Check for duplicate before adding
+				if !cachedSeenInfoHashes[infoHash] {
+					cachedSeenInfoHashes[infoHash] = true
+					recordsWithInfoHash = append(recordsWithInfoHash, r)
+				} else {
+					cachedDuplicateCount++
+				}
 				continue
 			}
 			
@@ -3041,12 +3079,24 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			if fetchInfoHash(r, i) {
 				// Validate InfoHash was actually set before adding
 				if r.Torrent.InfoHash != "" {
-					recordsWithInfoHash = append(recordsWithInfoHash, r)
+					infoHash := strings.ToLower(r.Torrent.InfoHash)
+					// Check for duplicate before adding
+					if !cachedSeenInfoHashes[infoHash] {
+						cachedSeenInfoHashes[infoHash] = true
+						recordsWithInfoHash = append(recordsWithInfoHash, r)
+					} else {
+						cachedDuplicateCount++
+					}
 				}
 			}
 		}
 		
-		log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash", len(recordsWithInfoHash))
+		if cachedDuplicateCount > 0 {
+			log.Infof("Pipeline: InfoHash fetching completed - %d unique records have InfoHash (%d duplicates skipped)", 
+				len(recordsWithInfoHash), cachedDuplicateCount)
+		} else {
+			log.Infof("Pipeline: InfoHash fetching completed - %d records have InfoHash", len(recordsWithInfoHash))
+		}
 	}
 
 	// Final validation: Filter to only records that actually have InfoHash before storing

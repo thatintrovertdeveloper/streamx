@@ -271,8 +271,16 @@ func FetchInfoHashForTopNWithDeduplication(
 		return false
 	}
 
-	// Iterate through sorted records, fetch InfoHash, check for duplicates, stop when topN unique reached
-	for i := 0; i < len(records) && len(recordsWithInfoHash) < topN; i++ {
+	// Iterate through sorted records, fetch InfoHash, check for duplicates
+	// Try ALL records to maximize successful InfoHash fetches, especially when we have fewer records than topN
+	// Stop early only if we've reached topN AND we have more records than topN (optimization)
+	for i := 0; i < len(records); i++ {
+		// If we've reached topN and have more records available, we can stop early
+		// But if we have fewer records than topN, continue trying all to maximize successful fetches
+		if len(recordsWithInfoHash) >= topN && len(records) > topN {
+			break
+		}
+
 		r := records[i]
 		if r == nil || r.Torrent == nil {
 			processedFailed++
@@ -314,12 +322,23 @@ func FetchInfoHashForTopNWithDeduplication(
 		}
 	}
 
-	if duplicateCount > 0 {
-		log.Debugf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - %d unique records with InfoHash (%d already had it, %d fetched, %d failed, %d duplicates skipped)",
-			len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed, duplicateCount)
+	// Log results with appropriate level based on success rate
+	if len(recordsWithInfoHash) < topN {
+		if duplicateCount > 0 {
+			log.Warnf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - Only %d/%d records with InfoHash (target was %d) - %d already had it, %d fetched, %d failed, %d duplicates skipped. InfoHash fetching may be failing for many torrents.",
+				len(recordsWithInfoHash), len(records), topN, processedAlreadyHad, processedFetched, processedFailed, duplicateCount)
+		} else {
+			log.Warnf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - Only %d/%d records with InfoHash (target was %d) - %d already had it, %d fetched, %d failed. InfoHash fetching may be failing for many torrents.",
+				len(recordsWithInfoHash), len(records), topN, processedAlreadyHad, processedFetched, processedFailed)
+		}
 	} else {
-		log.Debugf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
-			len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
+		if duplicateCount > 0 {
+			log.Debugf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - %d unique records with InfoHash (%d already had it, %d fetched, %d failed, %d duplicates skipped)",
+				len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed, duplicateCount)
+		} else {
+			log.Debugf("CachingHelpers: FetchInfoHashForTopNWithDeduplication - %d records with InfoHash (%d already had it, %d fetched, %d failed)",
+				len(recordsWithInfoHash), processedAlreadyHad, processedFetched, processedFailed)
+		}
 	}
 
 	return recordsWithInfoHash

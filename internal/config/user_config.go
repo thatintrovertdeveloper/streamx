@@ -327,19 +327,20 @@ func (uc *UserConfig) SetExcludedQualitiesFromString(qualities string) {
 // Clone creates a deep copy of the UserConfig
 func (uc *UserConfig) Clone() *UserConfig {
 	clone := &UserConfig{
-		ProwlarrURL:       uc.ProwlarrURL,
-		ProwlarrAPIKey:    uc.ProwlarrAPIKey,
-		MinResolution:     uc.MinResolution,
-		MaxResolution:     uc.MaxResolution,
-		MinSizeGB:         uc.MinSizeGB,
-		MaxSizeGB:         uc.MaxSizeGB,
-		MinSeeders:        uc.MinSeeders,
-		ExcludedQualities: make([]string, len(uc.ExcludedQualities)),
-		SearchTimeout:     uc.SearchTimeout,
-		SortMethod:        uc.SortMethod,
-		PruneTopN:         uc.PruneTopN,
-		MinScore:          uc.MinScore,
-		CacheMinSeeders:   uc.CacheMinSeeders,
+		ProwlarrURL:        uc.ProwlarrURL,
+		ProwlarrAPIKey:     uc.ProwlarrAPIKey,
+		MinResolution:      uc.MinResolution,
+		MaxResolution:      uc.MaxResolution,
+		MinSizeGB:          uc.MinSizeGB,
+		MaxSizeGB:          uc.MaxSizeGB,
+		MinSeeders:         uc.MinSeeders,
+		ExcludedQualities:  make([]string, len(uc.ExcludedQualities)),
+		SearchTimeout:      uc.SearchTimeout,
+		SortMethod:         uc.SortMethod,
+		PreferredResolution: uc.PreferredResolution,
+		PruneTopN:          uc.PruneTopN,
+		MinScore:           uc.MinScore,
+		CacheMinSeeders:    uc.CacheMinSeeders,
 	}
 	copy(clone.ExcludedQualities, uc.ExcludedQualities)
 	return clone

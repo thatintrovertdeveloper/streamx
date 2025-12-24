@@ -1096,6 +1096,26 @@ func (h *CacheUIHandler) HandleRequestCacheContent(c *fiber.Ctx) error {
 					}
 				}
 			}
+
+			// If still 0, try TMDB as fallback (for movies)
+			if req.Year == 0 && req.ContentType == "movie" && h.tmdbService != nil && h.tmdbService.GetTMDBClient() != nil {
+				tmdbClient := h.tmdbService.GetTMDBClient()
+				if tmdbMovieID, err := tmdbClient.FindMovieByIMDBID(normalizedID); err == nil && tmdbMovieID > 0 {
+					if movie, err := tmdbClient.GetMovieDetails(tmdbMovieID); err == nil && movie != nil && movie.ReleaseDate != "" {
+						// Extract year from release date (format: "YYYY-MM-DD")
+						if len(movie.ReleaseDate) >= 4 {
+							if year, err := strconv.Atoi(movie.ReleaseDate[:4]); err == nil && year > 1900 {
+								req.Year = year
+								log.Infof("Cache UI: Fetched year %d from TMDB for movie %s", req.Year, normalizedID)
+								// Update cache entries with this year
+								if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+									log.Debugf("Cache UI: Updated cache entries with year %d from TMDB", req.Year)
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 
 		// Final fallback: try to extract year from title
@@ -1272,6 +1292,26 @@ func (h *CacheUIHandler) HandleRefreshCacheContent(c *fiber.Ctx) error {
 						// Update cache entries with this year
 						if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
 							log.Debugf("Cache UI: Updated cache entries with year %d", req.Year)
+						}
+					}
+				}
+			}
+
+			// If still 0, try TMDB as fallback (for movies)
+			if req.Year == 0 && req.ContentType == "movie" && h.tmdbService != nil && h.tmdbService.GetTMDBClient() != nil {
+				tmdbClient := h.tmdbService.GetTMDBClient()
+				if tmdbMovieID, err := tmdbClient.FindMovieByIMDBID(normalizedID); err == nil && tmdbMovieID > 0 {
+					if movie, err := tmdbClient.GetMovieDetails(tmdbMovieID); err == nil && movie != nil && movie.ReleaseDate != "" {
+						// Extract year from release date (format: "YYYY-MM-DD")
+						if len(movie.ReleaseDate) >= 4 {
+							if year, err := strconv.Atoi(movie.ReleaseDate[:4]); err == nil && year > 1900 {
+								req.Year = year
+								log.Infof("Cache UI: Fetched year %d from TMDB for movie %s", req.Year, normalizedID)
+								// Update cache entries with this year
+								if err := h.database.UpdateTorrentCacheYear(normalizedID, req.ContentType, req.Year); err == nil {
+									log.Debugf("Cache UI: Updated cache entries with year %d from TMDB", req.Year)
+								}
+							}
 						}
 					}
 				}

@@ -105,7 +105,14 @@ func (c *CineMeta) GetMovieById(id string) (*model.MetaInfo, error) {
 	}
 
 	result := resp.Result().(*MovieInfoResponse)
-	year, _ := strconv.Atoi(result.Meta.Year)
+	year, err := strconv.Atoi(result.Meta.Year)
+	if err != nil || year == 0 {
+		if result.Meta.Year == "" {
+			log.Warnf("CineMeta: Empty year field for movie %s (ID: %s)", result.Meta.Name, id)
+		} else {
+			log.Warnf("CineMeta: Invalid or zero year '%s' for movie %s (ID: %s) - parsed as %d", result.Meta.Year, result.Meta.Name, id, year)
+		}
+	}
 
 	// Parse IMDB ID, handling empty or invalid values gracefully
 	imdbID := uint(0)

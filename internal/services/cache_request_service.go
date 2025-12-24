@@ -625,25 +625,22 @@ func (s *CacheRequestService) performCachingInternal(imdbID, title, contentType 
 		// Step 2: Fetch InfoHash - amount depends on whether we're merging with existing cache
 		// Merge only happens when force=true (force refresh merges new with existing cache)
 		// Normal caching (force=false) doesn't merge - cache either doesn't exist (new entry) or we returned early
-		var targetFetchCount int
+		var targetUniqueCount int
 		if force {
-			// Force refresh: fetch 3x pruneTopN to ensure we have enough candidates after merging with existing cache
-			targetFetchCount = pruneTopN * 3
-			if targetFetchCount > len(filtered) {
-				targetFetchCount = len(filtered)
-			}
-			log.Infof("Cache Request: Fetching InfoHash for up to %d new torrents (sorted by user preference, target %dx pruneTopN=%d) before merging with existing cache for %s",
-				targetFetchCount, 3, pruneTopN, title)
+			// Force refresh: try to get pruneTopN unique records (after merging with existing, we'll keep topN best overall)
+			// We try ALL filtered records to maximize unique finds, especially when duplicates are common
+			targetUniqueCount = pruneTopN
+			log.Infof("Cache Request: Fetching InfoHash for up to %d unique torrents (trying all %d filtered records, target pruneTopN=%d) before merging with existing cache for %s",
+				targetUniqueCount, len(filtered), pruneTopN, title)
 		} else {
 			// Normal caching: no merge needed - just fetch for pruneTopN (cache doesn't exist or we'd have returned early)
-			targetFetchCount = pruneTopN
-			if targetFetchCount > len(filtered) {
-				targetFetchCount = len(filtered)
-			}
-			log.Infof("Cache Request: Fetching InfoHash for up to %d new torrents (sorted by user preference, target pruneTopN=%d) for %s",
-				targetFetchCount, pruneTopN, title)
+			targetUniqueCount = pruneTopN
+			log.Infof("Cache Request: Fetching InfoHash for up to %d unique torrents (trying all %d filtered records, target pruneTopN=%d) for %s",
+				targetUniqueCount, len(filtered), pruneTopN, title)
 		}
-		newWithInfoHash := s.fetchInfoHashForTopN(filtered, targetFetchCount, s.prowlarr, s.database)
+		// Pass ALL filtered records to maximize unique finds, especially when duplicates are common
+		// The function will try all records until it gets targetUniqueCount unique records with InfoHash
+		newWithInfoHash := s.fetchInfoHashForTopN(filtered, targetUniqueCount, s.prowlarr, s.database)
 
 		// Step 3: Pass torrents to PersistResults
 		// Force refresh: PersistResults will merge new with existing (if cache exists), re-sort, and keep topN best overall

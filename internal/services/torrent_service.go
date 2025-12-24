@@ -993,21 +993,20 @@ func (ts *TorrentService) PersistResultsByEpisode(contentType, imdbID string, re
 		// Step 2: Fetch InfoHash for topN new torrents with deduplication
 		// Flow: filter → sort → get infohash → check for duplicate → store until topN is reached
 		// After merging with existing and re-sorting, we'll keep only the topN best overall
-		targetFetchCount := episodePruneTopN * 3
-		if targetFetchCount > len(newRecsSorted) {
-			targetFetchCount = len(newRecsSorted)
-		}
+		// Try to get episodePruneTopN unique records, trying all filtered records to maximize unique finds
+		targetUniqueCount := episodePruneTopN
 
 		// Use shared helper to fetch InfoHash with deduplication
+		// Pass ALL filtered records to maximize unique finds, especially when duplicates are common
 		newRecsWithInfoHash := FetchInfoHashForTopNWithDeduplication(
 			newRecsSorted,
-			targetFetchCount,
+			targetUniqueCount,
 			ts.prowlarrClient,
 			ts.database,
 		)
 
-		log.Infof("PersistResultsByEpisode: Fetched InfoHash for up to %d new torrents (target %dx pruneTopN=%d) for %s S%02dE%02d - %d unique records with InfoHash",
-			targetFetchCount, 3, episodePruneTopN, imdbID, k.s, k.e, len(newRecsWithInfoHash))
+		log.Infof("PersistResultsByEpisode: Fetched InfoHash for up to %d unique torrents (trying all %d filtered records, target pruneTopN=%d) for %s S%02dE%02d - %d unique records with InfoHash",
+			targetUniqueCount, len(newRecsSorted), episodePruneTopN, imdbID, k.s, k.e, len(newRecsWithInfoHash))
 
 		// Step 3: Merge all new torrents (with InfoHash) with existing cached torrents
 		// We'll merge all new with all existing, then sort and keep topN best overall

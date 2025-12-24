@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -643,4 +644,110 @@ func (t *TMDB) SearchTVShows(query string, page int) ([]TMDBTVShow, error) {
 
 	log.Infof("TMDB: Found %d TV shows for query '%s'", len(response.Results), query)
 	return response.Results, nil
+}
+
+// TMDBFindResponse represents the response from TMDB Find API
+type TMDBFindResponse struct {
+	MovieResults []TMDBMovie `json:"movie_results"`
+	TVResults    []TMDBTVShow `json:"tv_results"`
+}
+
+// FindMovieByIMDBID finds a movie by IMDB ID using TMDB's Find API
+// Returns the TMDB movie ID if found
+func (t *TMDB) FindMovieByIMDBID(imdbID string) (int, error) {
+	if !t.IsConfigured() {
+		return 0, fmt.Errorf("tmdb client not configured")
+	}
+
+	// Remove 'tt' prefix if present
+	externalID := strings.TrimPrefix(imdbID, "tt")
+
+	// Check cache first
+	cacheKey := fmt.Sprintf("tmdb_find_movie_%s", externalID)
+	if t.db != nil {
+		if cachedData, err := t.db.GetMetadata(cacheKey); err == nil && len(cachedData) > 0 {
+			var cachedID int
+			if err := json.Unmarshal(cachedData, &cachedID); err == nil && cachedID > 0 {
+				log.Debugf("TMDB: Using cached TMDB ID %d for IMDB ID %s", cachedID, imdbID)
+				return cachedID, nil
+			}
+		}
+	}
+
+	log.Debugf("TMDB: Finding movie by IMDB ID %s", imdbID)
+
+	var response TMDBFindResponse
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetQueryParam("external_source", "imdb_id").
+		SetResult(&response).
+		Get(fmt.Sprintf("/find/%s", externalID))
+
+	if err != nil {
+		return 0, fmt.Errorf("failed to find movie by IMDB ID %s: %v", imdbID, err)
+	}
+
+	if resp.IsError() {
+		return 0, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	if len(response.MovieResults) == 0 {
+		return 0, fmt.Errorf("no movie found for IMDB ID %s", imdbID)
+	}
+
+	movieID := response.MovieResults[0].ID
+	log.Debugf("TMDB: Found TMDB ID %d for IMDB ID %s", movieID, imdbID)
+
+	// Cache the result
+	if t.db != nil {
+		if data, err := json.Marshal(movieID); err == nil {
+			t.db.SetMetadata(cacheKey, "tmdb_find", data)
+		}
+	}
+
+	return movieID, nil
+}
+
+// GetMovieDetails fetches detailed movie information by TMDB movie ID
+func (t *TMDB) GetMovieDetails(movieID int) (*TMDBMovie, error) {
+	if !t.IsConfigured() {
+		return nil, fmt.Errorf("tmdb client not configured")
+	}
+
+	// Check cache first
+	cacheKey := fmt.Sprintf("tmdb_movie_details_%d", movieID)
+	if t.db != nil {
+		if cachedData, err := t.db.GetMetadata(cacheKey); err == nil && len(cachedData) > 0 {
+			var movie TMDBMovie
+			if err := json.Unmarshal(cachedData, &movie); err == nil && movie.ID > 0 {
+				log.Debugf("TMDB: Using cached movie details for TMDB ID %d", movieID)
+				return &movie, nil
+			}
+		}
+	}
+
+	log.Debugf("TMDB: Fetching movie details for TMDB ID %d", movieID)
+
+	var movie TMDBMovie
+	resp, err := t.client.R().
+		SetQueryParam("api_key", t.apiKey).
+		SetResult(&movie).
+		Get(fmt.Sprintf("/movie/%d", movieID))
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch movie details for TMDB ID %d: %v", movieID, err)
+	}
+
+	if resp.IsError() {
+		return nil, fmt.Errorf("HTTP error %d: %s", resp.StatusCode(), string(resp.Body()))
+	}
+
+	// Cache the result
+	if t.db != nil {
+		if data, err := json.Marshal(movie); err == nil {
+			t.db.SetMetadata(cacheKey, "tmdb_movie", data)
+		}
+	}
+
+	return &movie, nil
 }
