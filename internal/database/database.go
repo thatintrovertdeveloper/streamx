@@ -561,6 +561,9 @@ func (d *Database) SetTorrentResultsWithYear(cacheKey, imdbID, title, contentTyp
 			}
 		}
 	}
+	// Clear any existing memory cache entry for this key before setting new data
+	// This ensures we don't serve stale data from the ring buffer
+	d.memDelete(cacheKey)
 	d.memSet(cacheKey, torrents)
 	return nil
 }

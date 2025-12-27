@@ -1476,7 +1476,41 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 	var cached cachedStreamResults
 	err = json.Unmarshal(data, &cached)
 	if err != nil {
+		// Try canonical format FIRST: array of CachedStreamRecord (used by PersistResults)
+		// This is the current format, so check it before legacy format to avoid overwriting newer data
+		var canonical []appmodel.CachedStreamRecord
+		if err3 := json.Unmarshal(data, &canonical); err3 == nil && len(canonical) > 0 {
+			log.Infof("Retrieved %d cached stream records (canonical format) for key: %s", len(canonical), cacheKey)
+
+			// Convert canonical format to streamRecord format
+			var converted []*streamRecord
+			for _, cr := range canonical {
+				if cr.MetaInfo == nil || cr.Torrent == nil {
+					continue
+				}
+
+				record := &streamRecord{
+					ContentType:    ContentType(cr.ContentType),
+					ID:             cr.ID,
+					Season:         cr.Season,
+					Episode:        cr.Episode,
+					BaseURL:        cr.BaseURL,
+					RemoteAddress:  cr.RemoteAddress,
+					MetaInfo:       cr.MetaInfo,
+					TitleInfo:      cr.TitleInfo,
+					Torrent:        cr.Torrent,
+					SearchBySeason: cr.SearchBySeason,
+					Prowlarr:       add.prowlarrClient, // Set the Prowlarr client for cached records
+				}
+				converted = append(converted, record)
+			}
+
+			log.Infof("Converted %d canonical records to streamRecord format for key: %s", len(converted), cacheKey)
+			return converted
+		}
+
 		// Try legacy format: an array of streamRecord (precaching wrote raw arrays)
+		// Only check this if canonical format failed, to avoid overwriting newer canonical data
 		var legacy []*streamRecord
 		if err2 := json.Unmarshal(data, &legacy); err2 == nil {
 			log.Infof("Retrieved %d cached stream records (legacy array format) for key: %s", len(legacy), cacheKey)
@@ -1523,38 +1557,6 @@ func (add *Addon) getCachedStreamRecords(cacheKey string) []*streamRecord {
 			}
 
 			return legacy
-		}
-
-		// Try canonical format: array of CachedStreamRecord (used by PersistResults)
-		var canonical []appmodel.CachedStreamRecord
-		if err3 := json.Unmarshal(data, &canonical); err3 == nil && len(canonical) > 0 {
-			log.Infof("Retrieved %d cached stream records (canonical format) for key: %s", len(canonical), cacheKey)
-
-			// Convert canonical format to streamRecord format
-			var converted []*streamRecord
-			for _, cr := range canonical {
-				if cr.MetaInfo == nil || cr.Torrent == nil {
-					continue
-				}
-
-				record := &streamRecord{
-					ContentType:    ContentType(cr.ContentType),
-					ID:             cr.ID,
-					Season:         cr.Season,
-					Episode:        cr.Episode,
-					BaseURL:        cr.BaseURL,
-					RemoteAddress:  cr.RemoteAddress,
-					MetaInfo:       cr.MetaInfo,
-					TitleInfo:      cr.TitleInfo,
-					Torrent:        cr.Torrent,
-					SearchBySeason: cr.SearchBySeason,
-					Prowlarr:       add.prowlarrClient, // Set the Prowlarr client for cached records
-				}
-				converted = append(converted, record)
-			}
-
-			log.Infof("Converted %d canonical records to streamRecord format for key: %s", len(converted), cacheKey)
-			return converted
 		}
 
 		log.Errorf("Failed to unmarshal cached stream records: %v", err)
@@ -3429,7 +3431,9 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 	}
 
 	// PHASE 3: Cache records with InfoHash asynchronously (don't block response)
-	if len(recordsToStore) > 0 {
+	// Skip caching if this is a cached request - data was already persisted by PersistResults in canonical format
+	// cacheStreamRecords uses wrapped format which would overwrite the canonical data with fewer records
+	if len(recordsToStore) > 0 && !isCachedRequest {
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
