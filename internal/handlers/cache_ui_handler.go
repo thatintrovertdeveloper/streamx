@@ -303,8 +303,12 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 	if page < 1 {
 		page = 1
 	}
-	if limit < 1 || limit > 100 {
+	// Allow large limits for frontend sorting/pagination (up to 100k entries)
+	if limit < 1 {
 		limit = 20
+	}
+	if limit > 100000 {
+		limit = 100000
 	}
 
 	log.Debugf("Cache UI: Getting cached content - page=%d, limit=%d, type=%s, search='%s'",
@@ -386,15 +390,11 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		}
 	}
 
-	// Optimize ordering - use indexed columns first
+	// Optimize ordering - use indexed columns first for efficient fetching
 	query.WriteString(" ORDER BY tc.content_type, tc.title, tc.created_at DESC")
 
-	// Add a reasonable limit to prevent loading too much data
-	// We'll group and paginate in memory, but cap the initial query
-	maxQueryLimit := 50000 // Cap at 50000 items to handle large series collections
-	paramCount++
-	query.WriteString(fmt.Sprintf(" LIMIT $%d", paramCount))
-	args = append(args, maxQueryLimit)
+	// Fetch all matching entries (frontend will handle sorting and pagination)
+	log.Debugf("Cache UI: Fetching all matching entries")
 
 	finalQuery := query.String()
 	log.Debugf("Cache UI: Executing optimized query: %s with args: %v", finalQuery, args)
@@ -505,41 +505,23 @@ func (h *CacheUIHandler) HandleGetCachedContent(c *fiber.Ctx) error {
 		groupedContent = append(groupedContent, groupedItem)
 	}
 
-	// Sort grouped content
-	sort.Slice(groupedContent, func(i, j int) bool {
-		return groupedContent[i].Title < groupedContent[j].Title
-	})
-
-	// Apply pagination to grouped content
+	// Frontend handles sorting and pagination, so return all grouped content
 	filteredCount := len(groupedContent)
-	totalPages := (filteredCount + limit - 1) / limit
+	allContent = groupedContent
 
-	start := (page - 1) * limit
-	end := start + limit
-	if end > filteredCount {
-		end = filteredCount
-	}
-
-	log.Debugf("Cache UI: Pagination - page=%d, limit=%d, total_groups=%d, total_pages=%d, start=%d, end=%d",
-		page, limit, filteredCount, totalPages, start, end)
-
-	if start < filteredCount {
-		allContent = groupedContent[start:end]
-		log.Debugf("Cache UI: Returning %d items for page %d", len(allContent), page)
-	} else {
-		log.Debugf("Cache UI: Page %d is beyond available content (start=%d >= total=%d)", page, start, filteredCount)
-	}
+	log.Debugf("Cache UI: Returning all %d grouped items (frontend will handle pagination)", filteredCount)
 
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"data": fiber.Map{
 			"content": allContent,
 			"pagination": fiber.Map{
-				"page":        page,
-				"limit":       limit,
+				"page":        1,
+				"limit":       filteredCount,
 				"total_count": filteredCount,
-				"total_pages": totalPages,
+				"total_pages": 1,
 			},
+			"total": filteredCount,
 		},
 		"meta": fiber.Map{
 			"retrieved_at": time.Now(),

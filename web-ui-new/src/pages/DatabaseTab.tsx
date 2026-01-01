@@ -26,7 +26,7 @@ export default function DatabaseTab() {
   const [selected, setSelected] = useState<Record<string, SelectedItem>>({})
   const [working, setWorking] = useState(false)
   const [workingProgress, setWorkingProgress] = useState<{ current: number; total: number } | null>(null)
-  const [sortKey, setSortKey] = useState<'title' | 'type' | 'torrents' | 'date'>('title')
+  const [sortKey, setSortKey] = useState<'torrents' | 'date'>('date')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const location = useLocation()
   const navigationState = location.state as { prefillSearch?: string; prefillType?: string } | null
@@ -54,7 +54,8 @@ export default function DatabaseTab() {
   
 
   const statsQuery = useCacheStats()
-  const listQuery = useCacheContent({ page, limit, submittedQuery, contentType })
+  // Fetch all entries without pagination - we'll paginate in frontend after sorting
+  const listQuery = useCacheContent({ page: 1, limit: 100000, submittedQuery, contentType })
   useCacheSSE(queryClient)
 
   // Limit concurrency for bulk operations to avoid overloading backend
@@ -168,59 +169,48 @@ export default function DatabaseTab() {
     return result
   }, [cachedContent])
 
-  const filteredRows = React.useMemo(() => {
-    // Filter by content type
-    let filtered = combinedRows
-    if (contentType === 'movie') {
-      filtered = filtered.filter(row => row.content_type === 'movie')
-    } else if (contentType === 'series') {
-      filtered = filtered.filter(row => row.content_type === 'series')
-    }
-    return filtered
-  }, [combinedRows, contentType])
-
-  const visibleRows = React.useMemo(() => {
+  // Sort rows in frontend
+  const sortedRows = React.useMemo(() => {
+    const sorted = [...combinedRows]
     const dir = sortDir === 'asc' ? 1 : -1
-    return [...filteredRows].sort((a, b) => {
-      let primaryResult = 0
+    
+    sorted.sort((a, b) => {
+      let result = 0
       
       switch (sortKey) {
-        case 'type':
-          primaryResult = a.content_type.localeCompare(b.content_type)
-          break
         case 'torrents':
-          primaryResult = (a.torrents || 0) - (b.torrents || 0)
+          result = (a.torrents || 0) - (b.torrents || 0)
           break
         case 'date':
+        default:
           const dateA = a.created_at ? new Date(a.created_at).getTime() : 0
           const dateB = b.created_at ? new Date(b.created_at).getTime() : 0
-          primaryResult = dateA - dateB
-          break
-        case 'title':
-        default:
-          primaryResult = a.title.localeCompare(b.title)
+          result = dateA - dateB
           break
       }
       
-      // Apply sort direction to primary result
-      primaryResult *= dir
-      
-      // If primary sort is equal, use title as secondary sort for consistency
-      if (primaryResult === 0 && sortKey !== 'title') {
-        return a.title.localeCompare(b.title)
-      }
-      
-      return primaryResult
+      return result * dir
     })
-  }, [filteredRows, sortKey, sortDir])
+    
+    return sorted
+  }, [combinedRows, sortKey, sortDir])
 
-  const handleHeaderSort = (column: 'title' | 'type' | 'torrents' | 'date') => {
+  // Apply pagination to sorted rows
+  const visibleRows = React.useMemo(() => {
+    const start = (page - 1) * limit
+    const end = start + limit
+    return sortedRows.slice(start, end)
+  }, [sortedRows, page, limit])
+
+  const handleHeaderSort = (column: 'torrents' | 'date') => {
     if (sortKey === column) {
       setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))
     } else {
       setSortKey(column)
       setSortDir('asc')
     }
+    // Reset to page 1 when sorting changes
+    setPage(1)
   }
 
   const handleClearSearch = () => {
@@ -294,6 +284,7 @@ export default function DatabaseTab() {
   const handleSelectAll = (checked: boolean) => {
     const next: Record<string, SelectedItem> = {}
     if (checked) {
+      // Select only visible rows on current page
       for (const row of visibleRows) {
         next[row.key] = {
           key: row.key,
@@ -501,18 +492,13 @@ export default function DatabaseTab() {
 
           {/* Top Pagination (mirrors bottom) */}
           {(() => {
-            let totalPages
-            if (totalCached != null) {
-              totalPages = Math.max(1, Math.ceil(totalCached / limit))
-            } else {
-              totalPages = page + (hasMoreCached ? 1 : 0)
-            }
-            const showPagination = totalCached != null || hasMoreCached
-            if (!showPagination) return null
+            const totalItems = sortedRows.length
+            const totalPages = Math.max(1, Math.ceil(totalItems / limit))
+            if (totalItems === 0) return null
             return (
               <div className="dbtab-pagination" style={{ marginBottom: '8px' }}>
                 <div className="dbtab-pageinfo">
-                  Page {page} {hasMoreCached && '(more available)'}
+                  Page {page} of {totalPages}
                   {submittedQuery && <span className="dbtab-search-indicator"> (filtered)</span>}
                 </div>
                 <Pagination
@@ -556,35 +542,18 @@ export default function DatabaseTab() {
 
       {/* Simple Pagination */}
           {(() => {
-            let totalPages
-            if (totalCached != null) {
-              totalPages = Math.max(1, Math.ceil(totalCached / limit))
-            } else {
-          // if backend didn't provide total, use hasMore flag to expose next page
-              totalPages = page + (hasMoreCached ? 1 : 0)
-            }
-            const startItem = totalCached != null ? (page - 1) * limit + 1 : null
-            const endItem = totalCached != null ? Math.min(page * limit, totalCached) : null
+            const totalItems = sortedRows.length
+            const totalPages = Math.max(1, Math.ceil(totalItems / limit))
+            const startItem = (page - 1) * limit + 1
+            const endItem = Math.min(page * limit, totalItems)
 
-            // Always show pagination info if we have total count
-            const showPagination = totalCached != null || hasMoreCached
-
-            if (!showPagination) return null
+            if (totalItems === 0) return null
 
             return (
-          <div className="dbtab-pagination">
-            <div className="dbtab-pageinfo">
-              {totalCached != null && startItem != null && endItem != null ? (
-                <>
-                  Showing {startItem.toLocaleString()} - {endItem.toLocaleString()} of {totalCached.toLocaleString()} entries
+              <div className="dbtab-pagination">
+                <div className="dbtab-pageinfo">
+                  Showing {startItem.toLocaleString()} - {endItem.toLocaleString()} of {totalItems.toLocaleString()} entries
                   {submittedQuery && <span className="dbtab-search-indicator"> (filtered)</span>}
-                </>
-              ) : (
-                <>
-                  Page {page} {hasMoreCached && '(more available)'}
-                  {submittedQuery && <span className="dbtab-search-indicator"> (filtered)</span>}
-                </>
-              )}
                 </div>
                 <Pagination
                   currentPage={page}

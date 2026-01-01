@@ -13,9 +13,9 @@ interface DataTableProps {
   selected: Record<string, SelectedItem>
   onSelectAll: (checked: boolean) => void
   onToggleSelection: (row: CombinedRow, checked: boolean) => void
-  onSort: (column: 'title' | 'type' | 'torrents' | 'date') => void
+  onSort: (column: 'torrents' | 'date') => void
   disableInteractions?: boolean
-  sortKey?: 'title' | 'type' | 'torrents' | 'date'
+  sortKey?: 'torrents' | 'date'
   sortDir?: 'asc' | 'desc'
   onDelete?: (cacheKey: string) => Promise<void>
   onRenew?: (row: CombinedRow) => Promise<void>
@@ -1386,27 +1386,7 @@ export default function DataTable({
               fontWeight: '600',
               color: '#f9fafb'
             }}>
-              <button 
-                onClick={() => onSort('title')}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#f9fafb',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  fontWeight: '600',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                Title & IMDB
-                {sortKey === 'title' && (
-                  <span style={{ fontSize: '10px', color: '#3b82f6' }}>
-                    {sortDir === 'asc' ? '▲' : '▼'}
-                  </span>
-                )}
-              </button>
+              Title & IMDB
             </th>
             <th style={{ 
               padding: '16px 12px', 
@@ -1448,29 +1428,7 @@ export default function DataTable({
               color: '#f9fafb',
               width: '100px'
             }}>
-              <button 
-                onClick={() => onSort('type')}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#f9fafb',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  fontWeight: '600',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  justifyContent: 'center',
-                  width: '100%'
-                }}
-              >
-                Type
-                {sortKey === 'type' && (
-                  <span style={{ fontSize: '10px', color: '#3b82f6' }}>
-                    {sortDir === 'asc' ? '▲' : '▼'}
-                  </span>
-                )}
-              </button>
+              Type
             </th>
             <th style={{ 
               padding: '16px 12px', 
