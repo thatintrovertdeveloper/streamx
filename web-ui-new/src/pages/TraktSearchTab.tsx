@@ -11,7 +11,7 @@ export default function TraktSearchTab() {
   const { showNotification } = useNotifications()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const [mode, setMode] = useState<'search' | 'trending'>('search')
+  const [mode, setMode] = useState<'search' | 'trending' | 'top_rated'>('search')
   const [query, setQuery] = useState('')
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [contentType, setContentType] = useState<'movie' | 'series'>('movie')
@@ -21,8 +21,8 @@ export default function TraktSearchTab() {
   // Restore mode from URL parameters when returning from details page
   useEffect(() => {
     const urlMode = searchParams.get('mode')
-    if (urlMode && ['search', 'trending'].includes(urlMode)) {
-      setMode(urlMode as 'search' | 'trending')
+    if (urlMode && ['search', 'trending', 'top_rated'].includes(urlMode)) {
+      setMode(urlMode as 'search' | 'trending' | 'top_rated')
       // Clean up the URL by removing the mode parameter
       if (urlMode !== 'search') {
         const newSearchParams = new URLSearchParams(searchParams)
@@ -180,6 +180,7 @@ export default function TraktSearchTab() {
         // - When searching with query, use live APIs for fresh results
         // - When no query (search mode): use precached database with category='popular' (shows daily-collected popular content)
         // - When no query (trending mode): use precached database with category='trending' (shows daily-collected trending content)
+        // - When no query (top_rated mode): use precached database with category='top_rated' (shows daily-collected top rated content)
         // - When filtering without query, use cached database for fast results
         const shouldUseDatabase = !currentSubmittedQuery // Use database when there's no search query (shows daily-collected content by category)
         console.log('DEBUG: Filter decision - hasActiveFilters:', currentHasActiveFilters, 'submittedQuery:', currentSubmittedQuery, 'shouldUseDatabase:', shouldUseDatabase, 'years:', currentYears, 'genres:', currentGenres)
@@ -202,7 +203,7 @@ export default function TraktSearchTab() {
           if (currentMode === 'search') {
             precacheParams.category = 'popular' // Search mode shows popular content by default
           } else {
-            precacheParams.category = currentMode // Trending mode shows trending content, etc.
+            precacheParams.category = currentMode // Trending/top_rated mode shows corresponding content
           }
           if (currentYears && currentYears.trim()) precacheParams.years = currentYears.trim()
           // Always check if genres exists and is not empty
@@ -222,6 +223,14 @@ export default function TraktSearchTab() {
           res = await api.get('/api/precache/query', precacheParams)
           console.log('DEBUG: API call completed, response received')
           console.log('DEBUG: Precache response - items count:', res.data?.items?.length, 'total:', res.data?.total)
+          
+          // If precache returns empty results for discovery modes, fall back to live API
+          // This handles cases where precache hasn't run yet
+          if ((!res.data?.items || res.data.items.length === 0) && currentMode !== 'search') {
+            console.log('DEBUG: Precache returned empty results, falling back to live API for', currentMode)
+            res = await api.unifiedSearch(searchParams)
+            console.log('DEBUG: Live API response - items count:', res.data?.items?.length)
+          }
         } else {
           // Use live discovery for search queries (fresh results from APIs)
           console.log('DEBUG: Using live APIs (unifiedSearch)')
@@ -661,6 +670,12 @@ export default function TraktSearchTab() {
             onClick={() => setMode('trending')}
           >
             🔥 Trending
+          </button>
+          <button
+            className={`mode-btn ${mode === 'top_rated' ? 'active' : ''}`}
+            onClick={() => setMode('top_rated')}
+          >
+            ⭐ Top Rated
           </button>
         </div>
 

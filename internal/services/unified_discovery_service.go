@@ -287,7 +287,35 @@ func (uds *UnifiedDiscoveryService) GetAnticipatedWithPage(ctx context.Context, 
 
 // GetTopRated returns top rated items from multiple sources
 func (uds *UnifiedDiscoveryService) GetTopRated(ctx context.Context, contentType string, limit int, sourceNames []string) ([]DiscoveryItem, error) {
-	return uds.aggregateList(ctx, contentType, limit, sourceNames, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
+	return uds.GetTopRatedWithPage(ctx, contentType, limit, 1, sourceNames, nil)
+}
+
+// GetTopRatedWithPage returns top rated items with pagination
+func (uds *UnifiedDiscoveryService) GetTopRatedWithPage(ctx context.Context, contentType string, limit int, page int, sourceNames []string, filters *SearchFilters) ([]DiscoveryItem, error) {
+	// Only cache if no filters or query are applied (filters/query indicate search, not discovery)
+	if filters == nil || (filters.Query == "" && filters.Genres == "" && filters.Years == "" && filters.Languages == "" && filters.Ratings == "") {
+		cacheKey := fmt.Sprintf("top_rated_%s_%d_%d_%s", contentType, limit, page, strings.Join(sourceNames, ","))
+
+		// Try cache first
+		if cached := uds.getCachedItems(cacheKey); cached != nil {
+			log.Debugf("UnifiedDiscovery: Using cached top_rated %s (page %d)", contentType, page)
+			return cached, nil
+		}
+
+		// Fetch fresh data
+		items, err := uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
+			return s.GetTopRated(ctx, contentType, limit)
+		})
+
+		if err == nil {
+			uds.cacheItems(cacheKey, items)
+		}
+
+		return items, err
+	}
+
+	// For filtered results, don't cache (treat as search)
+	return uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, filters, func(s DiscoverySource, ctx context.Context, contentType string, limit int) ([]DiscoveryItem, error) {
 		return s.GetTopRated(ctx, contentType, limit)
 	})
 }
@@ -1124,9 +1152,9 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 		case "trending":
 			items, err = uds.GetTrendingWithPage(c.Context(), contentType, filters.Limit, page, sourceNames, &filters)
 			responseMode = "trending"
-		case "anticipated":
-			items, err = uds.GetAnticipatedWithPage(c.Context(), contentType, filters.Limit, page, sourceNames, &filters)
-			responseMode = "anticipated"
+		case "top_rated":
+			items, err = uds.GetTopRatedWithPage(c.Context(), contentType, filters.Limit, page, sourceNames, &filters)
+			responseMode = "top_rated"
 		default:
 			// Default to popular (matches old Trakt behavior)
 			items, err = uds.GetPopularWithPage(c.Context(), contentType, filters.Limit, page, sourceNames, &filters)
@@ -1141,7 +1169,7 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 	}
 
 	// Cache results in precached_content table (in background)
-	// Cache for: search (with query), popular, trending, and anticipated modes
+	// Cache for: search (with query), popular, trending, and top_rated modes
 	// This ensures user-discovered content is stored in the database
 	shouldCache := false
 	cacheCategory := ""
@@ -1155,9 +1183,9 @@ func (uds *UnifiedDiscoveryService) HandleUnifiedSearch(c *fiber.Ctx) error {
 	} else if responseMode == "trending" {
 		shouldCache = true
 		cacheCategory = "trending"
-	} else if responseMode == "anticipated" {
+	} else if responseMode == "top_rated" {
 		shouldCache = true
-		cacheCategory = "anticipated"
+		cacheCategory = "top_rated"
 	}
 
 	if shouldCache && len(items) > 0 {

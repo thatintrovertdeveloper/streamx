@@ -141,7 +141,7 @@ func (ps *PrecacheService) PrecacheAllContent(ctx context.Context) error {
 	}()
 
 	// Define all categories and content types to precache
-	categories := []string{"popular", "trending", "anticipated", "top_rated"}
+	categories := []string{"popular", "trending", "top_rated"}
 	contentTypes := []string{"movie", "series"}
 	
 	// Only use sources that are actually configured
@@ -222,8 +222,6 @@ func (ps *PrecacheService) precacheCategory(ctx context.Context, contentType, ca
 		items, err = ps.unifiedDiscoveryService.GetPopular(ctx, contentType, ps.maxItemsPerCategory, sources)
 	case "trending":
 		items, err = ps.unifiedDiscoveryService.GetTrending(ctx, contentType, ps.maxItemsPerCategory, sources)
-	case "anticipated":
-		items, err = ps.unifiedDiscoveryService.GetAnticipated(ctx, contentType, ps.maxItemsPerCategory, sources)
 	case "top_rated":
 		items, err = ps.unifiedDiscoveryService.GetTopRated(ctx, contentType, ps.maxItemsPerCategory, sources)
 	default:
