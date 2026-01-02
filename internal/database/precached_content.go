@@ -332,13 +332,14 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 	}
 
 	// Build query
+	// Only include items that have both IMDB and TMDB IDs (required for proper artwork/metadata)
 	query := `SELECT
 		id, content_type, category, imdb_id, tmdb_id, trakt_id, tvdb_id, title, year,
 		genres, languages, rating, runtime, overview, poster_url, fanart_url,
 		certification, network, status, first_aired, released, source,
 		has_cache, cache_status, tmdb_details, tmdb_details_updated_at, created_at, updated_at,
 		COUNT(*) OVER() as total_count
-	FROM precached_content WHERE 1=1`
+	FROM precached_content WHERE imdb_id IS NOT NULL AND imdb_id != '' AND tmdb_id IS NOT NULL`
 
 	args := []interface{}{}
 	argCount := 0
@@ -354,6 +355,26 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 		argCount++
 		query += fmt.Sprintf(" AND category = $%d", argCount)
 		args = append(args, *filter.Category)
+	}
+
+	// Exclude future releases by default (unless years filter explicitly includes future years)
+	// This prevents showing movies/shows that haven't been released yet
+	currentYear := time.Now().Year()
+	// Only apply this filter if:
+	// 1. No explicit years filter is set, OR
+	// 2. Years filter doesn't explicitly include future years
+	shouldExcludeFuture := true
+	if filter.Years != nil && *filter.Years != "" {
+		years := parseYearRange(*filter.Years)
+		// If user explicitly requests future years, don't filter them out
+		if years.max > currentYear {
+			shouldExcludeFuture = false
+		}
+	}
+	if shouldExcludeFuture {
+		argCount++
+		query += fmt.Sprintf(" AND (year IS NULL OR year <= $%d)", argCount)
+		args = append(args, currentYear)
 	}
 
 	if filter.Query != nil && *filter.Query != "" {
@@ -420,13 +441,17 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 
 	if filter.MinRating != nil {
 		argCount++
-		query += fmt.Sprintf(" AND rating >= $%d", argCount)
+		// Only include items with non-NULL ratings that meet the minimum threshold
+		// Items with NULL ratings are excluded when a rating filter is applied
+		query += fmt.Sprintf(" AND rating IS NOT NULL AND rating >= $%d", argCount)
 		args = append(args, *filter.MinRating)
 	}
 
 	if filter.MaxRating != nil {
 		argCount++
-		query += fmt.Sprintf(" AND rating <= $%d", argCount)
+		// Only include items with non-NULL ratings that meet the maximum threshold
+		// Items with NULL ratings are excluded when a rating filter is applied
+		query += fmt.Sprintf(" AND rating IS NOT NULL AND rating <= $%d", argCount)
 		args = append(args, *filter.MaxRating)
 	}
 
@@ -442,26 +467,10 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 		args = append(args, pq.Array(filter.Sources))
 	}
 
-	// Add sorting
-	sortBy := "rating"
-	if filter.SortBy != nil {
-		sortBy = *filter.SortBy
-	}
-	sortOrder := "DESC"
-	if filter.SortOrder != nil {
-		sortOrder = *filter.SortOrder
-	}
-
-	// Validate sort field to prevent SQL injection
-	validSortFields := map[string]bool{
-		"rating": true, "year": true, "title": true, "created_at": true,
-		"updated_at": true,
-	}
-	if !validSortFields[sortBy] {
-		sortBy = "rating"
-	}
-
-	query += fmt.Sprintf(" ORDER BY %s %s", sortBy, sortOrder)
+	// No sorting - preserve original source order
+	// Only use id ASC for deterministic ordering (ensures consistent pagination)
+	// The original order from Trakt/TMDB APIs is preserved during precaching
+	query += " ORDER BY id ASC"
 
 	// Add pagination
 	if filter.Offset > 0 {

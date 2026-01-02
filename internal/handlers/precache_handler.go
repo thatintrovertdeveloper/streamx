@@ -457,13 +457,14 @@ func parseRatingRange(ratings string) ratingRange {
 		}
 	}
 
-	// Single rating
+	// Single rating - treat as minimum threshold (consistent with client-side filtering)
 	if rating, err := strconv.ParseFloat(ratings, 64); err == nil && rating >= 0 {
 		// Convert from percentage (0-100) to 0-10 scale if needed
 		if rating > 10 {
 			rating = rating / 10.0
 		}
-		return ratingRange{min: rating, max: rating}
+		// Set only min, not max, so it acts as "rating >= X" (minimum threshold)
+		return ratingRange{min: rating, max: 0}
 	}
 
 	return ratingRange{}

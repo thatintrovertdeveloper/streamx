@@ -143,8 +143,8 @@ export default function TraktSearchTab() {
   const searchQuery = useQuery<TraktSearchResponse>({
     queryKey: ['trakt-search-tab', mode, submittedQuery, contentType, page, years, genres, languages, ratings, selectedSources.join(',')],
     enabled: selectedSources.length > 0, // Only enable if at least one source is available
-    staleTime: 2 * 60 * 1000, // Cache Trakt results for 2 minutes in memory
-    gcTime: 5 * 60 * 1000, // Keep in cache for 5 minutes
+    staleTime: 0, // Don't cache - always fetch fresh data to avoid showing same entries
+    gcTime: 0, // Don't keep in cache
     queryFn: async ({ queryKey }): Promise<TraktSearchResponse> => {
       try {
         // Extract values from queryKey to ensure we use the latest values (avoid closure issues)
@@ -164,7 +164,7 @@ export default function TraktSearchTab() {
           type: currentContentType,
           mode: currentMode, // Pass mode to backend: 'search', 'trending', or empty for popular
           page: currentPage,
-          limit: 52, // Fetch only current page items
+          limit: 36, // Fetch only current page items
           sources: currentSelectedSources ? currentSelectedSources.split(',').filter(Boolean) : selectedSources,
         }
         
@@ -175,26 +175,35 @@ export default function TraktSearchTab() {
         if (currentRatings?.trim()) searchParams.ratings = currentRatings.trim()
         
         let res
-        const PAGE_SIZE = 52
-        // Architecture: When filtering without query, use cached database for fast results
-        // When searching with query, use live APIs for fresh results
-        const shouldUseDatabase = currentHasActiveFilters && !currentSubmittedQuery
+        const PAGE_SIZE = 36
+        // Architecture: 
+        // - When searching with query, use live APIs for fresh results
+        // - When no query (search mode): use precached database with category='popular' (shows daily-collected popular content)
+        // - When no query (trending mode): use precached database with category='trending' (shows daily-collected trending content)
+        // - When filtering without query, use cached database for fast results
+        const shouldUseDatabase = !currentSubmittedQuery // Use database when there's no search query (shows daily-collected content by category)
         console.log('DEBUG: Filter decision - hasActiveFilters:', currentHasActiveFilters, 'submittedQuery:', currentSubmittedQuery, 'shouldUseDatabase:', shouldUseDatabase, 'years:', currentYears, 'genres:', currentGenres)
         
         if (shouldUseDatabase) {
           // Use precached database for filtering (fast, lots of entries, same format)
+          // Use server-side pagination to avoid showing the same entries every time
           console.log('DEBUG: Using precached database for filtering')
           console.log('DEBUG: Filter values - years:', currentYears, 'genres:', currentGenres, 'languages:', currentLanguages, 'ratings:', currentRatings, 'contentType:', currentContentType)
           const precacheParams: any = {
-            // Return all matching entries; pagination is handled client-side
-            limit: 10000,
-            offset: 0,
+            // Use server-side pagination with proper offset/limit
+            limit: PAGE_SIZE,
+            offset: (currentPage - 1) * PAGE_SIZE,
             sort_by: 'rating',
             sort_order: 'desc'
           }
           // Only add parameters if they have values (don't use || undefined as it strips empty strings)
           if (currentContentType) precacheParams.type = currentContentType
-          if (currentMode !== 'search') precacheParams.category = currentMode
+          // Set category based on mode to use daily-collected content from precache
+          if (currentMode === 'search') {
+            precacheParams.category = 'popular' // Search mode shows popular content by default
+          } else {
+            precacheParams.category = currentMode // Trending mode shows trending content, etc.
+          }
           if (currentYears && currentYears.trim()) precacheParams.years = currentYears.trim()
           // Always check if genres exists and is not empty
           const genresValue = currentGenres ? String(currentGenres).trim() : ''
@@ -292,20 +301,17 @@ export default function TraktSearchTab() {
 
           const total = typeof totalFromApi === 'number' ? totalFromApi : transformedItems.length
 
-          // When using the precache (database) flow, we fetch a large result set once
-          // and handle pagination on the client so that changing pages shows new items.
+          // When using the precache (database) flow, pagination is handled server-side
+          // so we return the items directly without client-side slicing
           if (shouldUseDatabase) {
-            const start = (currentPage - 1) * PAGE_SIZE
-            const end = start + PAGE_SIZE
-            const pagedItems = transformedItems.slice(start, end)
             console.log(
-              'DEBUG: Returning paged precache items',
+              'DEBUG: Returning server-side paginated precache items',
               'page:', currentPage,
               'pageSize:', PAGE_SIZE,
               'total:', total,
-              'itemsOnPage:', pagedItems.length
+              'itemsOnPage:', transformedItems.length
             )
-            return { ...(res.data as any), items: pagedItems }
+            return { ...(res.data as any), items: transformedItems, total }
           }
 
           console.log('DEBUG: Returning transformed items with tmdb_id+imdb_id only, count:', transformedItems.length, 'total:', total)
@@ -474,7 +480,7 @@ export default function TraktSearchTab() {
   const results = ((searchQuery.data as TraktSearchResponse | undefined)?.items || []).filter(
     (item) => !!item.tmdb_id && !!item.imdb_id
   )
-  const PAGE_SIZE = 52
+  const PAGE_SIZE = 36
   const totalItems = (searchQuery.data as any)?.total as number | undefined
   const hasNextPage = totalItems != null ? page * PAGE_SIZE < totalItems : results.length === PAGE_SIZE
   const movies = results.filter(item => item.type === 'movie')
@@ -532,7 +538,7 @@ export default function TraktSearchTab() {
   }
 
   const getCacheButtonClass = (item: TraktResult) => {
-    return item.has_cache ? 'btn-info' : 'btn-success' // Blue for Renew (cached), Green for Pre-cache (not cached)
+    return item.has_cache ? 'btn-soft-green' : 'btn-success' // Soft green for Renew (cached), Green for Pre-cache (not cached)
   }
 
   // Cache status badges are no longer shown in the UI
@@ -807,7 +813,7 @@ export default function TraktSearchTab() {
           {typeof totalItems === 'number' && (
             <div className="results-summary">
               <span>
-                Total matches in database for current filters (excluding missing IMDB IDs and TMDB IDs) : <strong>{totalItems}</strong>
+                Total matches: <strong>{totalItems}</strong>
               </span>
             </div>
           )}

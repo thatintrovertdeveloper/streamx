@@ -37,8 +37,8 @@ func NewPrecacheService(
 		cacheService:           cacheService,
 		precachedManager:       precachedManager,
 		// Increase per-category cap so a full nightly run can push us well past 10k entries
-		// 4 categories * 2 types * 1500 ~= 12k max, minus duplicates
-		maxItemsPerCategory:    1500, // Fetch up to 1500 items per category
+		// 4 categories * 2 types * 3000 ~= 24k max, minus duplicates
+		maxItemsPerCategory:    3000, // Fetch up to 3000 items per category
 	}
 }
 

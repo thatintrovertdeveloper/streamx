@@ -388,19 +388,9 @@ func (uds *UnifiedDiscoveryService) aggregateListWithPageAndFilters(ctx context.
 		filtered = uds.applyFilters(balanced, *filters)
 	}
 
-	// Sort by relevance (items with cache first, then by rating)
-	sort.Slice(filtered, func(i, j int) bool {
-		// Items with cache come first
-		if filtered[i].HasCache != filtered[j].HasCache {
-			return filtered[i].HasCache
-		}
-		// Then by rating (higher is better)
-		if filtered[i].Rating != filtered[j].Rating {
-			return filtered[i].Rating > filtered[j].Rating
-		}
-		// Finally by title
-		return filtered[i].Title < filtered[j].Title
-	})
+	// Do NOT sort here - preserve original source order from Trakt/TMDB APIs
+	// The database query will handle final sorting based on category (year DESC, updated_at DESC, etc.)
+	// Sorting by cache status or rating here would disrupt the original API order
 
 	// Apply pagination AFTER filtering
 	start := (page - 1) * limit
@@ -774,10 +764,8 @@ func normalizeLanguageCode(lang string) string {
 
 // matchesRatingFilter checks if item rating matches the rating filter
 func (uds *UnifiedDiscoveryService) matchesRatingFilter(rating float64, ratingFilter string) bool {
-	if rating == 0 {
-		// If item has no rating, don't filter it out (be lenient)
-		return true
-	}
+	// Note: Items with rating 0 are already filtered out in applyFilters before calling this function
+	// So we don't need to handle rating == 0 here
 
 	// Support formats: "7.0", "7.0-10.0", "70" (percentage), "70-100"
 	parts := strings.Split(ratingFilter, "-")
