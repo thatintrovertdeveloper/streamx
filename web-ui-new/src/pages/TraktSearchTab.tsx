@@ -48,7 +48,7 @@ export default function TraktSearchTab() {
   const availableSources = availableSourcesData?.sources || []
   const selectedSources = useMemo(() => {
     // Only include sources that are available and configured
-    return availableSources.filter(source => 
+    return availableSources.filter((source: string) => 
       source.toLowerCase() === 'trakt' || source.toLowerCase() === 'tmdb'
     )
   }, [availableSources])
@@ -145,7 +145,7 @@ export default function TraktSearchTab() {
     enabled: selectedSources.length > 0, // Only enable if at least one source is available
     staleTime: 0, // Don't cache - always fetch fresh data to avoid showing same entries
     gcTime: 0, // Don't keep in cache
-    queryFn: async ({ queryKey }): Promise<TraktSearchResponse> => {
+    queryFn: async ({ queryKey }: { queryKey: unknown }): Promise<TraktSearchResponse> => {
       try {
         // Extract values from queryKey to ensure we use the latest values (avoid closure issues)
         console.log('DEBUG: queryFn queryKey:', queryKey)
@@ -448,7 +448,7 @@ export default function TraktSearchTab() {
       }
       return results.length
     },
-    onSuccess: (count) => {
+    onSuccess: (count: number) => {
       showNotification('success', `Renewing torrents for ${count} item(s): querying indexers, merging with existing, and keeping best (runs in background)`)
       setSelectedItems(new Set())
     },
@@ -503,7 +503,7 @@ export default function TraktSearchTab() {
     [results]
   )
 
-  const isAllVisibleSelected = selectableKeys.length > 0 && selectableKeys.every(key => selectedItems.has(key))
+  const isAllVisibleSelected = selectableKeys.length > 0 && selectableKeys.every((key: string) => selectedItems.has(key))
 
   const toggleSelectAllVisible = () => {
     if (isAllVisibleSelected) {
@@ -689,12 +689,12 @@ export default function TraktSearchTab() {
                 : 'Optional filter...'
             }
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
             className="search-input"
           />
           <select
             value={contentType}
-            onChange={(e) => setContentType(e.target.value as any)}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setContentType(e.target.value as any)}
             className="content-type-select"
           >
             <option value="movie">Movies</option>
@@ -710,7 +710,7 @@ export default function TraktSearchTab() {
             <div className="source-selector" style={{ marginRight: '10px', display: 'inline-flex', alignItems: 'center' }}>
               <label style={{ marginRight: '8px', fontSize: '14px' }}>Sources:</label>
               <span style={{ fontSize: '14px', color: '#888' }}>
-                {selectedSources.map(s => s.toUpperCase()).join(', ')}
+                {selectedSources.map((s: string) => s.toUpperCase()).join(', ')}
               </span>
             </div>
           )}
@@ -753,7 +753,7 @@ export default function TraktSearchTab() {
                 type="text"
                 placeholder="2020-2023"
                 value={years}
-                onChange={(e) => setYears(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setYears(e.target.value)}
                 className="filter-input"
               />
             </div>
@@ -763,7 +763,7 @@ export default function TraktSearchTab() {
                 type="text"
                 placeholder="action,drama,comedy"
                 value={genres}
-                onChange={(e) => setGenres(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setGenres(e.target.value)}
                 className="filter-input"
               />
               <div className="genre-suggestions">
@@ -773,9 +773,9 @@ export default function TraktSearchTab() {
                     type="button"
                     className={`genre-tag ${genres.includes(genre) ? 'active' : ''}`}
                     onClick={() => {
-                      const currentGenres = genres.split(',').map(g => g.trim()).filter(g => g)
+                      const currentGenres = genres.split(',').map((g: string) => g.trim()).filter((g: string) => g)
                       if (currentGenres.includes(genre)) {
-                        setGenres(currentGenres.filter(g => g !== genre).join(','))
+                        setGenres(currentGenres.filter((g: string) => g !== genre).join(','))
                       } else {
                         setGenres([...currentGenres, genre].join(','))
                       }
@@ -792,7 +792,7 @@ export default function TraktSearchTab() {
                 type="text"
                 placeholder="en,es,fr"
                 value={languages}
-                onChange={(e) => setLanguages(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLanguages(e.target.value)}
                 className="filter-input"
               />
             </div>
@@ -802,7 +802,7 @@ export default function TraktSearchTab() {
                 type="text"
                 placeholder="70"
                 value={ratings}
-                onChange={(e) => setRatings(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRatings(e.target.value)}
                 className="filter-input"
               />
             </div>
@@ -900,13 +900,15 @@ export default function TraktSearchTab() {
 }
 
 // Custom image component that fetches TMDB images when needed
-const TraktImage: React.FC<{
+interface TraktImageProps {
   src: string | null
   tmdbId: number | null
   type: 'movie' | 'series'
   alt: string
   className?: string
-}> = ({ src, tmdbId, type, alt, className }) => {
+}
+
+const TraktImage = ({ src, tmdbId, type, alt, className }: TraktImageProps) => {
   const [imageSrc, setImageSrc] = React.useState<string | null>(src)
   const [isLoading, setIsLoading] = React.useState(!src)
   const [hasError, setHasError] = React.useState(false)

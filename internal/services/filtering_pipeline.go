@@ -675,7 +675,7 @@ func PreCachingOptions() FilteringOptions {
 		MinSeeders:         0,  // Use user config
 		SortMethod:         "", // Use user config
 		ApplyUserFiltering: true,
-		ApplyFallback:      true,
+		ApplyFallback:      false, // No fallback for pre-caching - respect user filters
 		LogFiltering:       true,
 	}
 }

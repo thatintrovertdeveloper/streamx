@@ -348,86 +348,34 @@ func (fs *FilteringService) FallbackTop(records []FilterRecord, contentType, con
 		return records
 	}
 
-	// Filter out 0-seeder entries and excluded qualities even in fallback mode
-	// This ensures fallback doesn't bypass user's quality preferences
+	// Filter only by min seeders in fallback mode
+	// Fallback is lenient - only ensures minimum seeders, ignores other filters
 	filteredRecords := make([]FilterRecord, 0, len(records))
-	for _, r := range records {
-		if r == nil || r.GetTorrent() == nil || r.GetTorrent().Seeders == 0 {
-			continue
-		}
-
-		// Check for excluded qualities in fallback mode too (respect user's config)
-		if userData != nil {
-			ud, ok := userData.(interface{ GetExcludedQualities() string })
-			if ok && ud.GetExcludedQualities() != "" {
-				titleLower := strings.ToLower(r.GetTorrent().Title)
-				excluded := false
-				excludedQuality := ""
-
-				// Get normalized quality from TitleInfo if available
-				var torrentQualityNormalized string
-				if r.GetTitleInfo() != nil && r.GetTitleInfo().Quality != "" {
-					torrentQualityNormalized = utils.NormalizeQualitySource(r.GetTitleInfo().Quality)
-				}
-
-				for _, q := range strings.Split(strings.ToLower(ud.GetExcludedQualities()), ",") {
-					q = strings.TrimSpace(q)
-					if q == "" {
-						continue
-					}
-					normalizedExcludedQ := utils.NormalizeQualitySource(q)
-
-					// Check normalized quality match first (most reliable)
-					if torrentQualityNormalized != "" && normalizedExcludedQ == torrentQualityNormalized {
-						excluded = true
-						excludedQuality = q
-						break
-					}
-
-					// Handle special cases for telesync variants
-					if q == "telesync" || q == "ts" || q == "tsrip" || q == "hdts" {
-						// Check for various telesync patterns: TELES, teles, TS, ts, TS-Rip, HDTS, TS-HC, etc.
-						if telesQualityRegex.MatchString(titleLower) ||
-							tsStandaloneRegex.MatchString(titleLower) ||
-							tsQualityRegex.MatchString(titleLower) ||
-							strings.Contains(titleLower, "telesync") ||
-							strings.Contains(titleLower, "ts-rip") ||
-							strings.Contains(titleLower, "tsrip") ||
-							strings.Contains(titleLower, "hdts") ||
-							strings.Contains(titleLower, "ts-hc") ||
-							strings.Contains(titleLower, "ts hc") {
-							if !strings.Contains(titleLower, "bits") {
-								excluded = true
-								excludedQuality = q
-								break
-							}
-						}
-					} else if q == "scr" || q == "screener" {
-						// Check for screener patterns
-						if strings.Contains(titleLower, "scr") || strings.Contains(titleLower, "screener") {
-							excluded = true
-							excludedQuality = q
-							break
-						}
-					} else if q == "workprint" || q == "wp" {
-						// Check for workprint patterns
-						if strings.Contains(titleLower, "workprint") || strings.Contains(titleLower, " wp ") || strings.Contains(titleLower, "-wp") {
-							excluded = true
-							excludedQuality = q
-							break
-						}
-					} else if strings.Contains(titleLower, q) {
-						excluded = true
-						excludedQuality = q
-						break
-					}
-				}
-				if excluded {
-					log.Debugf("FilteringService (fallback): Excluded torrent '%s' - matched excluded quality: '%s'", r.GetTorrent().Title, excludedQuality)
-					continue
+	minSeeders := 1 // Default minimum
+	
+	// Get minSeeders from user config
+	if userData != nil {
+		if ud, ok := userData.(interface{ GetMinSeeders() string }); ok {
+			if minSeedersStr := ud.GetMinSeeders(); minSeedersStr != "" {
+				if n, err := strconv.Atoi(minSeedersStr); err == nil && n > 0 {
+					minSeeders = n
 				}
 			}
 		}
+	}
+	
+	for _, r := range records {
+		if r == nil || r.GetTorrent() == nil {
+			continue
+		}
+		
+		// Only check min seeders in fallback mode
+		if int(r.GetTorrent().Seeders) < minSeeders {
+			log.Debugf("FilteringService (fallback): Excluded torrent '%s' - seeders %d < minSeeders %d",
+				r.GetTorrent().Title, r.GetTorrent().Seeders, minSeeders)
+			continue
+		}
+		
 		filteredRecords = append(filteredRecords, r)
 	}
 

@@ -2815,11 +2815,12 @@ func (add *Addon) HandleGetStreams(c *fiber.Ctx) error {
 			}
 
 			// Pass userData to FallbackTop to respect excluded qualities
-			var userData interface{} = nil
-			if add.defaultUserData != nil {
-				userData = add.defaultUserData
+			// Use request-specific userData if available, otherwise fall back to defaultUserData
+			var fallbackUserData interface{} = userData
+			if userData == nil && add.defaultUserData != nil {
+				fallbackUserData = add.defaultUserData
 			}
-			fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN, userData)
+			fb := fs.FallbackTop(adapters, contentType, contentID, pruneTopN, fallbackUserData)
 			// Convert back to addon records
 			for _, fr := range fb {
 				if ada, ok := fr.(*addonFilterAdapter); ok {

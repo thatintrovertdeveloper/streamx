@@ -2116,35 +2116,30 @@ func (ts *TraktService) StartNightlyPreCaching() {
 func (ts *TraktService) runNightlyScheduler(stopCh <-chan struct{}) {
 	log.Info("Trakt Service: runNightlyScheduler started")
 
-	now := time.Now()
-	next2AM := time.Date(now.Year(), now.Month(), now.Day()+1, 2, 0, 0, 0, now.Location())
-	if now.Hour() < 2 {
-		next2AM = time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
+	// Helper function to calculate next 2 AM
+	calculateNext2AM := func(now time.Time) time.Time {
+		next2AM := time.Date(now.Year(), now.Month(), now.Day()+1, 2, 0, 0, 0, now.Location())
+		if now.Hour() < 2 {
+			next2AM = time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
+		}
+		return next2AM
 	}
-
-	if now.After(next2AM) {
-		log.Infof("Trakt Service: Scheduler detected start after 02:00 (now=%s); first run will be scheduled for next day at 02:00", now.Format("2006-01-02 15:04:05"))
-	} else {
-		log.Infof("Trakt Service: Scheduler aligned first run for today 02:00 (now=%s)", now.Format("2006-01-02 15:04:05"))
-	}
-
-	delay := time.Until(next2AM)
-	log.Infof("Trakt Service: Next pre-caching scheduled for %v (in %v)", next2AM.Format("2006-01-02 15:04:05"), delay)
-
-	select {
-	case <-time.After(delay):
-		ts.RunNightlyPreCaching()
-	case <-stopCh:
-		log.Info("Trakt Service: Nightly pre-caching scheduler stopped before first run")
-		return
-	}
-
-	ticker := time.NewTicker(24 * time.Hour)
-	defer ticker.Stop()
 
 	for {
+		now := time.Now()
+		next2AM := calculateNext2AM(now)
+
+		if now.After(next2AM) {
+			log.Infof("Trakt Service: Scheduler detected start after 02:00 (now=%s); next run will be scheduled for next day at 02:00", now.Format("2006-01-02 15:04:05"))
+		} else {
+			log.Infof("Trakt Service: Scheduler aligned next run for today 02:00 (now=%s)", now.Format("2006-01-02 15:04:05"))
+		}
+
+		delay := time.Until(next2AM)
+		log.Infof("Trakt Service: Next pre-caching scheduled for %v (in %v)", next2AM.Format("2006-01-02 15:04:05"), delay)
+
 		select {
-		case <-ticker.C:
+		case <-time.After(delay):
 			ts.RunNightlyPreCaching()
 		case <-stopCh:
 			log.Info("Trakt Service: Nightly pre-caching scheduler stopped")

@@ -3,7 +3,6 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -843,22 +842,10 @@ func (ts *TMDBService) preCacheShowTorrents(metaInfo *appmodel.MetaInfo, source 
 		log.Infof("TMDB Service: Series pipeline processed %d → %d torrents for TV show %s (filtered: %d, final: %d)",
 			len(allRecords), len(filteredRecords), metaInfo.Name, result.FilteredCount, result.FinalCount)
 
-		// If all filtered out, apply fallback for pre-cache (should always cache something)
+		// Don't apply fallback here - if all records are filtered out, respect user filters
+		// Fallback is only for on-demand Stremio searches, not for pre-caching
 		if len(filteredRecords) == 0 && len(allRecords) > 0 {
-			log.Warnf("TMDB Service: All %d torrents filtered out for %s, applying fallback (top 10)", len(allRecords), metaInfo.Name)
-			// Sort by seeders and take top N as fallback
-			sort.Slice(allRecords, func(i, j int) bool {
-				if allRecords[i].Torrent != nil && allRecords[j].Torrent != nil {
-					return allRecords[i].Torrent.Seeders > allRecords[j].Torrent.Seeders
-				}
-				return false
-			})
-			topN := 10
-			if len(allRecords) < topN {
-				topN = len(allRecords)
-			}
-			filteredRecords = allRecords[:topN]
-			log.Debugf("TMDB Service: Fallback returned %d records for %s", len(filteredRecords), metaInfo.Name)
+			log.Warnf("TMDB Service: All %d torrents filtered out for %s - respecting user filters, not caching", len(allRecords), metaInfo.Name)
 		}
 	} else {
 		// No filtering pipeline available, use all records

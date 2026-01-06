@@ -320,14 +320,9 @@ func (uds *UnifiedDiscoveryService) GetTopRatedWithPage(ctx context.Context, con
 	})
 }
 
-// aggregateList is a helper to aggregate list results from multiple sources
+// aggregateListWithPage aggregates list results with pagination support
 type listFunc func(DiscoverySource, context.Context, string, int) ([]DiscoveryItem, error)
 
-func (uds *UnifiedDiscoveryService) aggregateList(ctx context.Context, contentType string, limit int, sourceNames []string, fn listFunc) ([]DiscoveryItem, error) {
-	return uds.aggregateListWithPage(ctx, contentType, limit, 1, sourceNames, fn)
-}
-
-// aggregateListWithPage aggregates list results with pagination support
 // For pagination, we fetch enough items to cover the requested page
 func (uds *UnifiedDiscoveryService) aggregateListWithPage(ctx context.Context, contentType string, limit int, page int, sourceNames []string, fn listFunc) ([]DiscoveryItem, error) {
 	return uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, nil, fn)
