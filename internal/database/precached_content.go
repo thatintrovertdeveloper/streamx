@@ -141,27 +141,28 @@ func (pcm *PrecachedContentManager) UpsertContent(items []PrecachedContentItem) 
 			}
 
 			// Use PostgreSQL UPSERT with ON CONFLICT to preserve tmdb_details
-			// If item exists (by IMDB ID + content type), update it
+			// If item exists (by IMDB ID + content type + category), update it
 			// If item is new, insert it
+			// This allows the same item to exist in multiple categories (e.g., popular AND trending)
 			// This prevents losing TMDB details during refresh
 			var affectedID int
 			if item.IMDBID != nil && *item.IMDBID != "" {
-				// Try to update existing item first
+				// Try to update existing item first (match by imdb_id + content_type + category)
 				updateStmt := `UPDATE precached_content SET
-					category = $1, tmdb_id = $2, trakt_id = $3, tvdb_id = $4, title = $5, year = $6,
-					genres = $7, languages = $8, rating = $9, runtime = $10, overview = $11,
-					poster_url = $12, fanart_url = $13, certification = $14, network = $15, status = $16,
-					first_aired = $17, released = $18, source = $19, has_cache = $20, cache_status = $21,
+					tmdb_id = $1, trakt_id = $2, tvdb_id = $3, title = $4, year = $5,
+					genres = $6, languages = $7, rating = $8, runtime = $9, overview = $10,
+					poster_url = $11, fanart_url = $12, certification = $13, network = $14, status = $15,
+					first_aired = $16, released = $17, source = $18, has_cache = $19, cache_status = $20,
 					updated_at = CURRENT_TIMESTAMP
-					WHERE imdb_id = $22 AND content_type = $23
+					WHERE imdb_id = $21 AND content_type = $22 AND category = $23
 					RETURNING id`
 
 				err = pcm.db.QueryRow(updateStmt,
-					item.Category, item.TMDBID, item.TraktID, item.TVDBID, item.Title, item.Year,
+					item.TMDBID, item.TraktID, item.TVDBID, item.Title, item.Year,
 					genresJSON, languagesJSON, item.Rating, item.Runtime, item.Overview,
 					item.PosterURL, item.FanartURL, item.Certification, item.Network, item.Status,
 					item.FirstAired, item.Released, item.Source, item.HasCache, item.CacheStatus,
-					item.IMDBID, item.ContentType,
+					item.IMDBID, item.ContentType, item.Category,
 				).Scan(&affectedID)
 
 				if err == nil {
@@ -246,13 +247,13 @@ func (pcm *PrecachedContentManager) UpsertSearchResults(items []PrecachedContent
 			languagesJSON = []byte("[]")
 		}
 
-		// Check if item already exists
+		// Check if item already exists in this specific category
 		var existingID int
-		checkQuery := `SELECT id FROM precached_content WHERE imdb_id = $1 AND content_type = $2 LIMIT 1`
-		err = pcm.db.QueryRow(checkQuery, item.IMDBID, item.ContentType).Scan(&existingID)
+		checkQuery := `SELECT id FROM precached_content WHERE imdb_id = $1 AND content_type = $2 AND category = $3 LIMIT 1`
+		err = pcm.db.QueryRow(checkQuery, item.IMDBID, item.ContentType, item.Category).Scan(&existingID)
 
 		if err == nil && existingID > 0 {
-			// Update existing item
+			// Update existing item in this category
 			updateStmt := `UPDATE precached_content SET
 				tmdb_id = $1,
 				trakt_id = $2,
@@ -275,14 +276,14 @@ func (pcm *PrecachedContentManager) UpsertSearchResults(items []PrecachedContent
 				has_cache = $19,
 				cache_status = $20,
 				updated_at = CURRENT_TIMESTAMP
-			WHERE imdb_id = $21 AND content_type = $22`
+			WHERE imdb_id = $21 AND content_type = $22 AND category = $23`
 
 			_, err = pcm.db.Exec(updateStmt,
 				item.TMDBID, item.TraktID, item.TVDBID, item.Title, item.Year,
 				genresJSON, languagesJSON, item.Rating, item.Runtime, item.Overview,
 				item.PosterURL, item.FanartURL, item.Certification, item.Network,
 				item.Status, item.FirstAired, item.Released, item.Source,
-				item.HasCache, item.CacheStatus, item.IMDBID, item.ContentType,
+				item.HasCache, item.CacheStatus, item.IMDBID, item.ContentType, item.Category,
 			)
 			if err == nil {
 				updated++
@@ -467,10 +468,36 @@ func (pcm *PrecachedContentManager) QueryContent(filter PrecachedContentFilter) 
 		args = append(args, pq.Array(filter.Sources))
 	}
 
-	// No sorting - preserve original source order
-	// Only use id ASC for deterministic ordering (ensures consistent pagination)
-	// The original order from Trakt/TMDB APIs is preserved during precaching
-	query += " ORDER BY id ASC"
+	// Apply sorting if specified
+	if filter.SortBy != nil && *filter.SortBy != "" {
+		sortField := *filter.SortBy
+		// Validate sort field to prevent SQL injection
+		validSortFields := map[string]string{
+			"created_at": "created_at",
+			"updated_at": "updated_at",
+			"rating":     "rating",
+			"year":       "year",
+			"title":      "title",
+		}
+		if dbField, ok := validSortFields[sortField]; ok {
+			sortOrder := "DESC"
+			if filter.SortOrder != nil && *filter.SortOrder == "asc" {
+				sortOrder = "ASC"
+			}
+			// For rating, year, and other nullable fields, put NULLs last
+			if dbField == "rating" || dbField == "year" {
+				query += fmt.Sprintf(" ORDER BY %s %s NULLS LAST", dbField, sortOrder)
+			} else {
+				query += fmt.Sprintf(" ORDER BY %s %s", dbField, sortOrder)
+			}
+		} else {
+			// Default to created_at DESC if invalid sort field
+			query += " ORDER BY created_at DESC"
+		}
+	} else {
+		// Default sorting: newest first (created_at DESC)
+		query += " ORDER BY created_at DESC"
+	}
 
 	// Add pagination
 	if filter.Offset > 0 {

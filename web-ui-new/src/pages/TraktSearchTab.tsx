@@ -193,9 +193,17 @@ export default function TraktSearchTab() {
           const precacheParams: any = {
             // Use server-side pagination with proper offset/limit
             limit: PAGE_SIZE,
-            offset: (currentPage - 1) * PAGE_SIZE,
-            sort_by: 'rating',
-            sort_order: 'desc'
+            offset: (currentPage - 1) * PAGE_SIZE
+          }
+          // Set sorting based on mode
+          if (currentMode === 'trending' || currentMode === 'top_rated') {
+            // For trending and top_rated, sort by rating (highest rated first)
+            precacheParams.sort_by = 'rating'
+            precacheParams.sort_order = 'desc'
+          } else {
+            // For search/popular mode, sort by year (newest releases first)
+            precacheParams.sort_by = 'year'
+            precacheParams.sort_order = 'desc'
           }
           // Only add parameters if they have values (don't use || undefined as it strips empty strings)
           if (currentContentType) precacheParams.type = currentContentType
