@@ -320,13 +320,7 @@ func (uds *UnifiedDiscoveryService) GetTopRatedWithPage(ctx context.Context, con
 	})
 }
 
-// aggregateListWithPage aggregates list results with pagination support
 type listFunc func(DiscoverySource, context.Context, string, int) ([]DiscoveryItem, error)
-
-// For pagination, we fetch enough items to cover the requested page
-func (uds *UnifiedDiscoveryService) aggregateListWithPage(ctx context.Context, contentType string, limit int, page int, sourceNames []string, fn listFunc) ([]DiscoveryItem, error) {
-	return uds.aggregateListWithPageAndFilters(ctx, contentType, limit, page, sourceNames, nil, fn)
-}
 
 // aggregateListWithPageAndFilters aggregates list results with pagination and filtering support
 // Filters are applied BEFORE pagination to ensure correct pagination of filtered results
